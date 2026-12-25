@@ -20,6 +20,7 @@ the backup, and its minutes cost money: start `Mac app` only when it's needed.
 - `crates/ui`: buttons, fields, windows, lists. From Mapache, see `NOTICE.md`.
 - `crates/app`: the app. `command.rs` and `commands.rs` are what it can do,
   `app.rs` its state and screens, `window.rs` its window, `control/` how AI uses it.
+- `examples/`: a simulated survey whose right results are known, to check with.
 - `refs/` (git-ignored): Mapache, GridCraft and the SmartPLS docs, to read.
 
 ## AI can do everything a person can
