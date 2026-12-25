@@ -1,24 +1,55 @@
-//! The app's state and what its window shows.
+//! The app's state.
 //!
 //! Nothing here depends on there being a window, so tests and AI can run the
 //! whole app without one (see [`crate::control::headless`]).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
-use mimamsa_ui::{self as ui, ResponseExt as _, Status, control, space};
+use mimamsa_data::Data;
+use mimamsa_ui::{self as ui, Status};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use crate::command::{self, Object};
-use crate::settings::{Settings, Theme};
+use crate::command::{self, Object, Reply};
+use crate::glance::Glances;
+use crate::jobs::{Jobs, Who};
+use crate::project::{DataSet, MATRIX, Project, Shelf};
+use crate::settings::{Home, Settings, View};
+use crate::tabs::{Page, Tab};
+use crate::view::Drafts;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// The app's pop-up windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Dialog {
     Settings,
     About,
+    NewProject,
+    RenameProject,
+    DeleteProject,
+    ImportData,
+    ExportData,
+    RenameData,
+    FilterRows,
+    SortRows,
+    SaveRows,
+    AddGroup,
+    ChangeGroup,
+    MakeGroups,
+    ReverseVariables,
+    RecodeVariables,
+    CombineVariables,
+    MakeDummies,
+}
+
+impl Dialog {
+    /// Whether it is about rows of answers, which have to be open then.
+    fn needs_answers(self) -> bool {
+        !matches!(self, Self::Settings | Self::About | Self::NewProject | Self::RenameProject | Self::DeleteProject | Self::ImportData | Self::ExportData | Self::RenameData)
+    }
 }
 
 /// What the window knows about AI connected to it.
@@ -29,61 +60,98 @@ pub struct Ai {
     pub pressing: bool,
 }
 
+/// Something to tell the person, shown until it is dismissed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Message {
+    pub status: Status,
+    pub text: String,
+}
+
 pub struct App {
     pub settings: Settings,
-    pub dialog: Option<Dialog>,
+    pub home: Home,
+    pub project: Option<Project>,
+    pub shelf: Shelf,
+    pub tabs: Vec<Tab>,
+    /// The tab in front.
+    pub open: Option<usize>,
+    /// The pop-up windows that are open, the one in front last.
+    pub dialogs: Vec<Dialog>,
+    /// What was filled in there.
+    pub(crate) drafts: Drafts,
+    pub jobs: Jobs,
+    /// Whom the command is for that is running now.
+    pub(crate) who: Who,
+    pub(crate) glances: Glances,
     pub ai: Ai,
     pub quitting: bool,
-    ctx: egui::Context,
-    /// Where settings are kept; `None` forgets them.
-    file: Option<PathBuf>,
+    pub message: Option<Message>,
+    /// The toolbar is the window's title bar too, as on a Mac.
+    pub(crate) in_title_bar: bool,
+    /// Where there is only room for one sidebar, it is the right one.
+    pub(crate) right_first: bool,
+    pub(crate) ctx: egui::Context,
     /// When the settings read last were saved.
     saved: Option<SystemTime>,
     /// Commands from this frame's buttons, run once it is drawn.
-    asked: Vec<(&'static str, Object)>,
-    /// What went wrong last, shown until it is dismissed.
-    pub problem: Option<String>,
-    connect: Connect,
+    asked: Vec<Asked>,
 }
 
-/// Which AI app the instructions in Settings are for.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Connect {
-    #[default]
-    ClaudeCode,
-    Others,
+struct Asked {
+    name: &'static str,
+    arguments: Object,
+    /// The pop-up window that closes when this is done.
+    from: Option<Dialog>,
 }
 
 impl App {
-    pub fn new(ctx: &egui::Context, file: Option<PathBuf>) -> Self {
+    pub fn new(ctx: &egui::Context, home: Home) -> Self {
         ui::apply(ctx);
+        let settings = home.settings.as_deref().map(Settings::load).unwrap_or_default();
         let mut app = Self {
-            settings: Settings::default(),
-            dialog: None,
+            settings,
+            home,
+            project: None,
+            shelf: Shelf::default(),
+            tabs: Vec::new(),
+            open: None,
+            dialogs: Vec::new(),
+            drafts: Drafts::default(),
+            jobs: Jobs::default(),
+            who: Who::default(),
+            glances: Glances::default(),
             ai: Ai::default(),
             quitting: false,
+            message: None,
+            in_title_bar: false,
+            right_first: false,
             ctx: ctx.clone(),
-            file,
             saved: None,
             asked: Vec::new(),
-            problem: None,
-            connect: Connect::default(),
         };
         app.reload_settings();
         app.apply_theme();
         app
     }
 
+    /// Opens the project again that was open last, if it is still there.
+    pub fn open_last(&mut self) {
+        if let Some(folder) = self.settings.last_project.clone().filter(|f| f.is_dir())
+            && let Err(problem) = Project::open(&folder).and_then(|p| self.use_project(p))
+        {
+            self.report(problem);
+        }
+    }
+
     /// Takes over what was changed in another window. Called on every frame,
     /// so that taking a permission away counts everywhere at once.
     pub fn reload_settings(&mut self) {
-        let Some(file) = &self.file else { return };
+        let Some(file) = &self.home.settings else { return };
         let saved = std::fs::metadata(file).and_then(|m| m.modified()).ok();
         if saved != self.saved {
             self.saved = saved;
             let theirs = Settings::load(file);
-            if theirs != self.settings {
-                self.settings = theirs;
+            if self.settings.follow(theirs) {
                 self.apply_theme();
             }
         }
@@ -108,165 +176,249 @@ impl App {
     }
 
     pub fn save_settings(&self) -> Result<(), String> {
-        self.file.as_deref().map_or(Ok(()), |file| self.settings.save(file))
+        self.home.settings.as_deref().map_or(Ok(()), |file| self.settings.save(file))
     }
 
     /// Shows the person what went wrong.
     pub fn report(&mut self, problem: String) {
-        self.problem = Some(problem);
+        self.message = Some(Message { status: Status::Error, text: problem });
     }
 
     /// Has a button run a command, once this frame is drawn.
-    fn ask(&mut self, name: &'static str, arguments: Value) {
+    pub(crate) fn ask(&mut self, name: &'static str, arguments: Value) {
+        self.ask_from(None, name, arguments);
+    }
+
+    /// The same for a button of a pop-up window, which closes when all went
+    /// well, and otherwise says what didn't.
+    pub(crate) fn ask_from(&mut self, from: Option<Dialog>, name: &'static str, arguments: Value) {
         let Value::Object(arguments) = arguments else { unreachable!("arguments have names") };
-        self.asked.push((name, arguments));
+        self.asked.push(Asked { name, arguments, from });
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui) {
-        ui::escape_on_top(ui.ctx(), true);
-        self.bar(ui);
-        egui::CentralPanel::default().show(ui, |ui| self.start(ui));
-        let ctx = ui.ctx().clone();
-        match self.dialog {
-            Some(Dialog::Settings) => self.settings_dialog(&ctx),
-            Some(Dialog::About) => self.about_dialog(&ctx),
-            None => {}
-        }
+    /// Runs what this frame's buttons asked for.
+    pub(crate) fn run_asked(&mut self) {
         if !self.asked.is_empty() {
-            ctx.request_repaint();
+            self.ctx.request_repaint();
         }
-        for (name, arguments) in std::mem::take(&mut self.asked) {
-            if let Err(problem) = command::run(self, name, arguments) {
-                self.problem = Some(problem);
+        for Asked { name, arguments, from } in std::mem::take(&mut self.asked) {
+            self.who = Who::Person;
+            let reply = command::start(self, name, arguments);
+            self.who = Who::default();
+            match (reply, from) {
+                (Ok(Reply::Later(job)), Some(dialog)) => self.drafts.waiting.push((dialog, job)),
+                (Ok(_), Some(dialog)) => self.answered(dialog, Ok(())),
+                (Err(problem), Some(dialog)) => self.answered(dialog, Err(problem)),
+                (Err(problem), None) => self.report(problem),
+                (Ok(_), None) => {}
+            }
+        }
+        self.finish_dialogs();
+    }
+
+    /// Whether a pop-up window shows what comes of this job.
+    pub(crate) fn is_awaited(&self, job: u64) -> bool {
+        self.drafts.waiting.iter().any(|(_, j)| *j == job)
+    }
+
+    fn finish_dialogs(&mut self) {
+        for (dialog, job) in std::mem::take(&mut self.drafts.waiting) {
+            match self.jobs.outcome(job) {
+                Some(outcome) => self.answered(dialog, outcome.map(|_| ())),
+                None if self.jobs.knows(job) => self.drafts.waiting.push((dialog, job)),
+                None => {}
             }
         }
     }
 
-    fn bar(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::top("bar").frame(ui::top_bar_frame(ui.style())).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.set_min_height(control::BTN_TOOLBAR);
-                ui.label(ui::strong("Mimamsa", ui::size::TITLE));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui::toolbar_button(ui, "info", "About Mimamsa").clicked() {
-                        self.ask("open_dialog", json!({ "dialog": Dialog::About }));
-                    }
-                    if ui::toolbar_button(ui, "settings", "Settings").clicked() {
-                        self.ask("open_dialog", json!({ "dialog": Dialog::Settings }));
-                    }
-                    if self.ai.connected > 0 {
-                        ui::status_pill(ui, Status::Good, "AI connected").with_tip("AI connected", "An AI app can see this window and use it.");
-                    }
-                });
-            });
-        });
-        if let Some(problem) = self.problem.clone() {
-            egui::Panel::top("problem").frame(ui::panel_frame(ui.style())).show(ui, |ui| {
-                ui.horizontal_top(|ui| {
-                    let room = ui.available_width() - ui::ROW - ui.spacing().item_spacing.x;
-                    ui.vertical(|ui| {
-                        ui.set_width(room);
-                        ui::notice(ui, Status::Error, &problem);
-                    });
-                    if ui::row_icon(ui, "x", "Dismiss this message").clicked() {
-                        self.ask("dismiss_message", json!({}));
-                    }
-                });
-            });
+    /// What a pop-up window asked for is done, or failed.
+    fn answered(&mut self, dialog: Dialog, result: Result<(), String>) {
+        match result {
+            Ok(()) if self.go_on(dialog) => {}
+            Ok(()) => self.close_dialog(Some(dialog)),
+            Err(problem) if self.dialogs.contains(&dialog) => self.drafts.problem(dialog, Some(problem)),
+            Err(problem) => self.report(problem),
         }
     }
 
-    fn start(&mut self, ui: &mut egui::Ui) {
-        ui.vertical_centered(|ui| {
-            ui.add_space((ui.available_height() / 2.0 - space::XL * 4.0).max(0.0));
-            ui.add(egui::Label::new(egui::RichText::new(ui::icons::icon("folder-open")).size(32.0).weak()).selectable(false));
-            ui.add_space(space::M);
-            ui.label(ui::strong("No project open", ui::size::TITLE));
-            ui.add_space(space::XS);
-            ui.label(ui::hint("Projects and data import come in the next version."));
-        });
+    // Projects
+
+    pub fn projects_folder(&self) -> PathBuf {
+        self.settings.projects.clone().unwrap_or_else(|| self.home.projects.clone())
     }
 
-    fn settings_dialog(&mut self, ctx: &egui::Context) {
-        let mut open = true;
-        ui::window(ctx, "settings", "Settings", egui::Id::unique("settings")).open(&mut open).resizable(false).default_width(ui::width::MODAL_LG).show(ctx, |ui| {
-            ui.set_width(ui::width::MODAL_LG);
-            let mut theme = self.settings.theme;
-            let changed = ui::setting_row(ui, "Theme", None, |ui| ui::segmented(ui, "Theme", &mut theme, &[(Theme::System, "System"), (Theme::Light, "Light"), (Theme::Dark, "Dark")]));
-            if changed {
-                self.ask("set_theme", json!({ "theme": theme }));
-            }
-            let mut join = self.settings.ai_may_join;
-            let about = "AI apps you have connected can always open a Mimamsa window of their own. With this on, they can also use the windows you opened, and see what is in them.";
-            if ui::setting_toggle(ui, &mut join, "Let AI use windows I open", Some(about)) {
-                self.let_ai_join(join);
-            }
-            self.connecting(ui);
-        });
-        if !open {
-            self.ask("close_dialog", json!({}));
-        }
+    pub(crate) fn project_mut(&mut self) -> Result<&mut Project, String> {
+        self.project.as_mut().ok_or_else(|| "No project is open. Open or make one first.".into())
     }
 
-    /// Only a person decides this: it is what lets AI into their windows.
-    fn let_ai_join(&mut self, join: bool) {
-        if self.ai.pressing {
-            self.problem = Some("Only a person can change whether AI may use windows they open.".into());
-            return;
-        }
-        self.settings.ai_may_join = join;
+    /// The open project, if it is still the one in this folder. For jobs that
+    /// were started for it.
+    pub(crate) fn project_in(&mut self, folder: &Path) -> Result<&mut Project, String> {
+        self.project.as_mut().filter(|p| p.folder() == folder).ok_or_else(|| "The project was closed before this was done.".into())
+    }
+
+    pub(crate) fn find_project(&mut self, name: &str) -> Result<PathBuf, String> {
+        let folder = self.projects_folder();
+        self.shelf.look(&folder);
+        self.shelf.find(name).map(|p| p.folder.clone())
+    }
+
+    /// Opens a project in place of the one that is open.
+    pub(crate) fn use_project(&mut self, project: Project) -> Result<(), String> {
+        self.close_project();
+        let first = project.document.data.first().map(|d| d.id);
+        self.project = Some(project);
+        self.settings.view = View::Data;
+        self.remember_project();
+        first.map_or(Ok(()), |id| self.show_data(id, None))
+    }
+
+    pub(crate) fn close_project(&mut self) {
+        self.jobs.cancel_all();
+        self.glances = Glances::default();
+        self.project = None;
+        (self.tabs, self.open) = (Vec::new(), None);
+        self.dialogs.retain(|d| matches!(d, Dialog::Settings | Dialog::About | Dialog::ImportData | Dialog::NewProject));
+        self.settings.view = View::Projects;
+        self.remember_project();
+    }
+
+    /// Lets the next window open the same project.
+    pub(crate) fn remember_project(&mut self) {
+        self.settings.last_project = self.project.as_ref().map(|p| p.folder().to_path_buf());
+        self.write_settings();
+    }
+
+    /// Saves what this window looks like. That it can't isn't worth a message.
+    pub(crate) fn write_settings(&mut self) {
         if let Err(problem) = self.save_settings() {
-            self.problem = Some(problem);
+            log::warn!("{problem}");
         }
     }
 
-    fn connecting(&mut self, ui: &mut egui::Ui) {
-        ui::section_title(ui, "Connect an AI app", None, |_| {});
-        ui::segmented(ui, "AI app", &mut self.connect, &[(Connect::ClaudeCode, "Claude Code"), (Connect::Others, "Other apps")]);
-        ui.add_space(space::S);
-        let program = std::env::current_exe().map_or_else(|_| "mimamsa".into(), |p| p.display().to_string());
-        let (how, text) = match self.connect {
-            Connect::ClaudeCode => ("Run this once in a terminal:", format!("claude mcp add mimamsa -- {} mcp", quoted(&program))),
-            Connect::Others => {
-                ("Add this to the app's MCP settings:", serde_json::to_string_pretty(&json!({ "mcpServers": { "mimamsa": { "command": program, "args": ["mcp"] } } })).unwrap_or_default())
+    /// Takes over what another window did to the project.
+    pub fn reload_project(&mut self) {
+        let Some(project) = &mut self.project else { return };
+        match project.refresh() {
+            Ok(false) => {}
+            Ok(true) => self.drop_old_tabs(),
+            Err(problem) => {
+                self.close_project();
+                self.report(problem);
             }
-        };
-        ui.label(how);
-        ui::copy_block(ui, "these instructions", &text);
-    }
-
-    fn about_dialog(&mut self, ctx: &egui::Context) {
-        let mut open = true;
-        ui::window(ctx, "info", "About Mimamsa", egui::Id::unique("about")).open(&mut open).resizable(false).default_width(ui::width::MODAL_SM).show(ctx, |ui| {
-            ui.set_width(ui::width::MODAL_SM);
-            ui.label(ui::strong(format!("Mimamsa {}", env!("CARGO_PKG_VERSION")), ui::size::TITLE));
-            ui.label("Statistics for social science, starting with PLS-SEM and CB-SEM.");
-            ui.add_space(space::M);
-            ui.label("Free software under the GNU General Public License, version 3 or later. It comes with no warranty.");
-            ui.add_space(space::M);
-            ui.label("Its buttons, windows and lists are adapted from Mapache. The fonts are Inter and JetBrains Mono, and the icons are Lucide's.");
-            ui.horizontal(|ui| {
-                ui::web_link(ui, "Licence", "https://www.gnu.org/licenses/gpl-3.0.html");
-                ui::web_link(ui, "Mapache", "https://github.com/oxcar/mapache");
-            });
-        });
-        if !open {
-            self.ask("close_dialog", json!({}));
         }
     }
-}
 
-/// A path as a shell takes it.
-fn quoted(path: &str) -> String {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+".contains(c);
-    if path.chars().all(plain) { path.to_string() } else { format!("'{}'", path.replace('\'', r"'\''")) }
-}
+    // Data
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn paths_survive_a_shell() {
-        assert_eq!(super::quoted("/Applications/Mimamsa.app/Contents/MacOS/mimamsa"), "/Applications/Mimamsa.app/Contents/MacOS/mimamsa");
-        assert_eq!(super::quoted("/Users/a b/it's"), r"'/Users/a b/it'\''s'");
+    pub fn set(&self, id: u64) -> Result<&DataSet, String> {
+        self.project.as_ref().and_then(|p| p.document.get(id)).ok_or_else(|| "This data isn't in the project any more.".into())
+    }
+
+    /// The answers with their variables.
+    pub(crate) fn answers(&mut self, id: u64) -> Result<Arc<Data>, String> {
+        self.project_mut()?.data(id)
+    }
+
+    /// The data of this name, or else the one that is open.
+    pub(crate) fn chosen(&self, name: &Option<String>) -> Result<u64, String> {
+        let project = self.project.as_ref().ok_or("No project is open. Open or make one first.")?;
+        match name {
+            Some(name) => project.document.find(name).map(|d| d.id),
+            None => self.tab().map(|t| t.data).ok_or_else(|| "No data is open. Open some first, or say which one you mean.".into()),
+        }
+    }
+
+    /// The tab in front.
+    pub fn tab(&self) -> Option<&Tab> {
+        self.tabs.get(self.open?)
+    }
+
+    /// The tab of this data, which is opened if it isn't.
+    pub(crate) fn tab_for(&mut self, id: u64) -> Result<&mut Tab, String> {
+        self.set(id)?;
+        let at = self.tabs.iter().position(|t| t.data == id).unwrap_or_else(|| {
+            self.tabs.push(Tab::new(id));
+            self.tabs.len() - 1
+        });
+        self.open = self.open.or(Some(at));
+        Ok(&mut self.tabs[at])
+    }
+
+    /// Brings data to the front.
+    pub(crate) fn show_data(&mut self, id: u64, page: Option<Page>) -> Result<(), String> {
+        if page.is_some_and(|p| p != Page::Variables) && self.set(id)?.is_matrix() {
+            return Err(MATRIX.into());
+        }
+        let tab = self.tab_for(id)?;
+        tab.page = page.unwrap_or(tab.page);
+        self.open = self.tabs.iter().position(|t| t.data == id);
+        self.keep_up();
+        Ok(())
+    }
+
+    pub(crate) fn close_tab(&mut self, id: u64) {
+        let Some(at) = self.tabs.iter().position(|t| t.data == id) else { return };
+        self.tabs.remove(at);
+        self.open = match self.open {
+            _ if self.tabs.is_empty() => None,
+            Some(open) if open > at || open == self.tabs.len() => Some(open - 1),
+            open => open,
+        };
+    }
+
+    /// Closes the tabs of data that is gone.
+    pub(crate) fn drop_old_tabs(&mut self) {
+        let gone: Vec<u64> = self.tabs.iter().map(|t| t.data).filter(|id| self.set(*id).is_err()).collect();
+        gone.into_iter().for_each(|id| self.close_tab(id));
+    }
+
+    // Pop-up windows
+
+    pub(crate) fn open_dialog(&mut self, dialog: Dialog) -> Result<(), String> {
+        if dialog.needs_answers() {
+            let id = self.chosen(&None)?;
+            self.answers(id)?;
+        } else if dialog == Dialog::ExportData || dialog == Dialog::RenameData {
+            self.chosen(&None)?;
+        } else if dialog == Dialog::RenameProject || dialog == Dialog::DeleteProject {
+            self.project_mut()?;
+        }
+        if !self.dialogs.contains(&dialog) {
+            self.prepare(dialog)?;
+        }
+        self.bring_up(dialog);
+        Ok(())
+    }
+
+    /// Shows a pop-up window in front of the others.
+    pub(crate) fn bring_up(&mut self, dialog: Dialog) {
+        self.dialogs.retain(|d| *d != dialog);
+        self.dialogs.push(dialog);
+        self.drafts.raise = Some(dialog);
+    }
+
+    /// Closes this one, or the one in front.
+    pub(crate) fn close_dialog(&mut self, dialog: Option<Dialog>) {
+        match dialog {
+            Some(dialog) => self.dialogs.retain(|d| *d != dialog),
+            None => drop(self.dialogs.pop()),
+        }
+    }
+
+    /// Everything that happens on a frame besides drawing it.
+    pub fn tick(&mut self) {
+        self.reload_settings();
+        self.reload_project();
+        self.finish_jobs();
+        self.finish_dialogs();
+        self.finish_picking();
+        self.drop_old_tabs();
+        self.keep_up();
+    }
+
+    /// Whether something the window shows is still being worked out.
+    pub fn is_busy(&self) -> bool {
+        self.jobs.running.iter().any(|j| j.who == Who::Window)
     }
 }

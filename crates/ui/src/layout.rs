@@ -232,9 +232,59 @@ impl SidePanel {
     }
 }
 
+/// A bar of pieces, one after the other. A piece that has no room any more
+/// goes into the next line as a whole.
+pub struct Flow<'a> {
+    ui: &'a mut egui::Ui,
+    id: egui::Id,
+    n: usize,
+}
+
+pub fn flow<R>(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut Flow) -> R) -> R {
+    let id = ui.scope_id().with(id);
+    ui.horizontal_wrapped(|ui| add(&mut Flow { ui, id, n: 0 })).inner
+}
+
+impl Flow<'_> {
+    pub fn piece<R>(&mut self, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+        let id = self.id.with(self.n);
+        let known: Option<f32> = self.ui.data(|d| d.get_temp(id));
+        // How wide it is only shows where it has all the room there is.
+        if self.n > 0 && known.is_none_or(|w| w > self.ui.available_size_before_wrap().x + 0.5) {
+            self.ui.end_row();
+        }
+        self.n += 1;
+        let r = self.ui.horizontal(add);
+        let used = r.response.rect.width();
+        if known.is_none_or(|w| (w - used).abs() > 0.5) {
+            self.ui.data_mut(|d| d.insert_temp(id, used));
+            self.ui.ctx().request_discard("a piece of a bar measured");
+        }
+        r.inner
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pieces_go_into_the_next_line_as_a_whole() {
+        let ctx = egui::Context::default();
+        for width in [400.0, 500.0, 400.0] {
+            let mut tops = Vec::new();
+            for _ in 0..2 {
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 200.0))), ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    tops = flow(ui, "bar", |f| (0..3).map(|_| f.piece(|ui| ui.allocate_space(egui::vec2(150.0, ROW)).1.top())).collect());
+                });
+                out.textures_delta.clear();
+            }
+            // In a line, lower pieces stand in its middle.
+            let beside = |a: f32, b: f32| (a - b).abs() < ROW / 2.0;
+            assert_eq!((beside(tops[0], tops[1]), beside(tops[1], tops[2])), (true, width == 500.0), "{width}: {tops:?}");
+        }
+    }
 
     #[test]
     fn scroll_reports_overflow_and_respects_max_height() {

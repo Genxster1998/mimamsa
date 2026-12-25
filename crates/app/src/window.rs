@@ -14,6 +14,8 @@ use crate::{
 /// where its own door should be.
 pub fn open(own: Option<PathBuf>) -> eframe::Result {
     let viewport = egui::ViewportBuilder::default().with_title("Mimamsa").with_app_id("mimamsa").with_icon(icon()).with_inner_size([1280.0, 800.0]).with_min_inner_size([640.0, 420.0]);
+    // On a Mac the toolbar is in the title bar. This does nothing elsewhere.
+    let viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native("Mimamsa", options, Box::new(move |cc| Ok(Box::new(Window::new(&cc.egui_ctx, own)))))
 }
@@ -40,7 +42,9 @@ struct Window {
 #[cfg(unix)]
 impl Window {
     fn new(ctx: &egui::Context, own: Option<PathBuf>) -> Self {
-        let mut app = App::new(ctx, Some(settings::file()));
+        let mut app = App::new(ctx, settings::Home::usual());
+        app.in_title_bar = cfg!(target_os = "macos");
+        app.open_last();
         let own = own.and_then(|path| open_door(&mut app, ctx, path));
         Self { app, own, shared: None, stuck: false }
     }
@@ -68,7 +72,9 @@ fn open_door(app: &mut App, ctx: &egui::Context, path: PathBuf) -> Option<Door> 
 #[cfg(not(unix))]
 impl Window {
     fn new(ctx: &egui::Context, _: Option<PathBuf>) -> Self {
-        Self { app: App::new(ctx, Some(settings::file())) }
+        let mut app = App::new(ctx, settings::Home::usual());
+        app.open_last();
+        Self { app }
     }
 
     fn doors(&mut self, _: &egui::Context) {}
@@ -76,11 +82,13 @@ impl Window {
 
 impl eframe::App for Window {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
-        self.app.reload_settings();
+        self.app.tick();
         self.doors(ctx);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // To see how smooth it is: RUST_LOG=mimamsa=trace
+        log::trace!("The last frame took {:.2} ms", frame.info().cpu_usage.unwrap_or_default() * 1000.0);
         self.app.ui(ui);
     }
 }

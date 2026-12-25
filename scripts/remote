@@ -22,8 +22,10 @@ keep_lock() { rsync -a "$HOST:$ROOT/src/Cargo.lock" Cargo.lock; }
 
 case "${1:-}" in
     cargo)
-        run "$@"
+        result=0
+        run "$@" || result=$?
         keep_lock
+        exit "$result"
         ;;
     check)
         run cargo fmt --all --check

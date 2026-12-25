@@ -1,7 +1,6 @@
 //! The whole app without a window: for AI working in the background, and for
 //! tests.
 
-use std::path::PathBuf;
 use std::sync::mpsc;
 
 use egui::{TexturesDelta, ViewportCommand, ViewportId, vec2};
@@ -11,6 +10,7 @@ use egui_inspection::protocol::Request;
 use super::{AFTER, Answer, Ask, acts, picture::Camera, without_repeats};
 use crate::app::{Ai, App};
 use crate::command;
+use crate::settings::Home;
 
 pub struct Headless {
     pub ctx: egui::Context,
@@ -25,6 +25,9 @@ pub struct Headless {
     camera: Option<Camera>,
 }
 
+/// How long to wait for what the window shows.
+const SOON: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// No answer takes the screen more frames than this.
 const PATIENCE: usize = 600;
 
@@ -36,9 +39,9 @@ impl Drop for Headless {
 }
 
 impl Headless {
-    pub fn new(settings: Option<PathBuf>) -> Self {
+    pub fn new(home: Home) -> Self {
         let ctx = egui::Context::default();
-        let app = App::new(&ctx, settings);
+        let app = App::new(&ctx, home);
         // After the app's own plugin, which puts names to the controls.
         ctx.add_plugin(InspectionPlugin::new(Some("Mimamsa".into())));
         let mut me = Self { ctx, app, size: vec2(1280.0, 800.0), pixels_per_point: 1.0, frames: 0, person: Vec::new(), textures: TexturesDelta::default(), camera: None };
@@ -48,8 +51,8 @@ impl Headless {
     }
 
     /// Without AI connected, as a person's own window is.
-    pub fn for_person(settings: Option<PathBuf>) -> Self {
-        let mut me = Self::new(settings);
+    pub fn for_person(home: Home) -> Self {
+        let mut me = Self::new(home);
         me.app.set_ai(Ai::default());
         me
     }
@@ -60,7 +63,7 @@ impl Headless {
     }
 
     pub fn ask(&mut self, ask: Ask) -> Answer {
-        self.app.reload_settings();
+        self.app.tick();
         match ask {
             Ask::Command { name, arguments } => {
                 let result = command::run(&mut self.app, &name, arguments);
@@ -84,6 +87,14 @@ impl Headless {
 
     fn after(&mut self) {
         for _ in 0..AFTER {
+            if let Err(problem) = self.frame() {
+                log::warn!("{problem}");
+            }
+        }
+        // What the window shows is worked out in jobs. Short ones are waited for.
+        let start = std::time::Instant::now();
+        while self.app.is_busy() && start.elapsed() < SOON {
+            std::thread::sleep(std::time::Duration::from_millis(5));
             if let Err(problem) = self.frame() {
                 log::warn!("{problem}");
             }
@@ -133,6 +144,7 @@ impl Headless {
             ..Default::default()
         };
         input.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(self.pixels_per_point);
+        self.app.tick();
         let mut output = self.ctx.run_ui(input, |ui| self.app.ui(ui));
         self.textures.append(std::mem::take(&mut output.textures_delta));
         let mut pictures = Vec::new();

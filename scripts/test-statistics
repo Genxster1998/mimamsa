@@ -1,0 +1,20 @@
+#!/usr/bin/env Rscript
+# Writes what R says about examples/simulated-survey.csv, for the tests in
+# crates/data to compare with. Needs R with nortest.
+here <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))))
+data <- read.csv(file.path(here, "..", "examples", "simulated-survey.csv"))
+into <- file.path(here, "..", "crates", "data", "tests", "files")
+# The formulas of Excel's SKEW and KURT, which are those of SPSS and SAS too.
+skewness <- function(x) { n <- length(x); n / ((n - 1) * (n - 2)) * sum(((x - mean(x)) / sd(x))^3) }
+kurtosis <- function(x) { n <- length(x); n * (n + 1) / ((n - 1) * (n - 2) * (n - 3)) * sum(((x - mean(x)) / sd(x))^4) - 3 * (n - 1)^2 / ((n - 2) * (n - 3)) }
+describe <- function(x) {
+  missing <- sum(is.na(x)); x <- x[!is.na(x)]
+  c(answers = length(x), missing = missing, different = length(unique(x)), mean = mean(x), median = median(x), min = min(x), max = max(x),
+    deviation = sd(x), kurtosis = kurtosis(x), skewness = skewness(x), normality = suppressWarnings(nortest::cvm.test(x)$p.value))
+}
+write <- function(table, file) write.csv(format(table, digits = 17, trim = TRUE), file.path(into, file), quote = FALSE)
+write(as.data.frame(t(sapply(data, describe))), "statistics.csv")
+write(as.data.frame(cor(data, use = "pairwise.complete.obs")), "correlations-pairwise.csv")
+write(as.data.frame(cov(data, use = "complete.obs")), "covariances-casewise.csv")
+filled <- as.data.frame(lapply(data, function(x) replace(x, is.na(x), mean(x, na.rm = TRUE))))
+write(as.data.frame(cor(filled)), "correlations-mean.csv")

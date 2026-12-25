@@ -1,0 +1,31 @@
+[package]
+name = "mimamsa-data"
+description = "Mimamsa's data: reading it from files, keeping it, and sorting, filtering and describing it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+ambers.workspace = true
+arrow-array.workspace = true
+arrow-buffer.workspace = true
+arrow-ipc.workspace = true
+arrow-schema.workspace = true
+bytes.workspace = true
+calamine.workspace = true
+dta.workspace = true
+encoding_rs.workspace = true
+hashbrown.workspace = true
+libm.workspace = true
+memchr.workspace = true
+memmap2.workspace = true
+rayon.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

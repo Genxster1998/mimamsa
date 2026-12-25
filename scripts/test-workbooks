@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Makes the Excel files that the tests in crates/data read. Needs openpyxl.
+
+LibreOffice turned the first into the other kinds:
+    soffice --headless --convert-to xls --outdir crates/data/tests/files crates/data/tests/files/answers.xlsx
+    (and the same with ods)
+"""
+
+import datetime as dt
+import pathlib
+
+import openpyxl
+
+folder = pathlib.Path(__file__).resolve().parent.parent / "crates/data/tests/files"
+
+# Answers of every kind, on the second sheet, under a title and an empty row.
+book = openpyxl.Workbook()
+book.active.title = "Notes"
+sheet = book.create_sheet("Answers")
+sheet["B1"] = "Survey of visitors, 2024"
+rows = [
+    ["id", "score", "town", "member", "day", "moment", "time", "typed", None, "score"],
+    [1, 4.5, "Rome", True, dt.date(2024, 2, 29), dt.datetime(2024, 12, 31, 23, 59, 58), dt.time(14, 30), "5", None, 1],
+    [2, None, " Zürich ", False, dt.date(1999, 12, 31), dt.datetime(2000, 1, 1), dt.time(0, 0, 5), "6", None, 2],
+    [None] * 10,
+    [3, -0.25, None, None, None, None, None, "NA", None, 3],
+    [4, "#N/A", "Αθήνα", True, dt.date(2024, 3, 1), dt.datetime(2024, 3, 1, 12), dt.time(23, 59, 59), "7.5", None, None],
+]
+for r, row in enumerate(rows, start=3):
+    for c, value in enumerate(row, start=2):
+        if value is not None:
+            sheet.cell(r, c, value)
+sheet.cell(8, 3).data_type = "e"
+sheet = book.create_sheet("Long")
+sheet.append(["n", "square"])
+for n in range(1, 301):
+    sheet.append([n, n * n])
+sheet["D250"] = "beyond the last column"
+book.save(folder / "answers.xlsx")
+
+# A matrix in each of the two layouts.
+book = openpyxl.Workbook()
+sheet = book.active
+sheet.title = "SmartPLS"
+for row in [["cor", "a", "b", "#mean", "#stddev", "#cases"], ["a", 1, None, 3, 2, 100], ["b", 0.2, 1, 5, 3, 100]]:
+    sheet.append(row)
+sheet = book.create_sheet("AMOS")
+for row in [["rowtype_", "varname_", "a", "b"], ["n", None, 100, 100], ["cov", "a", 4, 1.2], ["cov", "b", 1.2, 9], ["mean", None, 3, 5]]:
+    sheet.append(row)
+book.save(folder / "matrix.xlsx")

@@ -32,6 +32,9 @@ impl FormGrid {
     }
 }
 
+/// A setting's name with its control at the end of the line. The control needs
+/// a width of its own: one that is cut to the room it gets, such as a
+/// truncated label, would be measured smaller in every frame.
 pub fn setting_row<R>(ui: &mut egui::Ui, label: impl Into<egui::WidgetText>, about: Option<&str>, control: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let label: egui::WidgetText = label.into();
     let key = label.text().to_string();
@@ -59,7 +62,9 @@ fn row<N, R>(ui: &mut egui::Ui, key: &str, about: Option<&str>, name: impl FnOnc
     let r = ui.allocate_ui_with_layout(egui::vec2(w, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.set_min_size(egui::vec2(w, h));
         ui.spacing_mut().item_spacing.x = 0.0;
-        let lw = (w - known.unwrap_or(w / 2.0) - gap).max(0.0);
+        // Until it is measured, the control gets most of the room: one that
+        // doesn't fit would make a window wider, which then stays so.
+        let lw = (w - known.unwrap_or(w * 0.75) - gap).max(0.0);
         let n = ui
             .allocate_ui_with_layout(egui::vec2(lw, h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.set_min_width(lw);

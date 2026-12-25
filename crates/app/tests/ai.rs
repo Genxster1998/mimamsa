@@ -6,8 +6,9 @@ use std::time::Duration;
 use egui_inspection_tools::{BoxFuture, Content, ToolOutput};
 use mimamsa::app::Dialog;
 use mimamsa::control::headless::Headless;
-use mimamsa::control::link::{Here, Screen};
-use mimamsa::settings::Theme;
+use mimamsa::control::link::{Here, Link, Screen};
+use mimamsa::control::{Answer, Ask};
+use mimamsa::settings::{Home, Theme};
 use serde_json::{Value, json};
 
 fn tool(app: &Arc<Here>, name: &str, arguments: Value) -> ToolOutput {
@@ -18,26 +19,29 @@ fn tool(app: &Arc<Here>, name: &str, arguments: Value) -> ToolOutput {
 
 fn press(app: &Arc<Here>, label: &str) {
     let output = tool(app, "ui_click", json!({ "label_contains": label }));
-    assert!(!output.is_error, "pressing `{label}`: {output:?}");
+    if output.is_error {
+        let screen = tool(app, "ui_widget_tree", json!({}));
+        panic!("pressing `{label}`: {output:?}\nOn the screen: {screen:?}\nOpen: {:?}, message: {:?}", app.with(|h| h.app.dialogs.clone()), app.with(|h| h.app.message.clone()));
+    }
 }
 
 #[test]
 fn ai_finds_and_presses_controls_by_name() {
-    let app = Here::new(Headless::new(None));
+    let app = Here::new(Headless::new(Home::passing()));
     press(&app, "Settings");
-    assert_eq!(app.with(|h| h.app.dialog), Some(Dialog::Settings));
+    assert_eq!(app.with(|h| h.app.dialogs.clone()), [Dialog::Settings]);
     press(&app, "Theme: Dark");
     assert_eq!(app.with(|h| h.app.settings.theme), Theme::Dark);
     let Content::Text(text) = &tool(&app, "ui_widget_tree", json!({ "label_contains": "Theme: Dark" })).content[0] else { panic!("not text") };
     assert!(text.contains("\"on\""), "the choice says that it is made: {text}");
     let closed = tool(&app, "ui_press_key", json!({ "key": "Escape" }));
     assert!(!closed.is_error, "{closed:?}");
-    assert_eq!(app.with(|h| h.app.dialog), None);
+    assert!(app.with(|h| h.app.dialogs.is_empty()));
 }
 
 #[test]
 fn only_a_person_can_let_ai_into_their_windows() {
-    let app = Here::new(Headless::new(None));
+    let app = Here::new(Headless::new(Home::passing()));
     press(&app, "Settings");
     press(&app, "Let AI use windows I open");
     assert!(!app.with(|h| h.app.settings.ai_may_join), "AI let itself in");
@@ -52,7 +56,7 @@ fn only_a_person_can_let_ai_into_their_windows() {
     }
 
     // A person's press on the very same place does it.
-    let app = Here::new(Headless::new(None));
+    let app = Here::new(Headless::new(Home::passing()));
     press(&app, "Settings");
     let found = tool(&app, "ui_widget_tree", json!({ "label_contains": "Let AI use windows I open" })).structured.unwrap();
     let it = tool(&app, "ui_get_widget", json!({ "id": found["nodes"][0]["id"] })).structured.unwrap();
@@ -66,8 +70,28 @@ fn only_a_person_can_let_ai_into_their_windows() {
 }
 
 #[test]
+fn the_settings_are_whole_wherever_the_projects_are() {
+    let mut widths = Vec::new();
+    for n in 0..60 {
+        let app = Here::new(Headless::new(Home::passing()));
+        let folder = app.with(|h| h.app.projects_folder()).with_file_name("i".repeat(n + 1));
+        std::fs::create_dir_all(&folder).unwrap();
+        let set = Ask::Command { name: "set_projects_folder".into(), arguments: json!({ "path": folder }).as_object().cloned().unwrap() };
+        assert!(matches!(app.ask(set), Ok(Answer::Done(_))));
+        press(&app, "Settings");
+        let tree = tool(&app, "ui_widget_tree", json!({})).structured.unwrap().to_string();
+        for name in ["Choose…", "Let AI use windows I open", "AI app: Claude Code", "Copy these instructions"] {
+            assert!(tree.contains(name), "no `{name}` with the projects in {}: {tree}", folder.display());
+        }
+        widths.push(app.with(|h| h.ctx.memory(|m| m.area_rect(egui::Id::unique(("dialog", Dialog::Settings))))).unwrap().width());
+    }
+    // No path makes the pop-up wider than what is in it.
+    assert!(widths.iter().all(|w| *w < mimamsa_ui::width::MODAL_LG + 40.0), "{widths:?}");
+}
+
+#[test]
 fn ai_reads_the_screen_without_noise() {
-    let app = Here::new(Headless::new(None));
+    let app = Here::new(Headless::new(Home::passing()));
     let tree = tool(&app, "ui_widget_tree", json!({}));
     let text = tree.structured.unwrap().to_string();
     assert!(text.contains("No project open") && text.contains("AI connected"), "{text}");

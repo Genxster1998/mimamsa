@@ -76,7 +76,7 @@ impl Client {
         assert_ne!(self.call("app_status", json!({}))["isError"], true);
         let pressed = self.call("ui_click", json!({ "label_contains": "About Mimamsa" }));
         assert_ne!(pressed["isError"], true, "{pressed}");
-        assert_eq!(self.call("app_status", json!({}))["structuredContent"]["dialog"], "about");
+        assert_eq!(self.call("app_status", json!({}))["structuredContent"]["dialogs"], json!(["about"]));
         let none = self.ask("tools/call", json!({ "name": "fly", "arguments": {} }));
         assert!(none["error"]["message"].as_str().unwrap().contains("fly"), "{none}");
     }

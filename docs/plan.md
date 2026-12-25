@@ -9,13 +9,28 @@ A fast Rust and egui desktop app that works like SmartPLS for PLS-SEM and CB-SEM
 - **Charts:** `egui_plot` on screen, [ruviz](https://github.com/Ameyanagi/ruviz) for PNG, SVG and PDF export. [charton](https://github.com/wangjiawen2013/charton) waits for a later chart builder.
 
 ## Speed with millions of rows
-Measured on this Mac with generated data:
-- **CSV:** Polars loaded 5M rows × 24 columns in 0.33 s.
-- **Excel:** `calamine` read 1M rows × 20 columns of numbers in 2.5 s.
-- **Reopening:** large imports are saved once in Arrow format, which reopened in under 10 ms.
-- **Scrolling:** we write our own table widget. In my test it needed 0.34 ms of CPU per frame at 10M rows. egui's built-in scrolling, which `egui_table` also uses, gets stuck near 1M rows.
+Measured on this Mac in the finished stage 2, with 5M rows × 24 columns (354 MB):
+- **CSV:** our own reader, importing and saving in 0.25 to 0.36 s. It replaces Polars, which I had planned: it is as fast, much smaller, and tells you what it left out.
+- **Excel:** `calamine` read 1M rows × 20 columns of numbers in 2.5 s in an early test.
+- **Reopening:** imports are saved once in Arrow format, and the project reopened in 5 to 15 ms.
+- **Scrolling:** our own table widget. A frame takes 0.3 ms of work, and the slowest took 3.6 ms; a 120 Hz screen allows 8.3 ms. egui's built-in scrolling, which `egui_table` also uses, gets stuck near 1M rows.
+- **Sorting and filtering:** a filter took 5 ms, a sort 31 to 65 ms, all correlations 0.2 s.
+- **Memory:** about 400 MB with that data open.
 - **Analysis:** 10,000 bootstrap runs took 0.8 s on 10,000 rows and would take about 83 s on 1M. That was a simplified model, so the full version will be slower.
 - **No freezing:** loading, sorting, filtering and analysis run in the background. Long jobs show progress and can be cancelled.
+
+## The main window
+Arranged like VS Code, with Mapache's look:
+- **Icon strip** on the far left: Projects, Data, Models and Results, with Settings at the bottom. Clicking the one that is open folds its sidebar away.
+- **Left sidebar:** what the strip has chosen, such as all projects, or the open project's data and variables.
+- **Right sidebar:** details and settings of whatever is selected.
+- Both sidebars fold away and can be made wider. The app remembers how you left them.
+- **Toolbar** on top, full of icons: import, export, undo, filter, sort, groups and new variables. Pointing at one shows its name and shortcut. The search field in the middle finds any command, data or variable.
+- **Middle:** a tab for each thing you have open.
+- **Status bar** at the bottom: project, number of rows, what is selected, running jobs with Cancel, and whether AI is connected.
+- **Pop-up windows** for dialogs, as in Mapache: you can move them, have several open and keep working behind them. Only questions like "Delete this project?" have to be answered first.
+- **Dense spacing:** small rows and narrow margins, so that more data fits.
+- AI can switch views, fold the sidebars and open the pop-ups too.
 
 ## Code layout
 - Six crates: `data`, `model`, `stats`, `report`, `ui` and `app`. `stats` has no interface code, so each method can be tested on its own.
@@ -35,9 +50,9 @@ Measured on this Mac with generated data:
 - **GitHub Actions:** the backup for when the workstation is off, and a second check on real Apple tools. The free plan covers [$12 of build time a month](https://docs.github.com/en/billing/concepts/product-billing/github-actions), roughly 30 Mac builds.
 
 ## Stages
-1. **Base:** create the private repo with `gh`, set up the workstation and GitHub Actions, clone Mapache and GridCraft into an ignored `refs/` folder, and move Mapache's UI kit to egui 0.38. Add the command list and the AI connection. Done when the app opens an empty window here and AI can control it.
-2. **Data:** import CSV, TXT, Excel, SPSS, Stata and covariance matrices. Add scale types, missing values, groups and derived indicators. Done when 5M rows scroll, sort and filter smoothly.
-3. **Model editor:** project explorer, drag indicators onto the canvas, connect constructs, reflective or formative, moderators, alignment, undo and image export.
+1. **Base:** create the private repo with `gh`, set up the workstation and GitHub Actions, clone Mapache and GridCraft into an ignored `refs/` folder, and move Mapache's UI kit to egui 0.38. Add the command list and the AI connection. Done when the app opens an empty window here and AI can control it. **Built.**
+2. **Data and the main window:** build the window described above. Import CSV, TXT, Excel, SPSS, Stata and covariance matrices. Add scale types, missing values, groups and derived indicators. Done when 5M rows scroll, sort and filter smoothly. **Built.**
+3. **Model editor:** models in the left sidebar, drag indicators onto the canvas, connect constructs, reflective or formative, moderators, alignment, undo and image export.
 4. **PLS-SEM core:** PLS, consistent PLS, bootstrapping, reliability, validity, model fit, mediation and moderation. Reports use SmartPLS's colour rules and export to Excel and HTML. This is the first usable version.
 5. **CB-SEM core:** maximum likelihood, CFA, fit indices, constraints, mean structure, modification indices and bootstrapping.
 6. **Rest of PLS-SEM:** PLSpredict, CVPAT, MICOM, MGA, permutation, IPMA, FIMIX, PLS-POS, CTA-PLS, higher-order and nonlinear models, model comparison, Gaussian copulas, weighted PLS, PCA, blindfolding and power analysis.
@@ -56,6 +71,6 @@ Rough working time for me: about 4 hours for stages 1 to 5 and 4 more for 6 and 
 ## Your call
 I'll go with these unless you comment:
 - **Licence:** GPL-3.0, because we reuse Mapache and `seminr` code. MIT or Apache would mean writing those parts from scratch.
-- **"Identical":** the same views, steps, defaults and result tables, with our own name, icons and wording. [SmartPLS's terms](https://smartpls.com/terms/) bar decompiling it or publishing its screenshots, so I work from its [public docs](https://www.smartpls.com/documentation/algorithms-and-techniques/).
+- **"Identical":** the same steps, defaults and result tables, in the main window described above and with our own name, icons and wording. [SmartPLS's terms](https://smartpls.com/terms/) bar decompiling it or publishing its screenshots, so I work from its [public docs](https://www.smartpls.com/documentation/algorithms-and-techniques/).
 - **Platforms:** macOS first, with Linux built and tested along the way on the workstation. Windows follows after stage 5.
 - **GitHub:** the private repo is `mimamsa` under your active `gh` account, `Genxster1998`. Making it public later would make builds free.

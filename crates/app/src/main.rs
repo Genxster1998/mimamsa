@@ -7,6 +7,11 @@ use std::process::ExitCode;
 use mimamsa::control::{link::Way, mcp};
 use mimamsa::{command, window};
 
+/// Faster than the usual one, and it hands memory back after big jobs, where
+/// macOS would keep about a gigabyte after importing 5 million rows.
+#[global_allocator]
+static MEMORY: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const HELP: &str = "Mimamsa: statistics for social science
 
   mimamsa                    open the app

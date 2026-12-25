@@ -1,0 +1,32 @@
+{
+  "variables": [
+    {"name": "id", "label": "Row number", "scale": "metric"},
+    {"name": "customer", "label": "New or returning customer", "scale": "binary", "labels": [{"value": 1, "label": "New"}, {"value": 2, "label": "Returning"}]},
+    {"name": "region", "label": "Region", "scale": "categorical", "labels": [{"value": 1, "label": "North"}, {"value": 2, "label": "East"}, {"value": 3, "label": "South"}, {"value": 4, "label": "West"}]},
+    {"name": "age", "label": "Age in years", "scale": "metric"},
+    {"name": "QUAL1", "label": "The staff is helpful", "scale": "metric", "min": 1, "max": 7, "labels": [{"value": 1, "label": "Strongly disagree"}, {"value": 7, "label": "Strongly agree"}]},
+    {"name": "QUAL2", "label": "Orders arrive on time", "scale": "metric", "min": 1, "max": 7, "labels": [{"value": 1, "label": "Strongly disagree"}, {"value": 7, "label": "Strongly agree"}]},
+    {"name": "QUAL3", "label": "Problems are solved quickly", "scale": "metric", "min": 1, "max": 7, "labels": [{"value": 1, "label": "Strongly disagree"}, {"value": 7, "label": "Strongly agree"}]},
+    {"name": "QUAL4", "label": "The service is reliable", "scale": "metric", "min": 1, "max": 7, "labels": [{"value": 1, "label": "Strongly disagree"}, {"value": 7, "label": "Strongly agree"}]},
+    {"name": "PRICE1", "label": "The prices are fair", "scale": "metric", "min": 1, "max": 7, "labels": [{"value": 1, "label": "Strongly disagree"}, {"value": 7, "label": "Strongly agree"}]},
+    {"name": "PRICE2", "label": "I get good value for my money", "scale": "metric", "min": 1, "max": 7, "labels": [{"value": 1, "label": "Strongly disagree"}, {"value": 7, "label": "Strongly agree"}]},
+    {"name": "PRICE3", "label": "There are no hidden costs", "scale": "metric", "min": 1, "max": 7, "labels": [{"value": 1, "label": "Strongly disagree"}, {"value": 7, "label": "Strongly agree"}]},
+    {"name": "TRUST1", "label": "This company keeps its promises", "scale": "metric", "min": 1, "max": 7, "labels": [{"value": 1, "label": "Strongly disagree"}, {"value": 7, "label": "Strongly agree"}]},
+    {"name": "TRUST2", "label": "This company is honest", "scale": "metric", "min": 1, "max": 7, "labels": [{"value": 1, "label": "Strongly disagree"}, {"value": 7, "label": "Strongly agree"}]},
+    {"name": "TRUST3", "label": "This company keeps my data safe", "scale": "metric", "min": 1, "max": 7, "labels": [{"value": 1, "label": "Strongly disagree"}, {"value": 7, "label": "Strongly agree"}]},
+    {"name": "SAT1", "label": "Overall, I am satisfied", "scale": "metric", "min": 1, "max": 7, "labels": [{"value": 1, "label": "Strongly disagree"}, {"value": 7, "label": "Strongly agree"}]},
+    {"name": "SAT2", "label": "This company meets my expectations", "scale": "metric", "min": 1, "max": 7, "labels": [{"value": 1, "label": "Strongly disagree"}, {"value": 7, "label": "Strongly agree"}]},
+    {"name": "SAT3", "label": "Choosing this company was right", "scale": "metric", "min": 1, "max": 7, "labels": [{"value": 1, "label": "Strongly disagree"}, {"value": 7, "label": "Strongly agree"}]},
+    {"name": "SWITCH1", "label": "Changing to another company would take effort", "scale": "metric", "min": 1, "max": 7, "labels": [{"value": 1, "label": "Strongly disagree"}, {"value": 7, "label": "Strongly agree"}]},
+    {"name": "SWITCH2", "label": "Changing would cost me money", "scale": "metric", "min": 1, "max": 7, "labels": [{"value": 1, "label": "Strongly disagree"}, {"value": 7, "label": "Strongly agree"}]},
+    {"name": "SWITCH3", "label": "I would lose benefits by changing", "scale": "metric", "min": 1, "max": 7, "labels": [{"value": 1, "label": "Strongly disagree"}, {"value": 7, "label": "Strongly agree"}]},
+    {"name": "LOY1", "label": "I will buy here again", "scale": "metric", "min": 1, "max": 7, "labels": [{"value": 1, "label": "Strongly disagree"}, {"value": 7, "label": "Strongly agree"}]},
+    {"name": "LOY2", "label": "I recommend this company to others", "scale": "metric", "min": 1, "max": 7, "labels": [{"value": 1, "label": "Strongly disagree"}, {"value": 7, "label": "Strongly agree"}]},
+    {"name": "LOY3", "label": "This company is my first choice", "scale": "metric", "min": 1, "max": 7, "labels": [{"value": 1, "label": "Strongly disagree"}, {"value": 7, "label": "Strongly agree"}]},
+    {"name": "LOY4", "label": "I would stay even if prices rose", "scale": "metric", "min": 1, "max": 7, "labels": [{"value": 1, "label": "Strongly disagree"}, {"value": 7, "label": "Strongly agree"}]}
+  ],
+  "groups": [
+    {"name": "New customers", "conditions": [{"variable": "customer", "test": "is", "values": [1]}]},
+    {"name": "Returning customers", "conditions": [{"variable": "customer", "test": "is", "values": [2]}]}
+  ]
+}

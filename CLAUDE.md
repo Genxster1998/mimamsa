@@ -18,13 +18,20 @@ the backup, and its minutes cost money: start `Mac app` only when it's needed.
 
 ## Where things are
 - `crates/ui`: buttons, fields, windows, lists. From Mapache, see `NOTICE.md`.
-- `crates/app`: the app. `command.rs` and `commands.rs` are what it can do,
-  `app.rs` its state and screens, `window.rs` its window, `control/` how AI uses it.
+- `crates/data`: reading files, conditions, sorting, statistics, new variables.
+  No interface code. Missing answers stay in a column and `Answers` hides them.
+- `crates/app`: the app. `command.rs` and `commands/` are what it can do,
+  `app.rs` its state, `project.rs` projects on disk and undo, `tabs.rs` what is
+  open, `jobs.rs` work in the background, `window.rs` its window, `control/` how
+  AI uses it.
+- `crates/app/src/view/`: the screens. `mod.rs` arranges them, `actions.rs` lists
+  the buttons of the toolbar and search, `dialogs/` are the pop-ups.
 - `examples/`: a simulated survey whose right results are known, to check with.
+- `scripts/test-*` make the files and right results the tests in `crates/data` use.
 - `refs/` (git-ignored): Mapache, GridCraft and the SmartPLS docs, to read.
 
 ## AI can do everything a person can
-- Each action is a command in `commands.rs`, and its button runs that command
+- Each action is a command in `commands/`, and its button runs that command
   (`App::ask`). Add the command first. Its description and the notes on its
   arguments are all that AI knows about it, so say what it does and when to use it.
 - Each control has a name in words. The kit's functions ask for one. Text that is
@@ -35,7 +42,16 @@ the backup, and its minutes cost money: start `Mac app` only when it's needed.
   presses on it are refused.
 - MCP owns the standard output of `mimamsa mcp`. Notes go through `log`.
 
+## Data and projects
+- Anything that goes through many answers runs with `App::start`, never in the
+  window's own thread. Results must not depend on the number of threads.
+- Data files are written once and never changed; `project.json` says which are
+  used. The person's own files are only read.
+- `RUST_LOG=mimamsa=trace` shows how long each frame took.
+
 ## Interface
 - Use the kit instead of egui's own widgets; `tests/conventions.rs` checks it.
+- A control in a settings row needs a width of its own. One that is cut to its
+  room shrinks in every frame.
 - Icons are Lucide names. `scripts/icon-font` explains why they were moved.
 - Text is short, plain and in sentence case. Say what went wrong and what to do.

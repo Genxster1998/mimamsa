@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/ui", "crates/app"]
+members = ["crates/data", "crates/ui", "crates/app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,7 @@ repository = "https://github.com/Genxster1998/mimamsa"
 publish = false
 
 [workspace.dependencies]
+mimamsa-data = { path = "crates/data" }
 mimamsa-ui = { path = "crates/ui" }
 
 eframe = "0.38.1"
@@ -20,15 +21,35 @@ egui-wgpu = "0.38.1"
 egui_inspection = { version = "0.38.1", features = ["plugin"] }
 egui_inspection_tools = "0.1.0"
 
+# Data files. `ambers` reads SPSS files and hands them over in version 57 of
+# Arrow, so that is the version used for everything.
+ambers = "0.6"
+arrow-array = { version = "57", default-features = false }
+arrow-buffer = "57"
+arrow-ipc = { version = "57", default-features = false }
+arrow-schema = "57"
+bytes = "1.9"
+calamine = "0.41"
+dta = "0.6"
+encoding_rs = "0.8"
+hashbrown = "0.17"
+libm = "0.2"
+memchr = "2"
+memmap2 = "0.9"
+rayon = "1.12"
+
 base64 = "0.23"
 env_logger = "0.11"
 log = "0.4"
+mimalloc = "3.7"
 pollster = "0.4"
+rfd = "0.18"
 rmcp = { version = "3.17", default-features = false, features = ["server", "transport-io"] }
 schemars = "1.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["io-std", "rt", "sync", "time"] }
+trash = "5.4"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

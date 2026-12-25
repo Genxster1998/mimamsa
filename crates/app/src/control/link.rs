@@ -70,7 +70,7 @@ pub async fn ask(link: Arc<dyn Link>, ask: Ask) -> Result<Answer, String> {
 
 pub fn connect(way: Way) -> Result<Arc<dyn Link>, String> {
     match way {
-        Way::NoWindow => Ok(Here::new(Headless::new(Some(settings::file())))),
+        Way::NoWindow => Ok(Here::new(Headless::new(settings::Home::usual()))),
         #[cfg(unix)]
         Way::Window => match unix::join() {
             Some(link) => Ok(link),

@@ -35,6 +35,21 @@ pub fn toolbar_toggle(ui: &mut egui::Ui, icon: &str, name: &str, on: bool) -> eg
     named_choice(r, on, name)
 }
 
+/// A button in a toolbar whose tooltip says more than its name, such as its
+/// keys or why it can't be pressed now. `on` is for one that stays pressed.
+pub fn toolbar_item(ui: &mut egui::Ui, enabled: bool, icon: &str, name: &str, tip: &str, on: Option<bool>) -> egui::Response {
+    let mut look = toolbar_look(icon);
+    if on == Some(true) {
+        look = look.fill(color::accent_soft(ui)).stroke(egui::Stroke::NONE).frame_when_inactive(true);
+    }
+    let r = ui.add_enabled(enabled, look);
+    match on {
+        Some(on) => name_choice(&r, on, name),
+        None => super::names::name(&r, name),
+    }
+    r.on_hover_text(tip).on_disabled_hover_text(tip)
+}
+
 fn toolbar_look(icon: &str) -> egui::Button<'static> {
     egui::Button::new(RichText::new(crate::icons::icon(icon)).size(size::ICON + 1.0)).frame_when_inactive(false).min_size(egui::Vec2::splat(super::tokens::control::BTN_TOOLBAR))
 }

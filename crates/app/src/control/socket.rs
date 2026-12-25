@@ -1,6 +1,7 @@
 //! The door AI comes in by: a socket in the app's own folder, which only
 //! programs of the same user can open. Nothing listens on the network.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io;
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
@@ -8,15 +9,15 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use egui::{ViewportCommand, ViewportId};
 use egui_inspection::InspectionPlugin;
 use egui_inspection::protocol::{Request, read_message, write_message};
 
 use super::{AFTER, Answer, Ask, acts, without_repeats};
 use crate::app::{Ai, App};
-use crate::command::{self, Effect, Object};
+use crate::command::{self, Effect, Object, Reply};
+use crate::jobs::wake;
 
 /// How long the window may take over a request about the screen.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -49,9 +50,17 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A request whose job is still running.
+struct Waiting {
+    job: u64,
+    until: Instant,
+    reply: mpsc::Sender<Answer>,
+}
+
 pub struct Door {
     path: PathBuf,
     shared: Arc<Shared>,
+    waiting: RefCell<Vec<Waiting>>,
 }
 
 impl Door {
@@ -94,7 +103,7 @@ impl Door {
                 }
             }
         })?;
-        Ok(Self { path, shared })
+        Ok(Self { path, shared, waiting: RefCell::default() })
     }
 
     /// Who came in by this door.
@@ -106,8 +115,26 @@ impl Door {
     pub fn serve(&self, app: &mut App) {
         loop {
             let Some(Asked { name, arguments, reply }) = lock(&self.shared.asked).pop_front() else { break };
-            let _ = reply.send(command::run(app, &name, arguments).map_or_else(Answer::Failed, Answer::Done));
+            let answer = match command::start(app, &name, arguments) {
+                Ok(Reply::Now(result)) => Answer::Done(result),
+                Ok(Reply::Later(job)) => {
+                    self.waiting.borrow_mut().push(Waiting { job, until: Instant::now() + command::PATIENCE, reply });
+                    continue;
+                }
+                Err(problem) => Answer::Failed(problem),
+            };
+            let _ = reply.send(answer);
         }
+        self.waiting.borrow_mut().retain(|w| {
+            let answer = match app.jobs.outcome(w.job) {
+                Some(outcome) => outcome.map_or_else(Answer::Failed, Answer::Done),
+                None if !app.jobs.knows(w.job) => Answer::Failed("It was cancelled.".into()),
+                None if Instant::now() > w.until => Answer::Done(app.jobs.unfinished(w.job)),
+                None => return true,
+            };
+            let _ = w.reply.send(answer);
+            false
+        });
     }
 
     pub fn path(&self) -> &Path {
@@ -121,6 +148,7 @@ impl Drop for Door {
         // What was asked just now can't be done any more. Its askers hear so,
         // and the last answers get out.
         lock(&self.shared.asked).clear();
+        self.waiting.borrow_mut().clear();
         for _ in 0..100 {
             if self.shared.unanswered.load(SeqCst) == 0 {
                 break;
@@ -151,7 +179,15 @@ fn talk(mut stream: UnixStream, ctx: &egui::Context, shared: &Arc<Shared>, count
                 let (reply, answer) = mpsc::channel();
                 lock(&shared.asked).push_back(Asked { name, arguments, reply });
                 wake(ctx);
-                (answer.recv().unwrap_or(Answer::Gone), acted)
+                let answer = loop {
+                    match answer.recv_timeout(Duration::from_millis(100)) {
+                        Ok(answer) => break answer,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break Answer::Gone,
+                        // A hidden window has to be asked to look after its jobs.
+                        Err(mpsc::RecvTimeoutError::Timeout) => wake(ctx),
+                    }
+                };
+                (answer, acted)
             }
             Ask::Screen(request) => {
                 let acted = acts(&request);
@@ -205,9 +241,4 @@ fn sweep(new: &Path) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
-}
-
-/// Has the window draw a frame, even while it is hidden.
-fn wake(ctx: &egui::Context) {
-    ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
 }

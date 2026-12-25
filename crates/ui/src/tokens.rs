@@ -154,6 +154,20 @@ pub mod color {
         if ui.visuals().dark_mode && dark_fill { egui::Stroke::new(1.0, Color32::from_white_alpha(36)) } else { egui::Stroke::NONE }
     }
 
+    /// The bars of a chart that shows one thing. They stand out from every
+    /// surface by at least 3 to 1.
+    pub fn chart(ui: &egui::Ui) -> Color32 {
+        if ui.visuals().dark_mode { Color32::from_rgb(0x33, 0x8c, 0xed) } else { Color32::from_rgb(0x25, 0x7d, 0xe0) }
+    }
+
+    /// Behind a number from -1 to 1: red below zero and blue above, stronger
+    /// the further away from it. Text on it stays easy to read.
+    pub fn signed(ui: &egui::Ui, value: f32) -> Color32 {
+        let red = if ui.visuals().dark_mode { Color32::from_rgb(0xeb, 0x62, 0x63) } else { Color32::from_rgb(0xec, 0x46, 0x47) };
+        let pole = if value < 0.0 { red } else { chart(ui) };
+        surface_sunken(ui).lerp_to_gamma(pole, 0.5 * value.abs().min(1.0))
+    }
+
     pub fn accent_soft(ui: &egui::Ui) -> Color32 {
         let factor = if ui.visuals().dark_mode { 0.28 } else { 0.16 };
         ui.visuals().selection.bg_fill.gamma_multiply(factor)
@@ -318,6 +332,12 @@ mod tests {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let panel = color::surface_panel(ui);
                 assert!(contrast(color::accent_indicator(ui), panel) >= 4.5, "{setting}: indicator on panel");
+                for surface in [panel, color::surface_window(ui), color::surface_sunken(ui)] {
+                    assert!(contrast(color::chart(ui), surface) >= 3.0, "{setting}: a chart's bars");
+                }
+                for value in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+                    assert!(contrast(color::ink_primary(ui), color::signed(ui, value)) >= 4.5, "{setting}: text on {value}");
+                }
                 for st in [Status::Good, Status::Warning, Status::Error] {
                     assert!(contrast(color::status_ink(ui, st), panel) >= 3.5, "{setting}: {st:?} ink on panel");
                 }

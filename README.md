@@ -5,8 +5,24 @@ what SmartPLS does, PLS-SEM and CB-SEM, and then grows to cover methods from
 SPSS and Stata.
 
 It is written in Rust with [egui](https://github.com/emilk/egui). **It is at
-its start:** the app opens and AI can run it, but it can't open data yet.
-[docs/plan.md](docs/plan.md) says what comes next.
+its start:** it opens and prepares data, but it can't draw or calculate models
+yet. [docs/plan.md](docs/plan.md) says what comes next.
+
+## What it can do now
+
+- **Open data:** CSV and text files, Excel (`.xlsx`, `.xls`, `.xlsb`),
+  OpenDocument sheets, SPSS, Stata, and correlation or covariance matrices.
+- **Browse millions of rows:** scrolling, sorting and filtering stay smooth with
+  5 million rows.
+- **Describe it:** scales, labels, missing values, statistics, charts and
+  correlations.
+- **Prepare it:** groups, and new variables that are reversed, recoded,
+  combined or made into dummies. Changes to a project can be undone.
+- **Export it** as CSV.
+
+**Open the example** on the start screen is a good first try. Projects are
+folders in `Mimamsa` in your home folder; Settings can change that. Your own
+files are only ever read.
 
 ## Let AI use it
 

@@ -1,0 +1,93 @@
+#!/usr/bin/env Rscript
+# Makes the SPSS and Stata files that the tests in crates/data read, and beside
+# each a CSV file with what is in it.
+#
+#   scripts/test-files              into crates/data/tests/files/
+#   scripts/test-files real DIR     also copies the sample files of the installed
+#                                   R packages into DIR, to try them as well:
+#                                   MIMAMSA_FILES=DIR cargo test -p mimamsa-data
+#
+# Needs R with haven and foreign.
+suppressPackageStartupMessages(library(haven))
+
+# What Mimamsa should find: numbers in full, dates and times as text, nothing
+# for a missing value.
+period <- function(n, parts, letter) sprintf("%d%s%s", 1960 + n %/% parts, letter, if (letter == "m") sprintf("%02d", 1 + n %% parts) else as.character(1 + n %% parts))
+clock <- function(s) { r <- round(abs(as.numeric(s)) * 1000) / 1000; w <- floor(r); f <- round((r - w) * 1000)
+  paste0(ifelse(s < 0, "-", ""), sprintf("%02d:%02d:%02d", as.integer(w %/% 3600), as.integer(w %/% 60 %% 60), as.integer(w %% 60)), ifelse(f > 0, sprintf(".%03d", as.integer(f)), "")) }
+plain <- function(x) {
+  format <- attr(x, "format.stata"); if (is.null(format)) format <- ""
+  kind <- sub("^%-?t(.).*$", "\\1", format)
+  out <- if (inherits(x, "Date")) format(x, "%Y-%m-%d")
+  else if (inherits(x, "POSIXct")) { s <- as.numeric(x); paste(format(as.POSIXct(floor(s / 86400) * 86400, origin = "1970-01-01", tz = "UTC"), "%Y-%m-%d"), clock(s - floor(s / 86400) * 86400)) }
+  else if (inherits(x, "difftime")) clock(as.numeric(x, units = "secs"))
+  else if (is.character(x)) { v <- sub(" +$", "", as.vector(x)); v[!is.na(v) & v == ""] <- NA; v }
+  else if (grepl("^%-?t[mqhw]", format)) mapply(function(n) if (is.na(n)) NA else period(n, c(m = 12, q = 4, h = 2, w = 52)[[kind]], kind), as.integer(x))
+  else sprintf("%.17g", as.vector(unclass(x)))
+  out[is.na(as.vector(unclass(x)))] <- NA
+  out
+}
+expect <- function(data, file) {
+  cells <- lapply(data, plain)
+  quoted <- function(v) ifelse(is.na(v), "", paste0('"', gsub('"', '""', v), '"'))
+  lines <- do.call(paste, c(lapply(cells, quoted), sep = ","))
+  writeLines(enc2utf8(c(paste(quoted(names(data)), collapse = ","), lines)), file(paste0(file, ".expected.csv"), encoding = "UTF-8"), useBytes = TRUE)
+}
+keep <- function(file, read) expect(as.data.frame(read(file)), file)
+
+args <- commandArgs(TRUE)
+if (length(args) == 2 && args[1] == "real") {
+  dir <- args[2]; dir.create(dir, showWarnings = FALSE, recursive = TRUE)
+  files <- list.files(c(system.file("tests", package = "foreign"), system.file("files", package = "foreign"), system.file("examples", package = "haven")), "\\.(sav|zsav|dta)$", full.names = TRUE)
+  for (from in files) {
+    to <- file.path(dir, basename(from)); file.copy(from, to, overwrite = TRUE)
+    read <- if (grepl("dta$", to)) function(f) tryCatch(read_dta(f), error = function(e) { d <- foreign::read.dta(f, convert.dates = FALSE, convert.factors = FALSE); f <- attr(d, "formats"); for (i in seq_along(d)) attr(d[[i]], "format.stata") <- f[i]; d })
+            else function(f) read_sav(f, user_na = TRUE)
+    ok <- tryCatch({ keep(to, read); TRUE }, error = function(e) { message(basename(to), ": ", conditionMessage(e)); FALSE })
+    if (!ok) file.remove(to)
+  }
+  message(length(list.files(dir, "expected")), " files in ", dir)
+  quit()
+}
+
+here <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))
+dir <- file.path(dirname(normalizePath(here)), "..", "crates", "data", "tests", "files")
+n <- 12
+long <- paste(rep("A long answer that goes on and on.", 9), collapse = " ")
+survey <- data.frame(id = 1:n)
+survey$q1 <- labelled_spss(c(1, 2, 3, -99, 5, 6, 7, 1, NA, 3, 4, 5), c(Never = 1, Always = 7, Refused = -99), na_values = -99, label = "How often do you visit us?")
+survey$q2 <- labelled_spss(c(10, 95, 30, 40, 50, 60, 70, 80, 89, 90, 99, NA), NULL, na_range = c(90, 99), label = "Percent of the time")
+survey$income <- c(1234.56, NA, 0.1, 1/3, -5, 1e6, 2.5, 99999.99, 0, 1e-7, 42, 7)
+survey$region <- factor(c("north", "south", NA, "north", "east", "west", "south", "south", "north", "east", "west", "west"), c("north", "south", "east", "west"))
+survey$rank <- factor(rep(c("low", "middle", "high"), 4), c("low", "middle", "high"), ordered = TRUE)
+survey$member <- rep(c(0, 1), 6)
+survey$town <- c("Rome", "Zürich", "", "Αθήνα", "東京", "New York", "a, \"b\"", NA, "x", "Rome", "Rome", "São Paulo")
+survey$comment <- c(long, "", "short", rep(NA, 8), paste0(long, "!"))
+survey$day <- as.Date("2024-02-28") + c(0:10, NA)
+survey$moment <- as.POSIXct("2024-12-31 23:59:58", tz = "UTC") + c(0:10, NA)
+attr(survey$member, "label") <- "Member of the club"
+
+spss <- function(file, ...) { write_sav(survey, file, ...); keep(file, function(f) read_sav(f, user_na = TRUE)) }
+spss(file.path(dir, "survey.sav"))
+spss(file.path(dir, "packed.zsav"), compress = "zsav")
+spss(file.path(dir, "loose.sav"), compress = "none")
+
+stata <- survey
+stata$q1 <- labelled(replace(as.vector(zap_missing(survey$q1)), c(4, 9), c(tagged_na("a"), NA)), c(Never = 1L, Always = 7L), label = "How often do you visit us?")
+stata$q2 <- as.vector(unclass(survey$q2))
+stata$town <- as.character(survey$town)
+stata$month <- structure(c(768:778, NA), format.stata = "%tm")
+stata$quarter <- structure(c(-1:10), format.stata = "%tq")
+for (version in c(8, 10, 12, 13, 14, 15)) {
+  file <- file.path(dir, sprintf("stata-%02d.dta", version))
+  # Before Stata 14, files held no letters beyond the Western ones.
+  data <- stata; if (version < 14) data$town <- chartr("Αθήνα東京", "Athinato", data$town)
+  if (version < 13) data$comment <- substr(data$comment, 1, 200) else data$comment[is.na(data$comment)] <- ""
+  write_dta(data, file, version = version, strl_threshold = 200)
+  keep(file, read_dta)
+}
+file <- file.path(dir, "stata-06.dta")
+old <- data.frame(id = 1:4, x = c(1.5, NA, -3, 100), town = c("Rome", "Bern", "Paris", "Oslo"))
+foreign::write.dta(old, file, version = 6)
+expect(old, file)
+message(length(list.files(dir, "expected")), " files in crates/data/tests/files")

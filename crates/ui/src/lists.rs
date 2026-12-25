@@ -109,6 +109,62 @@ pub fn list_row_actions(ui: &mut egui::Ui, selected: bool, text: &str, note: &st
     (resp, out)
 }
 
+/// How a row of [`icon_row`] looks.
+#[derive(Clone, Copy, Default)]
+pub struct IconRow<'a> {
+    pub icon: &'a str,
+    pub text: &'a str,
+    /// Stands at the right end, less visible.
+    pub note: &'a str,
+    pub selected: bool,
+    pub weak: bool,
+    /// How many steps it is moved to the right.
+    pub depth: usize,
+}
+
+/// A low row with a picture in front, for long lists.
+pub fn icon_row(ui: &mut egui::Ui, look: IconRow) -> egui::Response {
+    let (rect, resp) = row_with(ui, RowOpts::new(crate::grid::GRID_ROW).selected(look.selected).soft(true));
+    crate::names::name_choice(&resp, look.selected, look.text);
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let (plain, weak) = (color::ink_primary(ui), color::ink_secondary(ui));
+    let ink = if look.weak { weak } else { plain };
+    let mut left = rect.left() + space::S + look.depth as f32 * space::L;
+    if !look.icon.is_empty() {
+        let at = egui::pos2(left + size::ROW_ICON / 2.0 + 1.0, rect.center().y);
+        ui.painter().text(at, egui::Align2::CENTER_CENTER, crate::icons::icon(look.icon), FontId::proportional(size::ROW_ICON), weak);
+        left += size::ROW_ICON + space::S + space::XS;
+    }
+    let mut right = rect.right() - space::S;
+    let within = |text: &str, font: f32, ink: egui::Color32, width: f32| {
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), FontId::proportional(font), ink);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    let mut cut = false;
+    if !look.note.is_empty() {
+        // The name matters more than the note, which gets what the name leaves
+        // it, but at least a third.
+        let room = right - left;
+        let name = within(look.text, size::BODY, ink, room).size().x;
+        let note = within(look.note, size::SMALL, weak, (room - name - space::M).max(room / 3.0));
+        cut = note.elided;
+        right -= note.size().x;
+        ui.painter().galley(egui::pos2(right, rect.center().y - note.size().y / 2.0), note, weak);
+        right -= space::M;
+    }
+    let text = within(look.text, size::BODY, ink, right - left);
+    cut |= text.elided;
+    ui.painter().galley(egui::pos2(left, rect.center().y - text.size().y / 2.0), text, ink);
+    match cut {
+        true if look.note.is_empty() => resp.on_hover_text(look.text),
+        true => resp.on_hover_text(format!("{}\n{}", look.text, look.note)),
+        false => resp,
+    }
+}
+
 pub fn drop_line(ui: &egui::Ui, x_range: egui::Rangef, y: f32) {
     let accent = color::accent_indicator(ui);
     ui.painter().hline(x_range, y, Stroke::new(stroke::STRONG, accent));

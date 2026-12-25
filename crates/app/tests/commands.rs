@@ -2,7 +2,7 @@
 
 use mimamsa::app::App;
 use mimamsa::command::{self, Object};
-use mimamsa::settings::Theme;
+use mimamsa::settings::{Home, Theme};
 use serde_json::{Value, json};
 
 fn arguments(v: Value) -> Object {
@@ -28,16 +28,19 @@ fn every_command_can_be_a_tool_and_explains_itself() {
 
 #[test]
 fn commands_run_and_say_what_is_wrong() {
-    let mut app = App::new(&egui::Context::default(), None);
+    let mut app = App::new(&egui::Context::default(), Home::passing());
     let status = command::run(&mut app, "app_status", Object::new()).unwrap();
     assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!((&status["dialog"], &status["theme"]), (&Value::Null, &json!("system")));
+    assert_eq!((&status["dialogs"], &status["theme"]), (&json!([]), &json!("system")));
 
     let status = command::run(&mut app, "set_theme", arguments(json!({ "theme": "dark" }))).unwrap();
     assert_eq!((app.settings.theme, &status["theme"]), (Theme::Dark, &json!("dark")));
     let status = command::run(&mut app, "open_dialog", arguments(json!({ "dialog": "about" }))).unwrap();
-    assert_eq!(status["dialog"], "about");
-    assert_eq!(command::run(&mut app, "close_dialog", Object::new()).unwrap()["dialog"], Value::Null);
+    assert_eq!(status["dialogs"], json!(["about"]));
+    let status = command::run(&mut app, "open_dialog", arguments(json!({ "dialog": "settings" }))).unwrap();
+    assert_eq!(status["dialogs"], json!(["about", "settings"]), "several can be open");
+    assert_eq!(command::run(&mut app, "close_dialog", arguments(json!({ "dialog": "about" }))).unwrap()["dialogs"], json!(["settings"]));
+    assert_eq!(command::run(&mut app, "close_dialog", Object::new()).unwrap()["dialogs"], json!([]));
     assert_eq!(command::run(&mut app, "quit", Object::new()).unwrap()["quitting"], true);
 
     let wrong = |app: &mut App, name: &str, a: Value| command::run(app, name, arguments(a)).unwrap_err();
@@ -53,7 +56,7 @@ fn commands_run_and_say_what_is_wrong() {
 /// What AI is told about a result is what it gets.
 #[test]
 fn results_have_everything_their_schema_promises() {
-    let mut app = App::new(&egui::Context::default(), None);
+    let mut app = App::new(&egui::Context::default(), Home::passing());
     let status = command::run(&mut app, "app_status", Object::new()).unwrap();
     let schema = &command::find("app_status").unwrap().output;
     let promised: Vec<&str> = schema["required"].as_array().unwrap().iter().filter_map(Value::as_str).collect();

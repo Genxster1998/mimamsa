@@ -18,5 +18,8 @@ It contains work by others:
   characters were moved to another range by `scripts/icon-font`. Text:
   `crates/ui/assets/fonts/Lucide-LICENSE.txt`.
 
+The libraries it is built with are listed in `Cargo.lock`, each under its own
+licence.
+
 SmartPLS, SPSS and Stata are trademarks of their owners. Mimamsa isn't made or
 endorsed by them.
