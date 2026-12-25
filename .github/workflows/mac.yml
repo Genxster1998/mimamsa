@@ -1,0 +1,33 @@
+# The Mac app from real Apple tools. Started by hand: a minute on a Mac costs
+# ten times one on Linux, so the workstation builds the everyday ones.
+name: Mac app
+on: workflow_dispatch
+permissions:
+  contents: read
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  MACOSX_DEPLOYMENT_TARGET: "12.0"
+jobs:
+  app:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p mimamsa
+      - name: Make the app
+        run: |
+          mkdir -p dist
+          scripts/bundle-mac target/release/mimamsa dist/Mimamsa.app
+          dist/Mimamsa.app/Contents/MacOS/mimamsa --version
+          ditto -c -k --keepParent dist/Mimamsa.app dist/Mimamsa.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Mimamsa-mac
+          path: dist/Mimamsa.zip
+          compression-level: 0
+          retention-days: 14

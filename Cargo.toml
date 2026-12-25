@@ -1,0 +1,52 @@
+[workspace]
+resolver = "3"
+members = ["crates/ui", "crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/Genxster1998/mimamsa"
+publish = false
+
+[workspace.dependencies]
+mimamsa-ui = { path = "crates/ui" }
+
+eframe = "0.38.1"
+egui = { version = "0.38.1", default-features = false }
+egui-wgpu = "0.38.1"
+# Reads the controls, presses them and takes pictures, for AI and for tests.
+egui_inspection = { version = "0.38.1", features = ["plugin"] }
+egui_inspection_tools = "0.1.0"
+
+base64 = "0.23"
+env_logger = "0.11"
+log = "0.4"
+pollster = "0.4"
+rmcp = { version = "3.17", default-features = false, features = ["server", "transport-io"] }
+schemars = "1.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["io-std", "rt", "sync", "time"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# Quick to rebuild, but with the libraries optimised: number crunching and
+# drawing are far too slow to test without it.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+incremental = false
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+debug = 0
+strip = "symbols"

@@ -1,0 +1,3 @@
+# Nothing may compile on a developer's Mac: see scripts/rustc-guard.
+[build]
+rustc-wrapper = "scripts/rustc-guard"

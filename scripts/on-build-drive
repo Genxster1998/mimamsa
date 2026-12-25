@@ -1,0 +1,44 @@
+#!/bin/bash
+# On the Linux workstation: runs a command so that everything it writes stays
+# in one folder on the build drive. The rest of the machine is read-only to it.
+#
+#   on-build-drive <folder on the build drive> <command> [arguments]
+#
+# Building for the Mac uses the Apple SDK that Swift's SDK bundle installed.
+set -euo pipefail
+root=$1
+shift
+scratch=$(mktemp -d /tmp/mimamsa-build.XXXXXX)
+trap 'rm -rf -- "$scratch"' EXIT
+mkdir -p "$root/cargo-home" "$root/target"
+
+env=(
+    --setenv CARGO_HOME "$root/cargo-home"
+    --setenv CARGO_TARGET_DIR "$root/target"
+    --setenv TMPDIR "$scratch"
+    --setenv XDG_CACHE_HOME "$scratch"
+    --setenv MIMAMSA_HOME "$scratch/home"
+    --setenv CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER clang
+    --setenv CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS "-C link-arg=-fuse-ld=mold"
+)
+case " $* " in
+    *" aarch64-apple-darwin "*)
+        sdk=${MACOS_SDK:-$HOME/.swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk}
+        [ -d "$sdk" ] || { echo "No Apple SDK at $sdk" >&2; exit 1; }
+        env+=(
+            --setenv SDKROOT "$sdk"
+            --setenv MACOSX_DEPLOYMENT_TARGET 12.0
+            --setenv CC_aarch64_apple_darwin clang
+            --setenv CXX_aarch64_apple_darwin clang++
+            --setenv AR_aarch64_apple_darwin llvm-ar
+            --setenv CFLAGS_aarch64_apple_darwin "--target=arm64-apple-macos12.0 -isysroot $sdk"
+            --setenv CXXFLAGS_aarch64_apple_darwin "--target=arm64-apple-macos12.0 -isysroot $sdk"
+            --setenv CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER clang
+            --setenv CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS "-C link-arg=--target=arm64-apple-macos12.0 -C link-arg=-fuse-ld=lld"
+        )
+        ;;
+esac
+
+nice -n 5 bwrap --die-with-parent --ro-bind / / --dev-bind /dev /dev --proc /proc \
+    --bind "$scratch" "$scratch" --bind "$root" "$root" \
+    --chdir "$root/src" "${env[@]}" "$@"

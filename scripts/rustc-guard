@@ -1,0 +1,15 @@
+#!/bin/sh
+# Cargo runs every compiler call through this. On a Mac it refuses to compile,
+# because the build caches wear out the laptop's SSD. Questions about the
+# compiler (its version, its settings) still work, so editors and
+# `cargo metadata` do too. GitHub's Macs may compile.
+if [ -d /System/Library/CoreServices ] && [ -z "${GITHUB_ACTIONS:-}" ]; then
+    case " $* " in
+        *" -vV "* | *" --print"*) ;;
+        *)
+            echo "Mimamsa is never compiled on this Mac. Use scripts/remote, which builds on the workstation." >&2
+            exit 1
+            ;;
+    esac
+fi
+exec "$@"

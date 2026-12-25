@@ -1,0 +1,5 @@
+/target
+/dist
+/refs
+/scripts/remote.env
+.DS_Store

@@ -1,0 +1,44 @@
+# Mimamsa
+
+A free, native desktop app for statistics in social science. It starts with
+what SmartPLS does, PLS-SEM and CB-SEM, and then grows to cover methods from
+SPSS and Stata.
+
+It is written in Rust with [egui](https://github.com/emilk/egui). **It is at
+its start:** the app opens and AI can run it, but it can't open data yet.
+[docs/plan.md](docs/plan.md) says what comes next.
+
+## Let AI use it
+
+Every action in the app is also a command for AI apps, over
+[MCP](https://modelcontextprotocol.io). To connect Claude Code, run this once:
+
+```sh
+claude mcp add mimamsa -- /Applications/Mimamsa.app/Contents/MacOS/mimamsa mcp
+```
+
+Settings in the app shows the same command with the right path, and the
+settings for other AI apps. AI opens a Mimamsa window of its own. To let it use
+a window you opened, turn on **Let AI use windows I open** in Settings.
+
+| Command | What it does |
+| --- | --- |
+| `mimamsa` | opens the app |
+| `mimamsa mcp` | lets an AI app use Mimamsa, in a window you can watch |
+| `mimamsa mcp --no-window` | the same, without any window |
+| `mimamsa commands` | lists everything AI can have it do, as JSON |
+
+## Build it
+
+With Rust 1.95 or later: `cargo run --release -p mimamsa`. On Linux it also
+needs the development packages listed in
+[the checks](.github/workflows/checks.yml).
+
+This project's own Macs never compile it. [CLAUDE.md](CLAUDE.md) says how it is
+built on a Linux workstation instead, and `scripts/rustc-guard` enforces it: to
+compile on a Mac of yours, remove the `rustc-wrapper` line from
+`.cargo/config.toml`.
+
+## Licence
+
+GPL-3.0-or-later. [NOTICE.md](NOTICE.md) credits the work of others in it.

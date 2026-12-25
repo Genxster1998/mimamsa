@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Draws the app's icon: one construct leading to another, as in a path model.
+
+Writes crates/app/assets/Mimamsa.icns (for the Mac, so run this on one) and
+icon.png (for windows elsewhere). Needs Pillow.
+"""
+import pathlib
+import subprocess
+import tempfile
+
+from PIL import Image, ImageChops, ImageDraw, ImageFilter
+
+out = pathlib.Path(__file__).resolve().parent.parent / "crates/app/assets"
+FULL = 1024
+FINE = 4  # drawn this much larger, then made smaller, for smooth edges
+TOP, BOTTOM = (0x4F, 0x8A, 0xFF), (0x1D, 0x4E, 0xD8)
+
+
+def draw(simple):
+    """The icon on Apple's grid. Small sizes get a simpler, bolder drawing."""
+    n = FULL * FINE
+    s = lambda v: v * FINE
+    shape = Image.new("L", (n, n), 0)
+    ImageDraw.Draw(shape).rounded_rectangle([s(100), s(100), s(924), s(924)], radius=s(186), fill=255)
+    shade = Image.new("RGBA", (1, 256))
+    for y in range(256):
+        shade.putpixel((0, y), tuple(round(a + (b - a) * y / 255) for a, b in zip(TOP, BOTTOM)) + (255,))
+    plate = shade.resize((n, n), Image.BICUBIC)
+    plate.putalpha(shape)
+
+    ink = Image.new("L", (n, n), 0)
+    d = ImageDraw.Draw(ink)
+    y, r, w = 512, 132 if simple else 118, 54 if simple else 40
+    left, right = (300, 724) if simple else (296, 728)
+    ring = lambda x, y, r, w: d.ellipse([s(x - r), s(y - r), s(x + r), s(y + r)], outline=255, width=s(w))
+    d.ellipse([s(left - r), s(y - r), s(left + r), s(y + r)], fill=255)
+    ring(right, y, r, w)
+    tip = right - r - 10
+    head = 74 if simple else 62
+    d.line([s(left + r - 4), s(y), s(tip - head + 6), s(y)], fill=255, width=s(w))
+    d.polygon([(s(tip), s(y)), (s(tip - head), s(y - head * 0.72)), (s(tip - head), s(y + head * 0.72))], fill=255)
+    if not simple:
+        # What was measured: the squares of an indicator each.
+        for x, off in [(left, -1), (left, 1), (right, -1), (right, 1)]:
+            cy = y + off * 246
+            d.line([s(x), s(y + off * (r - 4)), s(x), s(cy - off * 40)], fill=255, width=s(20))
+            d.rounded_rectangle([s(x - 52), s(cy - 40), s(x + 52), s(cy + 40)], radius=s(16), fill=255)
+    white = Image.new("RGBA", (n, n), (255, 255, 255, 255))
+    white.putalpha(ink)
+
+    under = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    soft = ImageChops.offset(shape, 0, s(10)).resize((FULL, FULL), Image.LANCZOS).filter(ImageFilter.GaussianBlur(12)).point(lambda a: a * 0.28)
+    icon = Image.alpha_composite(Image.alpha_composite(under, plate), white).resize((FULL, FULL), Image.LANCZOS)
+    shadow = Image.new("RGBA", (FULL, FULL), (0, 0, 0, 255))
+    shadow.putalpha(soft)
+    return Image.alpha_composite(shadow, icon)
+
+
+full, small = draw(False), draw(True)
+out.mkdir(parents=True, exist_ok=True)
+with tempfile.TemporaryDirectory(suffix=".iconset") as folder:
+    for size in [16, 32, 128, 256, 512]:
+        for scale in [1, 2]:
+            px = size * scale
+            name = f"icon_{size}x{size}{'@2x' if scale == 2 else ''}.png"
+            (small if px <= 64 else full).resize((px, px), Image.LANCZOS).save(pathlib.Path(folder) / name)
+    subprocess.run(["iconutil", "-c", "icns", folder, "-o", out / "Mimamsa.icns"], check=True)
+full.resize((256, 256), Image.LANCZOS).save(out / "icon.png", optimize=True)

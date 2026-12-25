@@ -1,0 +1,52 @@
+#!/bin/bash
+# Builds Mimamsa on the Linux workstation from this Mac.
+#
+#   scripts/remote cargo test          any cargo command, on the workstation
+#   scripts/remote check               format, lints and tests
+#   scripts/remote shots               pictures of every screen, into dist/shots/
+#   scripts/remote mac                 the Mac app, into dist/Mimamsa.app
+#
+# The sources are copied over first. Nothing is compiled here.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[ -f scripts/remote.env ] || { echo "Copy scripts/remote.env.example to scripts/remote.env and fill it in." >&2; exit 2; }
+. scripts/remote.env
+
+on_host() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$HOST" "$@"; }
+
+on_host "mountpoint -q '$MOUNT' || { echo 'The build drive is not mounted: $MOUNT' >&2; exit 1; }; mkdir -p '$ROOT/src'"
+rsync -a --delete --exclude=/.git --exclude=/target --exclude=/dist --exclude=/refs --exclude=.DS_Store ./ "$HOST:$ROOT/src/"
+# Cargo picks the versions there; keep the list of them here.
+run() { on_host "'$ROOT/src/scripts/on-build-drive' '$ROOT' $(printf '%q ' "$@")"; }
+keep_lock() { rsync -a "$HOST:$ROOT/src/Cargo.lock" Cargo.lock; }
+
+case "${1:-}" in
+    cargo)
+        run "$@"
+        keep_lock
+        ;;
+    check)
+        run cargo fmt --all --check
+        run cargo clippy --workspace --all-targets -- -D warnings
+        run cargo test --workspace
+        keep_lock
+        ;;
+    shots)
+        run env MIMAMSA_SHOTS="$ROOT/target/shots" cargo test -p mimamsa pictures
+        mkdir -p dist/shots
+        rsync -a --delete "$HOST:$ROOT/target/shots/" dist/shots/
+        keep_lock
+        ;;
+    mac)
+        run cargo build --release --target aarch64-apple-darwin -p mimamsa
+        keep_lock
+        mkdir -p dist
+        rsync -a "$HOST:$ROOT/target/aarch64-apple-darwin/release/mimamsa" dist/mimamsa-arm64
+        scripts/bundle-mac dist/mimamsa-arm64 dist/Mimamsa.app
+        rm dist/mimamsa-arm64
+        ;;
+    *)
+        sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' >&2
+        exit 2
+        ;;
+esac

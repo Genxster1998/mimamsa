@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""Puts the Lucide icons where no text font has characters.
+
+    scripts/icon-font <lucide.ttf> <info.json or lucide-codepoints.txt>
+
+Lucide's icons sit at U+E000 and up, where Inter has characters of its own,
+and egui takes a character from the first font that has it. Inter has to come
+first, as the first font decides where the line sits. So the icons move to
+U+F0000 and up. Writes both files in crates/ui/assets/fonts/. Needs fontTools.
+"""
+import json
+import pathlib
+import sys
+
+from fontTools.ttLib import TTFont
+from fontTools.ttLib.tables._c_m_a_p import CmapSubtable
+
+font_file, names_file = map(pathlib.Path, sys.argv[1:3])
+out = pathlib.Path(__file__).resolve().parent.parent / "crates/ui/assets/fonts"
+
+
+def moved(code):
+    return 0xF0000 + code - 0xE000
+
+
+text = names_file.read_text(encoding="utf-8")
+if names_file.suffix == ".json":
+    names = {name: ord(chr(int(about["encodedCode"].lstrip("\\"), 16))) for name, about in json.loads(text).items()}
+else:
+    names = {name: int(code, 16) for name, code in (line.split(" ") for line in text.splitlines() if line and not line.startswith("#"))}
+
+font = TTFont(font_file)
+glyphs = {moved(code): glyph for code, glyph in font.getBestCmap().items() if 0xE000 <= code <= 0xF8FF}
+missing = [name for name, code in names.items() if moved(code) not in glyphs]
+if missing or not names:
+    sys.exit(f"Already moved, or not the font these names are for: {len(missing)} of {len(names)} icons are not in it.")
+table = CmapSubtable.newSubtable(12)
+table.platformID, table.platEncID, table.language, table.cmap = 3, 10, 0, glyphs
+font["cmap"].tables = [table]
+font.save(out / "lucide.ttf")
+version = font["name"].getDebugName(5) or "unknown version"
+lines = [f"# Lucide icon name -> character (hex), moved by scripts/icon-font. {version}"]
+lines += [f"{name} {moved(code):x}" for name, code in sorted(names.items())]
+(out / "lucide-codepoints.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+print(f"{len(names)} icons, {(out / 'lucide.ttf').stat().st_size} bytes")
