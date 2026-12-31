@@ -225,9 +225,9 @@ impl App {
     }
 
     fn look_again(&mut self) {
-        let Some(at) = self.open else { return };
-        let Some(tab) = self.tabs.get(at) else { return };
+        let Some(tab) = self.tab() else { return };
         let (id, page) = (tab.data, tab.page);
+        let Some(at) = self.tabs.iter().position(|t| t.data == id) else { return };
         // A matrix is all there is to know.
         let Ok(data) = self.answers(id) else { return };
         let done = |app: &Self, job: Option<u64>| job.filter(|id| app.jobs.running.iter().any(|j| j.id == *id));

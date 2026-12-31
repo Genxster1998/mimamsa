@@ -34,7 +34,7 @@ pub enum View {
     Projects,
     /// The data of the open project, and its variables.
     Data,
-    /// Path models. They come in a later version.
+    /// The models of the open project, and the variables to build them with.
     Models,
     /// Results of analyses. They come in a later version.
     Results,

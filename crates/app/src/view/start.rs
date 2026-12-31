@@ -1,10 +1,10 @@
-//! What the middle shows while no data is open.
+//! What the middle shows while no data and no model is open.
 
 use mimamsa_data::count;
 use mimamsa_ui::{self as ui, IconRow, space};
 use serde_json::json;
 
-use super::actions::{Action, EXAMPLE, IMPORT, NEW_PROJECT};
+use super::actions::{Action, EXAMPLE, IMPORT, NEW_MODEL, NEW_PROJECT};
 use crate::app::App;
 use crate::when;
 
@@ -40,7 +40,7 @@ impl App {
         });
     }
 
-    /// The project is open, but no data in it.
+    /// The project is open, but nothing in it.
     pub(super) fn no_data(&mut self, ui: &mut egui::Ui) {
         let Some(project) = &self.project else { return };
         let (name, document) = (project.name(), project.document.clone());
@@ -50,7 +50,7 @@ impl App {
                 ui.label(ui::hint("There is no data in this project yet. You can also drop a file here."));
                 ui.add_space(space::L);
                 self.large(ui, &IMPORT);
-                return;
+                self.large(ui, &NEW_MODEL);
             }
             ui.add_space(space::M);
             for set in document.data.iter().take(FEW) {
@@ -59,10 +59,15 @@ impl App {
                     self.ask("open_data", json!({ "data": set.name }));
                 }
             }
+            for set in document.models.iter().take(FEW) {
+                if ui::icon_row(ui, IconRow { icon: "waypoints", text: &set.name, note: set.model.kind.name(), ..Default::default() }).clicked() {
+                    self.ask("open_model", json!({ "model": set.name }));
+                }
+            }
         });
     }
 
-    fn large(&mut self, ui: &mut egui::Ui, action: &'static Action) {
+    pub(super) fn large(&mut self, ui: &mut egui::Ui, action: &'static Action) {
         let keys = if action.keys.is_empty() { String::new() } else { ui::icons::shortcut(action.keys) };
         let button = egui::Button::new(ui::icons::with(action.icon, action.title)).shortcut_text(keys).min_size(egui::vec2(ui.available_width(), ui::control::ROW_TALL));
         if ui.add(button).clicked() {

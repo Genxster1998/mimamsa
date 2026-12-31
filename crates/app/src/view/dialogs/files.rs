@@ -22,6 +22,8 @@ use crate::tabs::Which;
 pub(crate) enum Pick {
     Import,
     Export,
+    /// A picture of a model.
+    Image,
     Projects,
 }
 
@@ -113,6 +115,7 @@ impl App {
         let names: PathBuf = match what {
             Pick::Import => expanded(&self.drafts.files.import.path),
             Pick::Export => expanded(&self.drafts.files.export.path),
+            Pick::Image => expanded(&self.drafts.models.path),
             Pick::Projects => self.projects_folder(),
         };
         let folder = if what == Pick::Projects { Some(names.clone()) } else { names.parent().map(PathBuf::from) };
@@ -126,6 +129,11 @@ impl App {
             Pick::Export => {
                 let name = names.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "data.csv".into());
                 Box::pin(dialog.set_title("Export data").set_file_name(name).add_filter("CSV", &["csv"]).save_file())
+            }
+            Pick::Image => {
+                let name = names.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "model.png".into());
+                let ending = crate::image::Image::of(&names).map_or("png", crate::image::Image::ending);
+                Box::pin(dialog.set_title("Export model").set_file_name(name).add_filter("Image", &[ending]).save_file())
             }
             Pick::Projects => Box::pin(dialog.set_title("Folder for projects").pick_folder()),
         };
@@ -155,6 +163,7 @@ impl App {
             }
             // The system's dialog has asked about replacing a file.
             Pick::Export => (self.drafts.files.export.replace, self.drafts.files.export.path) = (path.exists(), shortened(&path)),
+            Pick::Image => (self.drafts.models.replace, self.drafts.models.path) = (path.exists(), shortened(&path)),
             Pick::Projects => self.ask("set_projects_folder", json!({ "path": path })),
         }
     }

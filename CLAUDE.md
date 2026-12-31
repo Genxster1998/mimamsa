@@ -20,12 +20,16 @@ the backup, and its minutes cost money: start `Mac app` only when it's needed.
 - `crates/ui`: buttons, fields, windows, lists. From Mapache, see `NOTICE.md`.
 - `crates/data`: reading files, conditions, sorting, statistics, new variables.
   No interface code. Missing answers stay in a column and `Answers` hides them.
+- `crates/model`: path models. Changing, checking, arranging and drawing them, as
+  shapes that the canvas and the exported images share. No interface code.
 - `crates/app`: the app. `command.rs` and `commands/` are what it can do,
   `app.rs` its state, `project.rs` projects on disk and undo, `tabs.rs` what is
-  open, `jobs.rs` work in the background, `window.rs` its window, `control/` how
-  AI uses it.
+  open, `board.rs` how an open model is shown, `image.rs` models as image files,
+  `jobs.rs` work in the background, `window.rs` its window, `control/` how AI
+  uses it.
 - `crates/app/src/view/`: the screens. `mod.rs` arranges them, `actions.rs` lists
-  the buttons of the toolbar and search, `dialogs/` are the pop-ups.
+  the buttons of the toolbar and search, `dialogs/` are the pop-ups. `canvas.rs`
+  is the model's canvas, and `moves.rs` its geometry, tested on its own.
 - `examples/`: a simulated survey whose right results are known, to check with.
 - `scripts/test-*` make the files and right results the tests in `crates/data` use.
 - `refs/` (git-ignored): Mapache, GridCraft and the SmartPLS docs, to read.

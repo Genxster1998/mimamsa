@@ -52,7 +52,7 @@ Arranged like VS Code, with Mapache's look:
 ## Stages
 1. **Base:** create the private repo with `gh`, set up the workstation and GitHub Actions, clone Mapache and GridCraft into an ignored `refs/` folder, and move Mapache's UI kit to egui 0.38. Add the command list and the AI connection. Done when the app opens an empty window here and AI can control it. **Built.**
 2. **Data and the main window:** build the window described above. Import CSV, TXT, Excel, SPSS, Stata and covariance matrices. Add scale types, missing values, groups and derived indicators. Done when 5M rows scroll, sort and filter smoothly. **Built.**
-3. **Model editor:** models in the left sidebar, drag indicators onto the canvas, connect constructs, reflective or formative, moderators, alignment, undo and image export.
+3. **Model editor:** models in the left sidebar, drag indicators onto the canvas, connect constructs, reflective or formative, moderators, alignment, undo and image export. **Built.**
 4. **PLS-SEM core:** PLS, consistent PLS, bootstrapping, reliability, validity, model fit, mediation and moderation. Reports use SmartPLS's colour rules and export to Excel and HTML. This is the first usable version.
 5. **CB-SEM core:** maximum likelihood, CFA, fit indices, constraints, mean structure, modification indices and bootstrapping.
 6. **Rest of PLS-SEM:** PLSpredict, CVPAT, MICOM, MGA, permutation, IPMA, FIMIX, PLS-POS, CTA-PLS, higher-order and nonlinear models, model comparison, Gaussian copulas, weighted PLS, PCA, blindfolding and power analysis.

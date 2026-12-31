@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use mimamsa_data::import::Contents;
 use mimamsa_data::{Condition, Data, Gaps, Options, Rows, SortBy, Summary, Value, Variable, Written, count, describe_all, export, matching, preview, read, tally};
+use mimamsa_model::Model;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -53,7 +54,7 @@ pub(super) fn list() -> Vec<Command> {
         ),
         Command::new("close_data", "Close data", Effect::Changes, "Closes the tab of some data. The data stays in the project.", |app, a: OneData| {
             let id = app.chosen(&a.data)?;
-            app.close_tab(id);
+            app.close_tab(crate::app::Front::Data(id));
             project_status(app)
         }),
         Command::new("rename_data", "Rename data", Effect::Changes, "Gives some data another name.", |app, a: RenameData| {
@@ -74,7 +75,7 @@ pub(super) fn list() -> Vec<Command> {
                 d.data.retain(|d| d.id != id);
                 Ok(())
             })?;
-            app.close_tab(id);
+            app.close_tab(crate::app::Front::Data(id));
             project_status(app)
         }),
         Command::long(
@@ -416,12 +417,31 @@ impl App {
         };
         self.start("Making the example", 0, work, |app, (project, holds)| {
             let mut project = project.keep().ok_or("The example is gone.")?;
-            let id = project.change("Add the example", |d| Ok(d.add("Simulated survey".into(), "Made up for trying things out: nobody answered it".into(), Vec::new(), holds)))?;
+            let model = example_model()?;
+            let id = project.change("Add the example", |d| {
+                let id = d.add("Simulated survey".into(), "Made up for trying things out: nobody answered it".into(), Vec::new(), holds);
+                d.add_model("Loyalty".into(), Some(id), model);
+                Ok(id)
+            })?;
             app.use_project(project)?;
             app.show_data(id, None)?;
             project_status(app)
         })
     }
+}
+
+/// The model that the example's answers were made from. Its right results are
+/// in `examples/`.
+fn example_model() -> Result<Model, String> {
+    let mut m = Model::new(mimamsa_model::Kind::PlsSem);
+    for (name, n) in [("QUAL", 4), ("PRICE", 3), ("TRUST", 3), ("SAT", 3), ("SWITCH", 3), ("LOY", 4)] {
+        m.add_construct(Some(name), &(1..=n).map(|i| format!("{name}{i}")).collect::<Vec<_>>(), None)?;
+    }
+    for (from, to) in [("QUAL", "TRUST"), ("QUAL", "SAT"), ("PRICE", "SAT"), ("TRUST", "SAT"), ("SAT", "LOY"), ("TRUST", "LOY"), ("SWITCH", "LOY")] {
+        m.connect(from, to)?;
+    }
+    m.arrange();
+    Ok(m)
 }
 
 #[derive(Serialize, JsonSchema)]

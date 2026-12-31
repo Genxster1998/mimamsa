@@ -14,7 +14,7 @@ use crate::when;
 const STRIP: f32 = BTN_TOOLBAR + 2.0 * space::S + space::XS;
 const NARROWEST: f32 = 150.0;
 /// More variables than this get a search field.
-const MANY: usize = 15;
+pub(super) const MANY: usize = 15;
 
 /// A line in the list of a project's data.
 enum Line {
@@ -55,8 +55,8 @@ impl App {
             match self.settings.view {
                 View::Projects => self.projects_list(ui),
                 View::Data => self.data_list(ui),
-                View::Models => later(ui, "Models", "Drawing and calculating models comes in a later version."),
-                View::Results => later(ui, "Results", "Results come together with models, in a later version."),
+                View::Models => self.models_list(ui),
+                View::Results => later(ui, "Results", "Models can be drawn already. Calculating them comes in the next version."),
             }
         });
         self.widened(ui.ctx(), |s| &mut s.left, shown.response.rect.width());
@@ -200,7 +200,7 @@ impl App {
         let row = ui::icon_row(ui, IconRow { icon: scale_icon(v.scale), text: &v.name, note: &v.label, selected: picked, ..Default::default() });
         if row.clicked() {
             let keys = ui.input(|i| i.modifiers);
-            if let Some(tab) = self.open.and_then(|at| self.tabs.get_mut(at)) {
+            if let Some(tab) = self.tab_mut() {
                 tab.picked.press(at, keys);
                 tab.cells.select_none();
                 tab.list.reveal(Some(at), None);
@@ -214,7 +214,7 @@ impl App {
     /// What can be done with a variable, and with those selected with it.
     pub(super) fn variable_menu(&mut self, ui: &mut egui::Ui, at: usize) {
         use super::actions::{COMBINE, DUMMIES, RECODE, REVERSE};
-        if let Some(tab) = self.open.and_then(|open| self.tabs.get_mut(open))
+        if let Some(tab) = self.tab_mut()
             && !tab.picked.has(at)
         {
             tab.picked = ui::Picked::one(at);
@@ -238,7 +238,7 @@ impl App {
 }
 
 /// A heading that folds what is below it.
-fn heading(ui: &mut egui::Ui, id: &str, title: &str, count: usize) {
+pub(super) fn heading(ui: &mut egui::Ui, id: &str, title: &str, count: usize) {
     let open = ui::is_open(id, true);
     let row = ui::icon_row(ui, IconRow { icon: if open { "chevron-down" } else { "chevron-right" }, text: title, note: &grouped(count), weak: true, ..Default::default() });
     ui::names::name_fold(ui, &row, open, title);

@@ -24,7 +24,8 @@ are blank, at random.
 
 ## Model
 
-All six constructs are reflective.
+The app's example comes with this model, drawn as **Loyalty**. All six
+constructs are reflective.
 
 - `QUAL` → `TRUST`
 - `QUAL`, `PRICE`, `TRUST` → `SAT`

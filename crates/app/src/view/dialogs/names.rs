@@ -122,19 +122,23 @@ impl App {
 }
 
 /// The only field of its window, ready to type in.
-fn name_field(ui: &mut egui::Ui, name: &str, text: &mut String) {
+pub(super) fn name_field(ui: &mut egui::Ui, name: &str, text: &mut String) {
     let id = ui.scope_id().with(name);
     let field = ui.add(ui::TextEdit::singleline(text).id(id).name(name).desired_width(f32::INFINITY));
     // Once it opens. A press elsewhere takes the focus away for good.
     let opened = ui.ctx().cumulative_pass_nr();
     let seen: u64 = ui.data(|d| d.get_temp(id)).unwrap_or(0);
     if seen + 2 < opened {
-        field.request_focus();
-        if let Some(mut state) = egui::text_edit::TextEditState::load(ui.ctx(), field.id) {
-            let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));
-            state.cursor.set_char_range(Some(all));
-            state.store(ui.ctx(), field.id);
-        }
+        take_keyboard(ui, &field, text);
     }
     ui.data_mut(|d| d.insert_temp(id, opened));
+}
+
+/// Has what is typed go into this field, in place of the text in it.
+pub(in crate::view) fn take_keyboard(ui: &egui::Ui, field: &egui::Response, text: &str) {
+    field.request_focus();
+    let mut state = egui::text_edit::TextEditState::load(ui.ctx(), field.id).unwrap_or_default();
+    let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));
+    state.cursor.set_char_range(Some(all));
+    state.store(ui.ctx(), field.id);
 }

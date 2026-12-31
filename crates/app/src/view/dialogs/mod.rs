@@ -4,6 +4,7 @@
 
 mod derive;
 mod files;
+mod models;
 mod names;
 mod rows;
 mod settings;
@@ -20,6 +21,8 @@ use crate::app::{App, Dialog};
 use crate::project::Document;
 
 pub(crate) use files::Pick;
+pub(super) use models::about;
+pub(super) use names::take_keyboard;
 
 /// What is filled in in the pop-up windows and the search field.
 #[derive(Default)]
@@ -36,6 +39,7 @@ pub(crate) struct Drafts {
     pub connect: settings::Connect,
     pub files: files::Drafts,
     names: names::Drafts,
+    pub models: models::Drafts,
     rows: rows::Drafts,
     derive: derive::Drafts,
 }
@@ -81,6 +85,7 @@ impl App {
             Dialog::NewProject | Dialog::RenameProject | Dialog::DeleteProject | Dialog::RenameData | Dialog::SaveRows => self.prepare_name(dialog),
             Dialog::FilterRows | Dialog::SortRows | Dialog::AddGroup | Dialog::ChangeGroup | Dialog::MakeGroups => self.prepare_rows(dialog)?,
             Dialog::ReverseVariables | Dialog::RecodeVariables | Dialog::CombineVariables | Dialog::MakeDummies => self.prepare_derive(dialog),
+            Dialog::NewModel | Dialog::RenameModel | Dialog::ExportModel => self.prepare_model(dialog)?,
         }
         Ok(())
     }
@@ -93,6 +98,9 @@ impl App {
                 Dialog::DeleteProject => self.delete_project(ctx),
                 Dialog::ImportData => self.import_dialog(ctx),
                 Dialog::NewProject | Dialog::RenameProject => self.project_name(ctx, dialog),
+                Dialog::NewModel => self.new_model_dialog(ctx),
+                Dialog::RenameModel => self.rename_model_dialog(ctx),
+                Dialog::ExportModel => self.export_model_dialog(ctx),
                 _ => self.data_dialog(ctx, dialog),
             }
         }

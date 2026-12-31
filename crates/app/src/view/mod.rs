@@ -1,12 +1,16 @@
 //! What the window shows: a toolbar on top, a strip of icons with a sidebar on
 //! the left, another sidebar on the right, a status bar at the bottom, and the
-//! open data in the middle.
+//! open data or model in the middle.
 
 mod actions;
+mod canvas;
 mod details;
 mod dialogs;
 mod fields;
+mod models;
+mod moves;
 mod pages;
+mod parts;
 mod search;
 mod sidebar;
 mod start;
@@ -41,6 +45,7 @@ impl App {
         });
         self.dialogs(&ctx);
         self.dropped(&ctx);
+        self.carried(&ctx);
         self.run_asked();
     }
 
@@ -73,11 +78,11 @@ impl App {
 
     /// Which sidebars are shown, the left one first. A narrow window only has
     /// room for one of them: the one that was opened last.
-    /// The right one has nothing to say while no data is open.
+    /// The right one has nothing to say while nothing is open.
     pub(crate) fn sides(&self) -> [bool; 2] {
         let (left, right) = (self.settings.left, self.settings.right);
         let middle = self.ctx.content_rect().width() - left.width - right.width;
-        match [left.open, right.open && self.tab().is_some()] {
+        match [left.open, right.open && self.front.is_some()] {
             [true, true] if middle < NARROWEST => [!self.right_first, self.right_first],
             sides => sides,
         }
@@ -86,7 +91,7 @@ impl App {
     /// Opens or folds away the sidebars. What isn't said stays as it looks now.
     pub(crate) fn show_sides(&mut self, left: Option<bool>, right: Option<bool>) {
         let mut now = self.sides();
-        if self.tab().is_none() {
+        if self.front.is_none() {
             now[1] = self.settings.right.open;
         }
         (self.settings.left.open, self.settings.right.open) = (left.unwrap_or(now[0]), right.unwrap_or(now[1]));
@@ -116,7 +121,7 @@ fn side_frame(ui: &egui::Ui) -> egui::Frame {
 fn title(ui: &mut egui::Ui, icon: &str, text: &str, buttons: impl FnOnce(&mut egui::Ui)) {
     ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), ui::ROW), egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.set_min_size(egui::vec2(ui.available_width(), ui::ROW));
-        ui.spacing_mut().item_spacing.x = space::XS;
+        ui.spacing_mut().item_spacing.x = space::S;
         buttons(ui);
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.add_space(space::S);

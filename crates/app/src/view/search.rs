@@ -1,5 +1,5 @@
-//! The search field in the toolbar. It finds commands, data, variables and
-//! projects by their names.
+//! The search field in the toolbar. It finds commands, data, variables,
+//! models, constructs and projects by their names.
 
 use egui::{Key, Modifiers};
 use mimamsa_ui::{self as ui, IconRow, space};
@@ -31,6 +31,9 @@ enum Hit {
     Action(&'static Action),
     Data(u64),
     Variable(u64, String),
+    Model(String),
+    /// A construct of a model.
+    Construct(String, String),
     Project(String),
 }
 
@@ -45,7 +48,7 @@ struct Found {
 
 /// How many results are listed.
 const MOST: usize = 60;
-const NAME: &str = "Search commands, data and variables";
+const NAME: &str = "Search commands, data and models";
 
 impl App {
     pub(super) fn search(&mut self, ui: &mut egui::Ui) {
@@ -121,6 +124,11 @@ impl App {
                 self.ask("open_data", json!({ "data": data }));
                 self.ask("select_variables", json!({ "data": data, "variables": [variable] }));
             }
+            Hit::Model(model) => self.ask("open_model", json!({ "model": model })),
+            Hit::Construct(model, construct) => {
+                self.ask("open_model", json!({ "model": model }));
+                self.ask("select_in_model", json!({ "model": model, "parts": { "constructs": [construct] } }));
+            }
             Hit::Project(name) => self.ask("open_project", json!({ "project": name })),
         }
     }
@@ -175,6 +183,14 @@ impl App {
                         },
                     ));
                 }
+            }
+        }
+        for set in self.project.iter().flat_map(|p| &p.document.models) {
+            if has(&set.name) {
+                found.push((rank(&set.name), Found { hit: Hit::Model(set.name.clone()), icon: "waypoints", title: set.name.clone(), note: "Model".into(), off: false }));
+            }
+            for c in set.model.constructs.iter().filter(|c| has(&c.name)).take(MOST) {
+                found.push((rank(&c.name), Found { hit: Hit::Construct(set.name.clone(), c.name.clone()), icon: "circle", title: c.name.clone(), note: set.name.clone(), off: false }));
             }
         }
         for project in self.shelf.list.iter().filter(|p| has(&p.name)) {

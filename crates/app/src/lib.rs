@@ -1,10 +1,12 @@
 //! Mimamsa: statistics for social science, starting with PLS-SEM and CB-SEM.
 
 pub mod app;
+pub mod board;
 pub mod command;
 mod commands;
 pub mod control;
 mod glance;
+mod image;
 pub mod jobs;
 pub mod project;
 pub mod settings;

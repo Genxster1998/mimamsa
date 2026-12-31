@@ -248,6 +248,7 @@ fn change(app: &mut App, a: ChangeVariables) -> Result<VariableList, String> {
     let changed = app.project_mut()?.change(what, |d| {
         let (variables, groups) = d.answers_mut(id)?;
         let mut changed: Vec<usize> = Vec::new();
+        let first = renamed.len();
         for change in &a.changes {
             if change.variables.is_empty() {
                 return Err("Say which variables to change.".into());
@@ -276,7 +277,11 @@ fn change(app: &mut App, a: ChangeVariables) -> Result<VariableList, String> {
                 }
             }
         }
-        Ok(changed.into_iter().map(|at| variables[at].variable.clone()).collect::<Vec<_>>())
+        let changed = changed.into_iter().map(|at| variables[at].variable.clone()).collect::<Vec<_>>();
+        for set in d.models.iter_mut().filter(|m| m.data == Some(id)) {
+            renamed[first..].iter().for_each(|(old, new)| set.model.rename_variable(old, new));
+        }
+        Ok(changed)
     })?;
     if let Some(tab) = app.tabs.iter_mut().find(|t| t.data == id) {
         for (old, new) in renamed {

@@ -1,0 +1,143 @@
+//! What keeps a model from being calculated.
+
+use mimamsa_data::Scale;
+use schemars::JsonSchema;
+use serde::Serialize;
+
+use crate::{Kind, Model};
+
+/// What is known about a model's data.
+pub struct Known<'a> {
+    /// The scale of a variable, if there is one of this name.
+    pub scale: &'a dyn Fn(&str) -> Option<Scale>,
+    /// It has rows of answers, and isn't a matrix.
+    pub rows: bool,
+}
+
+/// Something that has to be put right first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Problem {
+    /// The construct it is about, if it is about one.
+    pub construct: Option<String>,
+    /// What is wrong, and what to do about it.
+    pub text: String,
+}
+
+/// What is wrong with an indicator, if anything.
+pub fn trouble(name: &str, known: &Known) -> Option<String> {
+    match (known.scale)(name) {
+        None => Some(format!("{name} isn't in the data any more.")),
+        Some(Scale::Text) => Some(format!("{name} holds text, which can't be calculated with.")),
+        Some(Scale::Categorical) => Some(format!("{name} is categorical. Make dummy variables from it, and use those.")),
+        Some(_) => None,
+    }
+}
+
+impl Model {
+    /// Everything that is in the way of calculating it. Nothing is known
+    /// about the data if none is chosen.
+    pub fn problems(&self, data: Option<&Known>) -> Vec<Problem> {
+        let mut all = Vec::new();
+        let general = |text: &str| Problem { construct: None, text: text.into() };
+        if self.constructs.is_empty() {
+            all.push(general("The model is empty. Add constructs with their indicators."));
+        }
+        let Some(data) = data else {
+            all.push(general("The model has no data. Choose the data it is for."));
+            return all;
+        };
+        let pls = self.kind == Kind::PlsSem;
+        for c in &self.constructs {
+            let mut about = |text: String| all.push(Problem { construct: Some(c.name.clone()), text });
+            if c.indicators.is_empty() {
+                about(format!("{} has no indicators. Drag variables onto it.", c.name));
+            }
+            for text in c.indicators.iter().filter_map(|i| trouble(&i.name, data)) {
+                about(text);
+            }
+            if pls && !self.paths.iter().any(|p| p.from == c.name || p.to == c.name) {
+                about(format!("{} isn't connected to any other construct.", c.name));
+            }
+        }
+        if pls && let Some(circle) = self.circle() {
+            all.push(general(&format!("Paths can't lead back to where they started: {}.", circle.join(" → "))));
+        }
+        if !data.rows && !self.moderations.is_empty() {
+            all.push(general("Moderators and quadratic effects need rows of answers. This data is a matrix."));
+        }
+        all
+    }
+
+    /// Constructs whose paths lead round in a circle, the first one again at the end.
+    pub fn circle(&self) -> Option<Vec<String>> {
+        fn go<'a>(m: &'a Model, at: &'a str, way: &mut Vec<&'a str>, done: &mut Vec<&'a str>) -> bool {
+            if way.contains(&at) {
+                way.push(at);
+                return true;
+            }
+            if done.contains(&at) {
+                return false;
+            }
+            way.push(at);
+            if m.paths.iter().filter(|p| p.from == at).any(|p| go(m, &p.to, way, done)) {
+                return true;
+            }
+            way.pop();
+            done.push(at);
+            false
+        }
+        let mut done = Vec::new();
+        for c in &self.constructs {
+            let mut way = Vec::new();
+            if go(self, &c.name, &mut way, &mut done) {
+                let last = way[way.len() - 1];
+                let from = way.iter().position(|w| *w == last).unwrap_or(0);
+                return Some(way[from..].iter().map(|w| w.to_string()).collect());
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::survey;
+
+    fn texts(m: &Model, rows: bool) -> Vec<String> {
+        let scale = |name: &str| match name {
+            "region" => Some(Scale::Categorical),
+            "comment" => Some(Scale::Text),
+            "customer" => Some(Scale::Binary),
+            name if name.ends_with(|c: char| c.is_ascii_digit()) => Some(Scale::Metric),
+            _ => None,
+        };
+        m.problems(Some(&Known { scale: &scale, rows })).into_iter().map(|p| p.text).collect()
+    }
+
+    #[test]
+    fn a_whole_model_has_no_problems() {
+        let mut m = survey();
+        m.moderate("SAT", "LOY", &["SWITCH".into()]).unwrap();
+        assert_eq!(texts(&m, true), Vec::<String>::new());
+        assert!(texts(&m, false)[0].contains("matrix"));
+        assert!(m.problems(None)[0].text.contains("no data"));
+        assert_eq!(Model::default().problems(None).len(), 2);
+    }
+
+    #[test]
+    fn problems_say_what_to_do() {
+        let mut m = survey();
+        m.set_indicators("SAT", &["mood".into(), "region".into(), "comment".into(), "customer".into()]).unwrap();
+        m.add_construct(Some("AGE"), &[], None).unwrap();
+        m.connect("LOY", "TRUST").unwrap();
+        let all = texts(&m, true);
+        assert_eq!(all.len(), 6, "{all:?}");
+        assert!(all[0].contains("mood isn't in the data") && all[1].contains("dummy") && all[2].contains("text"));
+        assert!(all[3].contains("AGE has no indicators") && all[4].contains("AGE isn't connected"));
+        assert_eq!(all[5], "Paths can't lead back to where they started: TRUST → SAT → LOY → TRUST.");
+        // Covariance-based models can have both.
+        m.set_kind(Kind::CbSem);
+        assert_eq!(texts(&m, true).len(), 4);
+    }
+}

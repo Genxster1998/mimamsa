@@ -39,6 +39,9 @@ impl App {
     }
 
     fn details(&mut self, ui: &mut egui::Ui) {
+        if self.board().is_some() {
+            return self.model_details(ui);
+        }
         let document = self.project.as_ref().map(|p| p.document.clone());
         let Some((document, tab)) = document.zip(self.tab()) else { return };
         let Some(set) = document.get(tab.data) else { return };
@@ -361,7 +364,7 @@ impl App {
 }
 
 /// The value they all have, if it is the same.
-fn same<T: PartialEq>(mut all: impl Iterator<Item = T>) -> Option<T> {
+pub(super) fn same<T: PartialEq>(mut all: impl Iterator<Item = T>) -> Option<T> {
     let first = all.next()?;
     all.all(|v| v == first).then_some(first)
 }
@@ -374,7 +377,7 @@ fn named(ui: &mut egui::Ui, name: &str) {
 }
 
 /// A name with its field next to it.
-fn field(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn field(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
         named(ui, name);
         add(ui);
@@ -382,7 +385,7 @@ fn field(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui)) {
 }
 
 /// A name with its value next to it.
-fn fact(ui: &mut egui::Ui, name: &str, value: &str) {
+pub(super) fn fact(ui: &mut egui::Ui, name: &str, value: &str) {
     ui.horizontal_top(|ui| {
         ui.allocate_ui(egui::vec2(NAMES + space::M, 0.0), |ui| {
             ui.set_min_width(NAMES + space::M);

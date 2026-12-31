@@ -1,4 +1,4 @@
-//! The middle of the window: a tab for each data that is open, and its pages.
+//! The middle of the window: a tab for all that is open, and the pages of data.
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use serde_json::{Value as Json, json};
 use super::actions::{ADD_GROUP, ALL_ROWS, MAKE_GROUPS, PAGES};
 use super::dialogs::{choose_rows, which_arguments};
 use super::{chance, end, percent, three};
-use crate::app::{App, Dialog};
+use crate::app::{App, Dialog, Front};
 use crate::project::{DataSet, Document};
 use crate::tabs::Page;
 
@@ -38,11 +38,14 @@ type Asked = RefCell<Vec<(&'static str, Json)>>;
 
 impl App {
     pub(super) fn middle(&mut self, ui: &mut egui::Ui) {
-        let open = self.project.as_ref().map(|p| p.document.clone()).zip(self.tab().map(|t| t.data));
-        let Some((document, id)) = open else {
+        let Some((document, front)) = self.project.as_ref().map(|p| p.document.clone()).zip(self.front) else {
             return if self.project.is_some() { self.no_data(ui) } else { self.welcome(ui) };
         };
         self.tab_row(ui, &document);
+        let id = match front {
+            Front::Data(id) => id,
+            Front::Model(id) => return self.model_page(ui, id),
+        };
         // A tab may have been closed just now.
         if document.get(id).is_none() {
             return;
@@ -70,8 +73,12 @@ impl App {
     }
 
     fn tab_row(&mut self, ui: &mut egui::Ui, document: &Document) {
-        let tabs: Vec<(String, bool)> = self.tabs.iter().filter_map(|t| document.get(t.data)).map(|d| (d.name.clone(), d.is_matrix())).collect();
-        let front = self.open;
+        let one = |tab: &Front| match tab {
+            Front::Data(id) => document.get(*id).map(|d| (d.name.clone(), if d.is_matrix() { "grid-3x3" } else { "table-2" })),
+            Front::Model(id) => document.model(*id).map(|m| (m.name.clone(), "waypoints")),
+        };
+        let tabs: Vec<(Front, String, &str)> = self.row.iter().filter_map(|t| one(t).map(|(name, icon)| (*t, name, icon))).collect();
+        let front = self.front;
         let bar = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), TABS));
         ui.painter().rect_filled(bar, 0.0, ui::color::surface_window(ui));
         let line = ui.visuals().widgets.noninteractive.bg_stroke;
@@ -81,13 +88,17 @@ impl App {
             ui::Scroll::horizontal().show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    for (i, (name, matrix)) in tabs.iter().enumerate() {
-                        let on = front == Some(i);
-                        let (shown, closed) = tab(ui, if *matrix { "grid-3x3" } else { "table-2" }, name, on);
+                    for (this, name, icon) in &tabs {
+                        let on = front == Some(*this);
+                        let (open, close, what) = match this {
+                            Front::Data(_) => ("open_data", "close_data", "data"),
+                            Front::Model(_) => ("open_model", "close_model", "model"),
+                        };
+                        let (shown, closed) = tab(ui, icon, name, on);
                         if closed || shown.middle_clicked() {
-                            self.ask("close_data", json!({ "data": name }));
+                            self.ask(close, json!({ what: name }));
                         } else if shown.clicked() && !on {
-                            self.ask("open_data", json!({ "data": name }));
+                            self.ask(open, json!({ what: name }));
                         }
                     }
                 });
@@ -208,7 +219,7 @@ impl App {
         ];
         let kept = open.set().variables();
         let warning = ui::warning(ui);
-        let Some(tab) = self.open.and_then(|at| self.tabs.get_mut(at)) else { return };
+        let Some(tab) = self.tab_mut() else { return };
         let (mut list, mut picked) = (std::mem::take(&mut tab.list), std::mem::take(&mut tab.picked));
         let tab: &crate::tabs::Tab = tab;
         let before = picked.clone();
@@ -252,7 +263,7 @@ impl App {
                     cell.ink = Some(warning);
                 }
             });
-        if let Some(tab) = self.open.and_then(|at| self.tabs.get_mut(at)) {
+        if let Some(tab) = self.tab_mut() {
             (tab.list, tab.picked) = (list, picked);
             if shown.moved.is_some() {
                 tab.cells.select_none();
@@ -261,7 +272,7 @@ impl App {
         if let Some((row, _)) = shown.double_clicked {
             self.ask("open_data", json!({ "data": open.name(), "page": "answers" }));
             self.ask("select_variables", json!({ "data": open.name(), "variables": [kept[row].variable.name] }));
-            if let Some(tab) = self.open.and_then(|at| self.tabs.get_mut(at)) {
+            if let Some(tab) = self.tab_mut() {
                 tab.cells.reveal(None, Some(row + 1));
             }
         }
@@ -274,7 +285,7 @@ impl App {
 
     /// The answers themselves.
     fn answers_page(&mut self, ui: &mut egui::Ui, open: &Open, data: &Arc<Data>) {
-        let Some(tab) = self.open.and_then(|at| self.tabs.get_mut(at)) else { return };
+        let Some(tab) = self.tab_mut() else { return };
         if tab.rows.is_empty() && data.rows > 0 && !tab.is_arranging() {
             ui.add_space(space::XL);
             ui.vertical_centered(|ui| {
@@ -372,7 +383,7 @@ impl App {
                 }
             });
         drop(answers);
-        if let Some(tab) = self.open.and_then(|at| self.tabs.get_mut(at)) {
+        if let Some(tab) = self.tab_mut() {
             tab.cells = cells;
         }
         if let Some((column, keys)) = shown.title
@@ -393,7 +404,7 @@ impl App {
     }
 
     fn correlations_page(&mut self, ui: &mut egui::Ui, data: &Arc<Data>) {
-        let Some(tab) = self.open.and_then(|at| self.tabs.get_mut(at)) else { return };
+        let Some(tab) = self.tab_mut() else { return };
         let Some(related) = tab.related.clone() else {
             ui.add_space(space::XL);
             ui.vertical_centered(|ui| if data.variables.len() < 2 { ui.label("Comparing takes at least two variables.") } else { ui.label("Comparing the variables…") });
@@ -402,7 +413,7 @@ impl App {
         let mut state = std::mem::take(&mut tab.relations);
         let tinted = !related.asked.covariances;
         let shown = table_of(ui, if tinted { "Correlations" } else { "Covariances" }, &related.names, &related.values, tinted, &mut state);
-        if let Some(tab) = self.open.and_then(|at| self.tabs.get_mut(at)) {
+        if let Some(tab) = self.tab_mut() {
             tab.relations = state;
         }
         if let Some((high, wide)) = shown {
@@ -420,11 +431,11 @@ impl App {
                 return;
             }
         };
-        let Some(tab) = self.open.and_then(|at| self.tabs.get_mut(at)) else { return };
+        let Some(tab) = self.tab_mut() else { return };
         let mut state = std::mem::take(&mut tab.matrix);
         let tinted = matrix.kind == mimamsa_data::MatrixKind::Correlation;
         let shown = table_of(ui, if tinted { "Correlations" } else { "Covariances" }, &matrix.names, &matrix.values, tinted, &mut state);
-        if let Some(tab) = self.open.and_then(|at| self.tabs.get_mut(at)) {
+        if let Some(tab) = self.tab_mut() {
             tab.matrix = state;
         }
         if let Some((high, wide)) = shown {
@@ -445,7 +456,7 @@ impl App {
         let column = |title: &str, width: f32, right: bool| GridColumn { title: title.into(), width, right, ..Default::default() };
         let columns = [column("Name", 200.0, false), column("Rows for which", 380.0, false), column("Rows", 80.0, true), column("Share", 64.0, true)];
         let variable = |name: &str| open.set().variables().iter().find(|v| v.variable.name == name).map(|v| &v.variable);
-        let Some(tab) = self.open.and_then(|at| self.tabs.get_mut(at)) else { return };
+        let Some(tab) = self.tab_mut() else { return };
         let (mut state, mut picked) = (std::mem::take(&mut tab.groups), std::mem::take(&mut tab.group));
         let counts = &tab.counts;
         let asked = Asked::default();
@@ -482,7 +493,7 @@ impl App {
                 }
             });
         let (menu, change) = (menu.into_inner(), change.into_inner());
-        if let Some(tab) = self.open.and_then(|at| self.tabs.get_mut(at)) {
+        if let Some(tab) = self.tab_mut() {
             (tab.groups, tab.group) = (state, picked);
             if let Some(row) = menu {
                 tab.group = Picked::one(row);

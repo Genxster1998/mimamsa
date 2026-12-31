@@ -14,12 +14,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use mimamsa_data::{Column, Data, Group, Matrix, Variable, store, tidy};
+use mimamsa_data::{Column, Data, Group, Matrix, Scale, Variable, store, tidy};
+use mimamsa_model::{Known, Model, trouble};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use crate::board::Checked;
+
 const FILE: &str = "project.json";
-/// Later versions of the app that need another kind of file count this up.
-const FORMAT: u32 = 1;
+/// Versions of the app that need another kind of file count this up. Models
+/// came with 2. A project without any is still written as 1, so that older
+/// versions can open it.
+const FORMAT: u32 = 2;
 /// How many steps can be undone.
 const STEPS: usize = 200;
 
@@ -29,11 +34,25 @@ pub struct Document {
     format: u32,
     /// Grows with every change, so that windows notice what others did.
     revision: u64,
-    /// The highest number any data had so far.
+    /// The highest number any data or model had so far.
     #[serde(default)]
     last: u64,
     #[serde(default)]
     pub data: Vec<DataSet>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<ModelSet>,
+}
+
+/// A model in a project.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ModelSet {
+    /// Stays the same when the name changes. No data has the same.
+    pub id: u64,
+    pub name: String,
+    /// The data it is for. That may have been deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<u64>,
+    pub model: Model,
 }
 
 /// Some data in a project.
@@ -133,13 +152,56 @@ impl Document {
         Ok((2..).map(|n| format!("{otherwise} {n}")).find(|n| !taken(n)).unwrap_or_default())
     }
 
-    /// Adds data and says which number it got.
-    pub fn add(&mut self, name: String, source: String, notes: Vec<String>, holds: Holds) -> u64 {
-        self.last = self.data.iter().map(|d| d.id).max().unwrap_or(0).max(self.last) + 1;
-        self.data.push(DataSet { id: self.last, name, source, notes, holds });
+    fn next(&mut self) -> u64 {
+        let ids = self.data.iter().map(|d| d.id).chain(self.models.iter().map(|m| m.id));
+        self.last = ids.max().unwrap_or(0).max(self.last) + 1;
         self.last
     }
+
+    /// Adds data and says which number it got.
+    pub fn add(&mut self, name: String, source: String, notes: Vec<String>, holds: Holds) -> u64 {
+        let id = self.next();
+        self.data.push(DataSet { id, name, source, notes, holds });
+        id
+    }
+
+    pub fn find_model(&self, name: &str) -> Result<&ModelSet, String> {
+        self.models.iter().find(|m| m.name == name).ok_or_else(|| match self.models.iter().find(|m| m.name.eq_ignore_ascii_case(name.trim())) {
+            Some(close) => format!("There is no model called {name} in this project. Did you mean {}?", close.name),
+            None => format!("There is no model called {name} in this project."),
+        })
+    }
+
+    pub fn model(&self, id: u64) -> Option<&ModelSet> {
+        self.models.iter().find(|m| m.id == id)
+    }
+
+    pub fn model_mut(&mut self, id: u64) -> Result<&mut ModelSet, String> {
+        self.models.iter_mut().find(|m| m.id == id).ok_or_else(|| NO_MODEL.into())
+    }
+
+    /// The name that was asked for, if no other model has it. Without one, the
+    /// other name, with a number behind it if that is taken.
+    pub fn new_model_name(&self, asked: Option<&str>, otherwise: &str) -> Result<String, String> {
+        let taken = |name: &str| self.models.iter().any(|m| m.name == name);
+        if let Some(name) = asked.map(tidy).filter(|n| !n.is_empty()) {
+            return if taken(&name) { Err(format!("There is already a model called {name}. Choose another name.")) } else { Ok(name) };
+        }
+        if !taken(otherwise) {
+            return Ok(otherwise.into());
+        }
+        Ok((2..).map(|n| format!("{otherwise} {n}")).find(|n| !taken(n)).unwrap_or_default())
+    }
+
+    /// Adds a model and says which number it got.
+    pub fn add_model(&mut self, name: String, data: Option<u64>, model: Model) -> u64 {
+        let id = self.next();
+        self.models.push(ModelSet { id, name, data, model });
+        id
+    }
 }
+
+pub const NO_MODEL: &str = "This model isn't in the project any more.";
 
 pub const MATRIX: &str = "This data is a matrix. It has no rows of answers to work with.";
 
@@ -206,7 +268,7 @@ impl Project {
         }
         let trouble = |e: std::io::Error| format!("The project couldn't be made in {}: {e}", folder.display());
         fs::create_dir_all(folder.join("data")).map_err(trouble)?;
-        let made = write(&folder, &Document { format: FORMAT, revision: 1, ..Document::default() }).and_then(|()| Self::open(&folder));
+        let made = write(&folder, &Document { format: 1, revision: 1, ..Document::default() }).and_then(|()| Self::open(&folder));
         if made.is_err() {
             // The folder is new, so there is nothing of anyone's in it.
             let _ = fs::remove_dir_all(&folder);
@@ -300,6 +362,7 @@ impl Project {
     fn replace(&mut self, mut new: Document) -> Result<Arc<Document>, String> {
         new.revision = self.document.revision + 1;
         new.last = new.last.max(self.document.last);
+        new.format = if new.models.is_empty() { 1 } else { FORMAT };
         write(&self.folder, &new)?;
         self.seen = stamp(&self.folder);
         self.ready.clear();
@@ -380,6 +443,27 @@ impl Project {
         let matrix: Arc<Matrix> = Arc::new(parse(&path)?);
         self.matrices.insert(file, matrix.clone());
         Ok(matrix)
+    }
+
+    /// The names of some data's variables, with their scales. What is in a
+    /// matrix is metric.
+    pub fn scales(&mut self, id: u64) -> Result<Vec<(String, Scale)>, String> {
+        let set = self.document.get(id).ok_or("This data isn't in the project any more.")?;
+        if set.is_matrix() {
+            return Ok(self.matrix(id)?.names.iter().map(|n| (n.clone(), Scale::Metric)).collect());
+        }
+        Ok(set.variables().iter().map(|v| (v.variable.name.clone(), v.variable.scale)).collect())
+    }
+
+    /// What is in the way of calculating a model.
+    pub(crate) fn check(&mut self, set: &ModelSet) -> Checked {
+        let Some(id) = set.data.filter(|id| self.document.get(*id).is_some()) else { return Checked { problems: set.model.problems(None), ..Checked::default() } };
+        let rows = self.document.get(id).is_some_and(|d| !d.is_matrix());
+        let scales: HashMap<String, Scale> = self.scales(id).unwrap_or_default().into_iter().collect();
+        let known = Known { scale: &|name| scales.get(name).copied(), rows };
+        let names = set.model.constructs.iter().flat_map(|c| &c.indicators).map(|i| &i.name);
+        let wrong = names.filter(|name| trouble(name, &known).is_some()).cloned().collect();
+        Checked { problems: set.model.problems(Some(&known)), wrong }
     }
 }
 
@@ -514,14 +598,19 @@ pub struct Listed {
     pub folder: PathBuf,
     /// The names of its data.
     pub data: Vec<String>,
+    /// The names of its models.
+    pub models: Vec<String>,
     pub changed: SystemTime,
 }
+
+/// The names of a project's data and of its models.
+type Contents = (Vec<String>, Vec<String>);
 
 /// The projects there are.
 #[derive(Default)]
 pub struct Shelf {
     /// Those looked at before, with how their files were then.
-    known: HashMap<PathBuf, ((SystemTime, u64), Vec<String>)>,
+    known: HashMap<PathBuf, ((SystemTime, u64), Contents)>,
     pub list: Vec<Listed>,
 }
 
@@ -536,21 +625,24 @@ impl Shelf {
         struct Names {
             #[serde(default)]
             data: Vec<Named>,
+            #[serde(default)]
+            models: Vec<Named>,
         }
         let mut list = Vec::new();
         for entry in fs::read_dir(projects).into_iter().flatten().flatten() {
             let folder = entry.path();
             let Some(now) = stamp(&folder) else { continue };
-            let data = match self.known.get(&folder) {
-                Some((then, data)) if *then == now => data.clone(),
+            let (data, models) = match self.known.get(&folder) {
+                Some((then, names)) if *then == now => names.clone(),
                 _ => {
-                    let names: Names = parse(&folder.join(FILE)).unwrap_or(Names { data: Vec::new() });
-                    let data: Vec<String> = names.data.into_iter().map(|d| d.name).collect();
-                    self.known.insert(folder.clone(), (now, data.clone()));
-                    data
+                    let names: Names = parse(&folder.join(FILE)).unwrap_or(Names { data: Vec::new(), models: Vec::new() });
+                    let only = |all: Vec<Named>| all.into_iter().map(|n| n.name).collect();
+                    let names: Contents = (only(names.data), only(names.models));
+                    self.known.insert(folder.clone(), (now, names.clone()));
+                    names
                 }
             };
-            list.push(Listed { name: name_of(&folder), folder, data, changed: now.0 });
+            list.push(Listed { name: name_of(&folder), folder, data, models, changed: now.0 });
         }
         list.sort_by_cached_key(|p| p.name.to_lowercase());
         self.list = list;
@@ -755,12 +847,44 @@ mod tests {
     }
 
     #[test]
+    fn models_are_kept_with_the_data() {
+        let place = Place::new("models");
+        let mut p = Project::create(&place.0, "p").unwrap();
+        let data = add(&mut p, "one", &[1.0]);
+        let format = |p: &Project| fs::read_to_string(p.folder().join(FILE)).unwrap().contains("\"format\": 1");
+        assert!(format(&p), "older versions of the app can open it");
+        let mut model = Model::default();
+        model.add_construct(Some("A"), &["a".into()], None).unwrap();
+        let id = p.change("New model", |d| Ok(d.add_model("m".into(), Some(data), model.clone()))).unwrap();
+        assert!(id > data && !format(&p));
+        let folder = p.folder().to_path_buf();
+        drop(p);
+        let mut p = Project::open(&folder).unwrap();
+        assert_eq!(p.document.model(id).unwrap().model, model);
+        assert_eq!((p.document.new_model_name(None, "m"), p.document.new_model_name(Some("m"), "x").is_err()), (Ok("m 2".into()), true));
+        assert!(p.document.find_model("M").is_err_and(|e| e.contains("Did you mean m?")));
+        assert_eq!(add(&mut p, "two", &[1.0]), id + 1, "data and models never have the same number");
+        let mut shelf = Shelf::default();
+        shelf.look(&place.0);
+        assert_eq!(shelf.list[0].models, ["m"]);
+
+        let set = p.document.model(id).unwrap().clone();
+        assert_eq!(p.check(&set).problems.len(), 1, "it isn't connected to anything");
+        p.change("Delete one", |d| {
+            d.data.retain(|d| d.id != data);
+            Ok(())
+        })
+        .unwrap();
+        assert!(p.check(&set).problems[0].text.contains("no data"));
+    }
+
+    #[test]
     fn newer_and_damaged_projects_are_not_touched() {
         let place = Place::new("newer");
         let p = Project::create(&place.0, "p").unwrap();
         let folder = p.folder().to_path_buf();
         drop(p);
-        fs::write(folder.join(FILE), r#"{"format": 2, "revision": 1, "something": "new"}"#).unwrap();
+        fs::write(folder.join(FILE), r#"{"format": 3, "revision": 1, "something": "new"}"#).unwrap();
         assert!(Project::open(&folder).is_err_and(|e| e.contains("newer version")));
         fs::write(folder.join(FILE), "{ half").unwrap();
         assert!(Project::open(&folder).is_err_and(|e| e.contains("damaged")));

@@ -23,7 +23,9 @@ There are two kinds of tool:
 - The app's own commands, such as `app_status` and `set_theme`. Prefer them: one call does the whole job and says what came of it.
 - Tools whose names start with `ui_`, which use the screen as a person would: read what it shows, press, type, and take a picture. Use them to check what the person sees, or for something that has no command.
 
-Work happens in projects, which hold data. `open_example` gives a survey to try things with. For someone's own file, look at it with `preview_data_file`, then `import_data`: that makes a project if none is open. The file itself is never changed. Then `describe_data` tells you about every variable, `change_variables` corrects their scales, labels and missing values, and other commands filter, sort, compare, group and derive. Where a command takes `data`, leaving it out means the data in front. `undo` takes back changes to a project.
+Work happens in projects, which hold data and models. `open_example` gives a survey and a model to try things with. For someone's own file, look at it with `preview_data_file`, then `import_data`: that makes a project if none is open. The file itself is never changed. Then `describe_data` tells you about every variable, `change_variables` corrects their scales, labels and missing values, and other commands filter, sort, compare, group and derive. Where a command takes `data`, leaving it out means the data in front. `undo` takes back changes to a project.
+
+A model says which variables measure which construct, and which construct leads to which. `create_model` makes a whole one in a single call: constructs with their indicators, paths, moderators. Names of constructs are how you refer to them, and `model` left out means the model in front. `read_model` gives all of it with what is still wrong, commands such as `add_paths` and `change_constructs` change it, `arrange_model` places it tidily, and `export_model` saves a picture. This version draws and checks models but doesn't calculate them yet.
 
 Commands on large data can take a while. If a result says `finished: false`, the job goes on: call `wait_for_job` with its number, or `cancel_job`.
 

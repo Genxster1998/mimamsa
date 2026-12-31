@@ -1,0 +1,20 @@
+[package]
+name = "mimamsa-model"
+description = "Mimamsa's path models: what is in them, changing and checking them, and how they are drawn"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+mimamsa-data.workspace = true
+schemars.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

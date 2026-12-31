@@ -120,11 +120,13 @@ pub struct IconRow<'a> {
     pub weak: bool,
     /// How many steps it is moved to the right.
     pub depth: usize,
+    /// It can be dragged somewhere else.
+    pub drags: bool,
 }
 
 /// A low row with a picture in front, for long lists.
 pub fn icon_row(ui: &mut egui::Ui, look: IconRow) -> egui::Response {
-    let (rect, resp) = row_with(ui, RowOpts::new(crate::grid::GRID_ROW).selected(look.selected).soft(true));
+    let (rect, resp) = row_with(ui, RowOpts::new(crate::grid::GRID_ROW).selected(look.selected).soft(true).draggable(look.drags));
     crate::names::name_choice(&resp, look.selected, look.text);
     if !ui.is_rect_visible(rect) {
         return resp;

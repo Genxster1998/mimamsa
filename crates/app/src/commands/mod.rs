@@ -2,6 +2,7 @@
 
 mod data;
 mod groups;
+mod models;
 mod projects;
 mod variables;
 
@@ -46,7 +47,7 @@ pub(crate) fn list() -> Vec<Command> {
             "show_sidebars",
             "Show or hide the sidebars",
             Effect::Changes,
-            "Opens or folds away the sidebars: the left one with projects and data, and the right one with details of what is selected. A narrow window only shows the one that was opened last.",
+            "Opens or folds away the sidebars: the left one with projects, data and models, and the right one with details of what is selected. A narrow window only shows the one that was opened last.",
             |app, a: ShowSidebars| {
                 app.show_sides(a.left, a.right);
                 status(app)
@@ -74,7 +75,7 @@ pub(crate) fn list() -> Vec<Command> {
             "undo",
             "Undo",
             Effect::Changes,
-            "Takes back the last change to the project, such as an import or a new variable. Says which one it was. Sorting, filtering and what is open don't count as changes.",
+            "Takes back the last change to the project, such as an import, a new variable or a change to a model. Says which one it was. Sorting, filtering and what is open don't count as changes.",
             |app, _: Nothing| {
                 let what = app.project_mut()?.undo()?;
                 Ok(Step { what, project: project_status(app)? })
@@ -102,6 +103,7 @@ pub(crate) fn list() -> Vec<Command> {
     all.extend(data::list());
     all.extend(variables::list());
     all.extend(groups::list());
+    all.extend(models::list());
     all.push(Command::new("quit", "Quit", Effect::Loses, "Closes the app. Only use it when the person asks, or to close a window you opened yourself.", |app, _: Nothing| {
         app.quit();
         status(app)

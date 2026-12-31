@@ -1,4 +1,4 @@
-//! The bar at the bottom: which project and data are open, what is selected,
+//! The bar at the bottom: which project and data or model are open, what is selected,
 //! and what is going on.
 
 use std::time::Duration;
@@ -11,6 +11,7 @@ use super::actions::{PROJECTS, SETTINGS};
 use super::plain;
 use crate::app::App;
 use crate::glance::part_of;
+use crate::project::ModelSet;
 use crate::tabs::Page;
 
 const HEIGHT: f32 = 22.0;
@@ -46,6 +47,9 @@ impl App {
         let (name, document) = (project.name(), project.document.clone());
         if small_button(ui, "folder", &name, "The open project. Shows all projects.").clicked() {
             self.press(&PROJECTS);
+        }
+        if let Some(set) = self.board().and_then(|b| document.model(b.model)) {
+            return self.about_the_model(ui, set);
         }
         let Some(tab) = self.tab() else { return };
         let Some(set) = document.get(tab.data) else { return };
@@ -97,6 +101,27 @@ impl App {
         };
         if let Some(text) = selected.filter(|t| !t.is_empty()) {
             ui.add(egui::Label::new(ui::hint(text)).truncate());
+        }
+    }
+
+    fn about_the_model(&mut self, ui: &mut egui::Ui, set: &ModelSet) {
+        let m = &set.model;
+        let all = [m.kind.name().to_string(), count(m.constructs.len(), "construct", "constructs"), count(m.variables(), "indicator", "indicators"), count(m.paths.len(), "path", "paths")];
+        ui.label(ui::hint(all.join(" · ")));
+        let checked = self.checked(set.id);
+        match checked.problems.as_slice() {
+            [] => drop(ui.label(ui::hint("Complete"))),
+            some => {
+                let text = count(some.len(), "thing to fix", "things to fix");
+                let tip = some.iter().map(|p| p.text.as_str()).take(12).collect::<Vec<_>>().join("\n");
+                if small_button(ui, "triangle-alert", &text, &tip).clicked() {
+                    self.ask("select_in_model", json!({ "parts": {} }));
+                    self.ask("show_sidebars", json!({ "right": true }));
+                }
+            }
+        }
+        if let Some(board) = self.board().filter(|b| b.picked.len() > 1) {
+            ui.add(egui::Label::new(ui::hint(format!("{} selected", board.picked.in_words()))).truncate());
         }
     }
 

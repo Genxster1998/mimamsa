@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 mimamsa-data.workspace = true
+mimamsa-model.workspace = true
 mimamsa-ui.workspace = true
 base64.workspace = true
 eframe.workspace = true
@@ -21,11 +22,13 @@ env_logger.workspace = true
 log.workspace = true
 mimalloc.workspace = true
 pollster.workspace = true
+resvg.workspace = true
 rfd.workspace = true
 rmcp.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+svg2pdf.workspace = true
 tokio.workspace = true
 trash.workspace = true
 

@@ -5,6 +5,7 @@ use egui::{Key, KeyboardShortcut, Modifiers};
 use serde_json::{Value, json};
 
 use crate::app::App;
+use crate::board::Tool;
 use crate::settings::View;
 use crate::tabs::Page;
 
@@ -16,6 +17,17 @@ pub(crate) enum Needs {
     Data,
     /// Data with rows of answers.
     Answers,
+    /// Data or a model.
+    Tab,
+    Model,
+    /// A model that isn't empty.
+    Constructs,
+    /// Two or more constructs are selected.
+    Several,
+    /// Something in a model is selected.
+    Picked,
+    /// A model for CB-SEM.
+    CbSem,
     Undo,
     Redo,
 }
@@ -84,7 +96,64 @@ const GROUPS: Action = Action { icon: "users", title: "Groups", also: "data grou
 pub(crate) const SAVE_ROWS: Action = Action { icon: "copy-plus", title: "Save rows as new data", also: "subset filtered group copy", needs: Needs::Answers, runs: |_| dialog("save_rows"), ..PLAIN };
 pub(crate) const ALL_ROWS: Action = Action { icon: "funnel-x", title: "Show all rows", also: "clear filter", needs: Needs::Answers, runs: |_| ("filter_data", json!({ "conditions": [] })), ..PLAIN };
 pub(crate) const RENAME_DATA: Action = Action { icon: "pencil", title: "Rename data", needs: Needs::Data, runs: |_| dialog("rename_data"), ..PLAIN };
-const CLOSE_DATA: Action = Action { icon: "x", title: "Close data", also: "tab", keys: "Cmd+W", needs: Needs::Data, runs: |_| ("close_data", json!({})), ..PLAIN };
+const CLOSE_TAB: Action =
+    Action { icon: "x", title: "Close tab", also: "data model", keys: "Cmd+W", needs: Needs::Tab, runs: |app| (if app.board().is_some() { "close_model" } else { "close_data" }, json!({})), ..PLAIN };
+pub(crate) const NEW_MODEL: Action =
+    Action { icon: "workflow", title: "New model", also: "create make path sem pls", keys: "Cmd+Shift+N", needs: Needs::Project, runs: |_| dialog("new_model"), ..PLAIN };
+pub(crate) const RENAME_MODEL: Action = Action { icon: "pencil", title: "Rename model", needs: Needs::Model, runs: |_| dialog("rename_model"), ..PLAIN };
+pub(crate) const COPY_MODEL: Action = Action { icon: "copy", title: "Copy model", also: "duplicate variant", needs: Needs::Model, runs: |_| ("copy_model", json!({})), ..PLAIN };
+pub(crate) const EXPORT_MODEL: Action =
+    Action { icon: "image-down", title: "Export model as image", also: "save picture png svg pdf figure", keys: "Cmd+Shift+E", needs: Needs::Constructs, runs: |_| dialog("export_model"), ..PLAIN };
+pub(crate) const FROM_NAMES: Action = Action {
+    icon: "wand-sparkles",
+    title: "Make constructs from names",
+    also: "automatic group variables latent",
+    needs: Needs::Model,
+    runs: |_| ("add_constructs", json!({ "from_names": true })),
+    ..PLAIN
+};
+const TOOL_SELECT: Action =
+    Action { icon: "mouse-pointer-2", title: "Select and move", also: "tool pointer", keys: "V", needs: Needs::Model, runs: |_| tool("select"), on: Some(|app| uses(app, Tool::Select)) };
+pub(crate) const TOOL_CONSTRUCT: Action = Action {
+    icon: "circle-plus",
+    title: "Draw a construct",
+    also: "tool add latent variable",
+    keys: "C",
+    needs: Needs::Model,
+    runs: |_| tool("construct"),
+    on: Some(|app| uses(app, Tool::Construct)),
+};
+const TOOL_CONNECT: Action = Action {
+    icon: "move-up-right",
+    title: "Draw paths and moderators",
+    also: "tool connect arrow effect interaction",
+    keys: "P",
+    needs: Needs::Model,
+    runs: |_| tool("connect"),
+    on: Some(|app| uses(app, Tool::Connect)),
+};
+const TOOL_COVARY: Action =
+    Action { icon: "spline", title: "Draw covariances", also: "tool correlation", needs: Needs::CbSem, runs: |_| tool("covary"), on: Some(|app| uses(app, Tool::Covary)), ..PLAIN };
+const TOOL_NOTE: Action =
+    Action { icon: "sticky-note", title: "Write a note", also: "tool comment text", keys: "N", needs: Needs::Model, runs: |_| tool("note"), on: Some(|app| uses(app, Tool::Note)) };
+pub(crate) const ARRANGE: Action = Action { icon: "network", title: "Arrange automatically", also: "layout tidy align", needs: Needs::Constructs, runs: |_| ("arrange_model", json!({})), ..PLAIN };
+const ALIGN: Action = Action { also: "align line up constructs", needs: Needs::Several, ..PLAIN };
+const LEFTS: Action = Action { icon: "align-start-vertical", title: "Align left edges", runs: |app| align(app, "left"), ..ALIGN };
+const CENTERS: Action = Action { icon: "align-center-vertical", title: "Align below each other", runs: |app| align(app, "center"), ..ALIGN };
+const RIGHTS: Action = Action { icon: "align-end-vertical", title: "Align right edges", runs: |app| align(app, "right"), ..ALIGN };
+const TOPS: Action = Action { icon: "align-start-horizontal", title: "Align upper edges", runs: |app| align(app, "top"), ..ALIGN };
+const MIDDLES: Action = Action { icon: "align-center-horizontal", title: "Align beside each other", runs: |app| align(app, "middle"), ..ALIGN };
+const BOTTOMS: Action = Action { icon: "align-end-horizontal", title: "Align lower edges", runs: |app| align(app, "bottom"), ..ALIGN };
+const ACROSS: Action = Action { icon: "align-horizontal-space-around", title: "Spread evenly across", runs: |app| align(app, "spread_across"), ..ALIGN };
+const DOWN: Action = Action { icon: "align-vertical-space-around", title: "Spread evenly down", runs: |app| align(app, "spread_down"), ..ALIGN };
+const DELETE_PARTS: Action = Action {
+    icon: "trash-2",
+    title: "Delete what is selected",
+    also: "remove construct path indicator",
+    needs: Needs::Picked,
+    runs: |app| ("delete_from_model", json!({ "parts": app.board().map(|b| b.picked.clone()).unwrap_or_default() })),
+    ..PLAIN
+};
 const RENAME_PROJECT: Action = Action { icon: "pencil", title: "Rename project", needs: Needs::Project, runs: |_| dialog("rename_project"), ..PLAIN };
 const DELETE_PROJECT: Action = Action { icon: "trash-2", title: "Delete project", also: "remove trash", needs: Needs::Project, runs: |_| dialog("delete_project"), ..PLAIN };
 const CLOSE_PROJECT: Action = Action { icon: "folder", title: "Close project", needs: Needs::Project, runs: |_| ("close_project", json!({})), ..PLAIN };
@@ -102,7 +171,7 @@ pub(crate) const RIGHT: Action = Action {
     title: "Right sidebar",
     also: "show hide fold details",
     keys: "Cmd+Alt+B",
-    needs: Needs::Data,
+    needs: Needs::Tab,
     runs: |app| ("show_sidebars", json!({ "right": !app.sides()[1] })),
     on: Some(|app| app.sides()[1]),
 };
@@ -119,12 +188,26 @@ pub(crate) const ABOUT: Action = Action { icon: "info", title: "About Mimamsa", 
 /// The toolbar, in groups.
 pub(crate) const TOOLBAR: &[&[&Action]] = &[&[&NEW_PROJECT, &IMPORT, &EXPORT], &[&UNDO, &REDO], &[&FILTER, &SORT, &MAKE_GROUPS, &LABELS], &[&REVERSE, &RECODE, &COMBINE, &DUMMIES], &[&CORRELATIONS]];
 
+/// The same while a model is in front.
+pub(crate) const MODEL_TOOLBAR: &[&[&Action]] =
+    &[&[&NEW_MODEL, &IMPORT, &EXPORT_MODEL], &[&UNDO, &REDO], &[&TOOL_SELECT, &TOOL_CONSTRUCT, &TOOL_CONNECT, &TOOL_COVARY, &TOOL_NOTE], &[&ARRANGE], ALIGNMENTS];
+pub(crate) const ALIGNMENTS: &[&Action] = &[&LEFTS, &CENTERS, &RIGHTS, &TOPS, &MIDDLES, &BOTTOMS, &ACROSS, &DOWN];
+
 /// Everything that can be searched for, the most usual first.
 pub(crate) const ALL: &[&Action] = &[
     &IMPORT,
+    &NEW_MODEL,
     &EXPORT,
+    &EXPORT_MODEL,
     &NEW_PROJECT,
     &EXAMPLE,
+    &TOOL_SELECT,
+    &TOOL_CONSTRUCT,
+    &TOOL_CONNECT,
+    &TOOL_COVARY,
+    &TOOL_NOTE,
+    &FROM_NAMES,
+    &ARRANGE,
     &UNDO,
     &REDO,
     &FILTER,
@@ -142,8 +225,19 @@ pub(crate) const ALL: &[&Action] = &[
     &COMBINE,
     &DUMMIES,
     &LABELS,
+    &LEFTS,
+    &CENTERS,
+    &RIGHTS,
+    &TOPS,
+    &MIDDLES,
+    &BOTTOMS,
+    &ACROSS,
+    &DOWN,
+    &DELETE_PARTS,
     &RENAME_DATA,
-    &CLOSE_DATA,
+    &RENAME_MODEL,
+    &COPY_MODEL,
+    &CLOSE_TAB,
     &RENAME_PROJECT,
     &CLOSE_PROJECT,
     &DELETE_PROJECT,
@@ -159,6 +253,18 @@ pub(crate) const ALL: &[&Action] = &[
 
 fn dialog(name: &str) -> (&'static str, Value) {
     ("open_dialog", json!({ "dialog": name }))
+}
+
+fn tool(name: &str) -> (&'static str, Value) {
+    ("use_tool", json!({ "tool": name }))
+}
+
+fn uses(app: &App, tool: Tool) -> bool {
+    app.board().is_some_and(|b| b.tool == tool)
+}
+
+fn align(app: &App, how: &str) -> (&'static str, Value) {
+    ("arrange_model", json!({ "how": how, "constructs": app.board().map(|b| b.picked.constructs.clone()).unwrap_or_default() }))
 }
 
 fn shows(app: &App, view: View) -> bool {
@@ -209,11 +315,18 @@ impl App {
     pub(crate) fn lacks(&self, action: &Action) -> Option<&'static str> {
         let steps = || self.project.as_ref().map(|p| p.steps()).unwrap_or_default();
         let matrix = || self.tab().and_then(|t| self.set(t.data).ok()).is_some_and(|d| d.is_matrix());
+        let model = self.board().and_then(|b| self.model(b.model).ok()).map(|m| &m.model);
         match action.needs {
             Needs::Undo if steps().0.is_none() => Some("There is nothing to undo."),
             Needs::Redo if steps().1.is_none() => Some("There is nothing to redo."),
             Needs::Project if self.project.is_none() => Some("Open a project first."),
             Needs::Data | Needs::Answers if self.tab().is_none() => Some("Open some data first."),
+            Needs::Tab if self.front.is_none() => Some("Open some data or a model first."),
+            Needs::Model | Needs::Constructs | Needs::Several | Needs::Picked | Needs::CbSem if model.is_none() => Some("Open a model first."),
+            Needs::Constructs if model.is_some_and(|m| m.constructs.is_empty()) => Some("The model has no constructs yet."),
+            Needs::Several if self.board().is_some_and(|b| b.picked.constructs.len() < 2) => Some("Select two or more constructs first."),
+            Needs::Picked if self.board().is_some_and(|b| b.picked.is_empty()) => Some("Select something in the model first."),
+            Needs::CbSem if model.is_some_and(|m| m.kind != mimamsa_model::Kind::CbSem) => Some("Only CB-SEM models have covariances."),
             Needs::Answers if matrix() => Some("This data is a matrix without rows of answers."),
             _ => None,
         }
@@ -236,8 +349,8 @@ impl App {
         // `Cmd+Shift+Z` is not `Cmd+Z`.
         all.sort_by_key(|(_, s)| !(s.modifiers.shift || s.modifiers.alt));
         for (action, keys) in all {
-            // While typing, taking back means the last words.
-            if typing && matches!(action.needs, Needs::Undo | Needs::Redo) {
+            // While typing, taking back means the last words, and letters are letters.
+            if typing && (matches!(action.needs, Needs::Undo | Needs::Redo) || keys.modifiers.is_none()) {
                 continue;
             }
             if ctx.input_mut(|i| i.consume_shortcut(&keys)) {
@@ -282,7 +395,7 @@ mod tests {
                 assert!(keys.insert(action.keys), "{} is there twice", action.keys);
             }
         }
-        for action in TOOLBAR.iter().copied().flatten() {
+        for action in TOOLBAR.iter().chain(MODEL_TOOLBAR).copied().flatten() {
             assert!(ALL.iter().any(|a| a.title == action.title), "{} can't be searched for", action.title);
         }
         assert!(FILTER.is_called(&["cases"]) && FILTER.is_called(&["filter", "ro"]) && !FILTER.is_called(&["export"]));

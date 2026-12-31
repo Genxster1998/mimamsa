@@ -13,6 +13,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::board::Board;
 use crate::command::{self, Object, Reply};
 use crate::glance::Glances;
 use crate::jobs::{Jobs, Who};
@@ -43,13 +44,35 @@ pub enum Dialog {
     RecodeVariables,
     CombineVariables,
     MakeDummies,
+    NewModel,
+    RenameModel,
+    ExportModel,
 }
 
 impl Dialog {
     /// Whether it is about rows of answers, which have to be open then.
     fn needs_answers(self) -> bool {
-        !matches!(self, Self::Settings | Self::About | Self::NewProject | Self::RenameProject | Self::DeleteProject | Self::ImportData | Self::ExportData | Self::RenameData)
+        matches!(
+            self,
+            Self::FilterRows
+                | Self::SortRows
+                | Self::SaveRows
+                | Self::AddGroup
+                | Self::ChangeGroup
+                | Self::MakeGroups
+                | Self::ReverseVariables
+                | Self::RecodeVariables
+                | Self::CombineVariables
+                | Self::MakeDummies
+        )
     }
+}
+
+/// What a tab in the middle of the window shows, by its number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Front {
+    Data(u64),
+    Model(u64),
 }
 
 /// What the window knows about AI connected to it.
@@ -72,9 +95,14 @@ pub struct App {
     pub home: Home,
     pub project: Option<Project>,
     pub shelf: Shelf,
+    /// The data that is open.
     pub tabs: Vec<Tab>,
-    /// The tab in front.
-    pub open: Option<usize>,
+    /// The models that are open.
+    pub boards: Vec<Board>,
+    /// All of them in the order of the tabs.
+    pub row: Vec<Front>,
+    /// The one that is shown.
+    pub front: Option<Front>,
     /// The pop-up windows that are open, the one in front last.
     pub dialogs: Vec<Dialog>,
     /// What was filled in there.
@@ -114,7 +142,9 @@ impl App {
             project: None,
             shelf: Shelf::default(),
             tabs: Vec::new(),
-            open: None,
+            boards: Vec::new(),
+            row: Vec::new(),
+            front: None,
             dialogs: Vec::new(),
             drafts: Drafts::default(),
             jobs: Jobs::default(),
@@ -267,17 +297,22 @@ impl App {
     pub(crate) fn use_project(&mut self, project: Project) -> Result<(), String> {
         self.close_project();
         let first = project.document.data.first().map(|d| d.id);
+        let model = project.document.models.first().map(|m| m.id);
         self.project = Some(project);
         self.settings.view = View::Data;
         self.remember_project();
-        first.map_or(Ok(()), |id| self.show_data(id, None))
+        match (first, model) {
+            (Some(id), _) => self.show_data(id, None),
+            (None, Some(id)) => self.show_model(id),
+            (None, None) => Ok(()),
+        }
     }
 
     pub(crate) fn close_project(&mut self) {
         self.jobs.cancel_all();
         self.glances = Glances::default();
         self.project = None;
-        (self.tabs, self.open) = (Vec::new(), None);
+        (self.tabs, self.boards, self.row, self.front) = (Vec::new(), Vec::new(), Vec::new(), None);
         self.dialogs.retain(|d| matches!(d, Dialog::Settings | Dialog::About | Dialog::ImportData | Dialog::NewProject));
         self.settings.view = View::Projects;
         self.remember_project();
@@ -325,13 +360,31 @@ impl App {
         let project = self.project.as_ref().ok_or("No project is open. Open or make one first.")?;
         match name {
             Some(name) => project.document.find(name).map(|d| d.id),
-            None => self.tab().map(|t| t.data).ok_or_else(|| "No data is open. Open some first, or say which one you mean.".into()),
+            // Behind a model is the data that it is for.
+            None => {
+                let of_model = || self.board().and_then(|b| self.model(b.model).ok()?.data).filter(|id| self.set(*id).is_ok());
+                self.tab().map(|t| t.data).or_else(of_model).ok_or_else(|| "No data is open. Open some first, or say which one you mean.".into())
+            }
         }
     }
 
-    /// The tab in front.
+    /// The data in front.
     pub fn tab(&self) -> Option<&Tab> {
-        self.tabs.get(self.open?)
+        let Front::Data(id) = self.front? else { return None };
+        self.tabs.iter().find(|t| t.data == id)
+    }
+
+    pub(crate) fn tab_mut(&mut self) -> Option<&mut Tab> {
+        let Front::Data(id) = self.front? else { return None };
+        self.tabs.iter_mut().find(|t| t.data == id)
+    }
+
+    /// Gives it a place in the row of tabs, if it has none.
+    pub(crate) fn add_to_row(&mut self, new: Front) {
+        if !self.row.contains(&new) {
+            self.row.push(new);
+        }
+        self.front = self.front.or(Some(new));
     }
 
     /// The tab of this data, which is opened if it isn't.
@@ -341,7 +394,7 @@ impl App {
             self.tabs.push(Tab::new(id));
             self.tabs.len() - 1
         });
-        self.open = self.open.or(Some(at));
+        self.add_to_row(Front::Data(id));
         Ok(&mut self.tabs[at])
     }
 
@@ -352,25 +405,37 @@ impl App {
         }
         let tab = self.tab_for(id)?;
         tab.page = page.unwrap_or(tab.page);
-        self.open = self.tabs.iter().position(|t| t.data == id);
+        self.front = Some(Front::Data(id));
+        if self.settings.view == View::Models {
+            self.settings.view = View::Data;
+            self.write_settings();
+        }
         self.keep_up();
         Ok(())
     }
 
-    pub(crate) fn close_tab(&mut self, id: u64) {
-        let Some(at) = self.tabs.iter().position(|t| t.data == id) else { return };
-        self.tabs.remove(at);
-        self.open = match self.open {
-            _ if self.tabs.is_empty() => None,
-            Some(open) if open > at || open == self.tabs.len() => Some(open - 1),
-            open => open,
-        };
+    /// Closes a tab. The one next to it comes to the front.
+    pub(crate) fn close_tab(&mut self, tab: Front) {
+        match tab {
+            Front::Data(id) => self.tabs.retain(|t| t.data != id),
+            Front::Model(id) => self.boards.retain(|b| b.model != id),
+        }
+        let Some(at) = self.row.iter().position(|t| *t == tab) else { return };
+        self.row.remove(at);
+        if self.front == Some(tab) {
+            self.front = self.row.get(at).or(self.row.last()).copied();
+        }
     }
 
-    /// Closes the tabs of data that is gone.
+    /// Closes the tabs of what is gone.
     pub(crate) fn drop_old_tabs(&mut self) {
-        let gone: Vec<u64> = self.tabs.iter().map(|t| t.data).filter(|id| self.set(*id).is_err()).collect();
-        gone.into_iter().for_each(|id| self.close_tab(id));
+        let here = |tab: &Front| match tab {
+            Front::Data(id) => self.set(*id).is_ok(),
+            Front::Model(id) => self.model(*id).is_ok(),
+        };
+        let gone: Vec<Front> = self.row.iter().filter(|t| !here(t)).copied().collect();
+        gone.into_iter().for_each(|tab| self.close_tab(tab));
+        self.keep_picked();
     }
 
     // Pop-up windows
@@ -381,7 +446,9 @@ impl App {
             self.answers(id)?;
         } else if dialog == Dialog::ExportData || dialog == Dialog::RenameData {
             self.chosen(&None)?;
-        } else if dialog == Dialog::RenameProject || dialog == Dialog::DeleteProject {
+        } else if dialog == Dialog::RenameModel || dialog == Dialog::ExportModel {
+            self.chosen_model(&None)?;
+        } else if matches!(dialog, Dialog::RenameProject | Dialog::DeleteProject | Dialog::NewModel) {
             self.project_mut()?;
         }
         if !self.dialogs.contains(&dialog) {

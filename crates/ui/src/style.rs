@@ -6,6 +6,9 @@ use super::tokens::{ACCENT, MARGIN, ROW, SEMIBOLD, default_link, ink_on, radius,
 
 const DARK_WINDOW: u8 = 35;
 
+/// The font that text is written in, regular and half bold. Images use it too.
+pub const TEXT_FONTS: [&[u8]; 2] = [include_bytes!("../assets/fonts/Inter-Regular.ttf"), include_bytes!("../assets/fonts/Inter-SemiBold.ttf")];
+
 /// Icons are a little larger than the text beside them.
 const ICON_SCALE: f32 = 1.1;
 /// They stand on the line, so they are lowered until their middle is level
@@ -22,8 +25,8 @@ pub fn apply(ctx: &egui::Context) {
     let mut add = |name: &str, bytes: &'static [u8]| {
         fonts.font_data.insert(name.to_string(), Arc::new(FontData::from_static(bytes)));
     };
-    add("inter", include_bytes!("../assets/fonts/Inter-Regular.ttf"));
-    add("inter-semibold", include_bytes!("../assets/fonts/Inter-SemiBold.ttf"));
+    add("inter", TEXT_FONTS[0]);
+    add("inter-semibold", TEXT_FONTS[1]);
     add("jetbrains-mono", include_bytes!("../assets/fonts/JetBrainsMonoNL-Regular.ttf"));
     fonts.font_data.insert(
         "lucide".to_string(),

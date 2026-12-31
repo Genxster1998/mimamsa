@@ -91,10 +91,66 @@ const SCREENS: &[Screen] = &[
         example(h);
         run(h, "show_sidebars", json!({ "left": false, "right": false }));
     }),
-    ("models", |h| {
+    ("no models", |h| {
         example(h);
+        run(h, "delete_model", json!({ "model": "Loyalty" }));
         run(h, "show_view", json!({ "view": "models" }));
     }),
+    ("model", model),
+    ("model in full", |h| {
+        model(h);
+        run(h, "change_model", json!({ "kind": "cb_sem" }));
+        run(h, "add_moderators", json!({ "moderations": [{ "from": "SAT", "to": "LOY", "moderators": ["SWITCH"] }, { "from": "TRUST", "to": "SAT", "moderators": ["TRUST"] }] }));
+        run(h, "add_covariances", json!({ "covariances": [{ "a": "PRICE", "b": "QUAL" }] }));
+        run(h, "change_constructs", json!({ "changes": [{ "constructs": ["PRICE"], "measurement": "formative" }, { "constructs": ["TRUST"], "show_indicators": false }] }));
+        run(h, "write_note", json!({ "text": "Switching costs weaken the effect of satisfaction. Compare this with the study from 2019." }));
+        run(h, "zoom_model", json!({}));
+    }),
+    ("empty model", |h| {
+        example(h);
+        run(h, "create_model", json!({ "name": "Pilot" }));
+    }),
+    ("model without data", |h| {
+        run(h, "create_project", json!({ "name": "Pilot study" }));
+        run(h, "create_model", json!({ "kind": "cb_sem" }));
+    }),
+    ("model to fix", |h| {
+        model(h);
+        run(h, "delete_variables", json!({ "variables": ["SAT2", "LOY4"] }));
+        run(h, "add_constructs", json!({ "constructs": [{ "name": "Word of mouth" }] }));
+        run(h, "select_in_model", json!({ "parts": {} }));
+        run(h, "zoom_model", json!({}));
+    }),
+    ("one construct", |h| picked(h, json!({ "constructs": ["SAT"] }))),
+    ("one indicator", |h| picked(h, json!({ "indicators": [{ "construct": "SAT", "indicator": "SAT2" }] }))),
+    ("one path", |h| {
+        model(h);
+        run(h, "add_moderators", json!({ "moderations": [{ "from": "SAT", "to": "LOY", "moderators": ["SWITCH"] }] }));
+        run(h, "place_in_model", json!({ "paths": [{ "from": "PRICE", "to": "SAT", "bends": [{ "x": 330, "y": -230 }] }] }));
+        run(h, "select_in_model", json!({ "parts": { "paths": [{ "from": "PRICE", "to": "SAT" }] } }));
+    }),
+    ("one moderator", |h| {
+        let on = json!({ "from": "SAT", "to": "LOY", "moderators": ["SWITCH"] });
+        model(h);
+        run(h, "add_moderators", json!({ "moderations": [on] }));
+        run(h, "select_in_model", json!({ "parts": { "moderations": [on] } }));
+    }),
+    ("one note", |h| {
+        model(h);
+        run(h, "write_note", json!({ "text": "To discuss" }));
+    }),
+    ("several constructs", |h| picked(h, json!({ "constructs": ["QUAL", "PRICE", "TRUST"] }))),
+    ("typing a name", |h| {
+        model(h);
+        press_twice(h, "Construct SAT");
+    }),
+    ("menu of a path", |h| {
+        model(h);
+        press_with(h, "Path from SAT to LOY", egui::PointerButton::Secondary, 1);
+    }),
+    ("new model", |h| dialog(h, "new_model")),
+    ("rename model", |h| of_model(h, "rename_model")),
+    ("export model", |h| of_model(h, "export_model")),
     ("results", |h| {
         example(h);
         run(h, "show_view", json!({ "view": "results" }));
@@ -176,6 +232,23 @@ fn of_some(h: &mut Headless, name: &str) {
     run(h, "open_dialog", json!({ "dialog": name }));
 }
 
+/// The example's model.
+fn model(h: &mut Headless) {
+    example(h);
+    run(h, "open_model", json!({ "model": "Loyalty" }));
+}
+
+/// The same with something selected in it.
+fn picked(h: &mut Headless, parts: Value) {
+    model(h);
+    run(h, "select_in_model", json!({ "parts": parts }));
+}
+
+fn of_model(h: &mut Headless, name: &str) {
+    model(h);
+    run(h, "open_dialog", json!({ "dialog": name }));
+}
+
 fn groups(h: &mut Headless) -> Vec<String> {
     let answer = h.ask(Ask::Command { name: "list_groups".into(), arguments: Object::new() });
     let Answer::Done(found) = answer else { panic!("{answer:?}") };
@@ -206,13 +279,22 @@ fn import(h: &mut Headless, file: &std::path::Path) {
 
 /// Presses the first control of this name, as a person would.
 fn press(h: &mut Headless, name: &str) {
+    press_with(h, name, egui::PointerButton::Primary, 1);
+}
+
+fn press_twice(h: &mut Headless, name: &str) {
+    press_with(h, name, egui::PointerButton::Primary, 2);
+}
+
+fn press_with(h: &mut Headless, name: &str, button: egui::PointerButton, times: usize) {
     let tree = tree(h);
     let named = |n: &egui::accesskit::Node| [n.label(), n.value(), n.placeholder()].contains(&Some(name)) && n.bounds().is_some();
     let node = tree.nodes.iter().map(|(_, n)| n).find(|n| named(n)).unwrap_or_else(|| panic!("nothing is called {name}"));
     let place = node.bounds().unwrap();
     let pos = egui::pos2(((place.x0 + place.x1) / 2.0) as f32, ((place.y0 + place.y1) / 2.0) as f32);
-    let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-    h.person(vec![egui::Event::PointerMoved(pos), button(true), button(false), egui::Event::PointerGone]);
+    let button = |pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
+    let presses = (0..times).flat_map(|_| [button(true), button(false)]);
+    h.person([egui::Event::PointerMoved(pos)].into_iter().chain(presses).chain([egui::Event::PointerGone]).collect());
 }
 
 fn run(h: &mut Headless, name: &str, arguments: Value) {

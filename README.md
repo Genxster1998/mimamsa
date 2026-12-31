@@ -5,7 +5,7 @@ what SmartPLS does, PLS-SEM and CB-SEM, and then grows to cover methods from
 SPSS and Stata.
 
 It is written in Rust with [egui](https://github.com/emilk/egui). **It is at
-its start:** it opens and prepares data, but it can't draw or calculate models
+its start:** it prepares data and draws models, but it can't calculate them
 yet. [docs/plan.md](docs/plan.md) says what comes next.
 
 ## What it can do now
@@ -19,6 +19,11 @@ yet. [docs/plan.md](docs/plan.md) says what comes next.
 - **Prepare it:** groups, and new variables that are reversed, recoded,
   combined or made into dummies. Changes to a project can be undone.
 - **Export it** as CSV.
+- **Draw models** for PLS-SEM and CB-SEM: drag variables onto the canvas, connect
+  constructs, and add moderators and quadratic effects. Constructs can be
+  reflective or formative. The app lists what is still missing, and arranges the
+  model tidily.
+- **Export models** as PNG, SVG or PDF.
 
 **Open the example** on the start screen is a good first try. Projects are
 folders in `Mimamsa` in your home folder; Settings can change that. Your own

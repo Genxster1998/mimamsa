@@ -4,6 +4,7 @@ use mimamsa_data::{MatrixKind, SortBy};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::models::{ModelListed, models_listed};
 use super::{Nothing, file};
 use crate::app::App;
 use crate::command::{Command, Effect};
@@ -13,7 +14,7 @@ use crate::tabs::Page;
 
 pub(super) fn list() -> Vec<Command> {
     vec![
-        Command::new("list_projects", "List projects", Effect::Reads, "Lists the person's projects and the data in them.", |app, _: Nothing| Ok(projects(app))),
+        Command::new("list_projects", "List projects", Effect::Reads, "Lists the person's projects, and the data and models in them.", |app, _: Nothing| Ok(projects(app))),
         Command::new("create_project", "New project", Effect::Changes, "Makes a new, empty project and opens it. The one that was open is closed; it is saved already.", |app, a: Named| {
             let project = Project::create(&app.projects_folder(), &a.name)?;
             app.use_project(project)?;
@@ -73,7 +74,7 @@ pub(super) fn list() -> Vec<Command> {
             "open_example",
             "Open the example",
             Effect::Changes,
-            "Makes a project with a simulated survey of 500 customers, whose right results are known. Good for trying things out.",
+            "Makes a project with a simulated survey of 500 customers and a model for it, whose right results are known. Good for trying things out.",
             |app, _: Nothing| -> Result<Later<ProjectStatus>, String> { app.open_example() },
         ),
     ]
@@ -127,6 +128,8 @@ struct ProjectListed {
     name: String,
     /// The names of its data.
     data: Vec<String>,
+    /// The names of its models.
+    models: Vec<String>,
     /// When it was last changed.
     changed: String,
     /// It is the one that is open.
@@ -137,7 +140,13 @@ fn projects(app: &mut App) -> Projects {
     let folder = app.projects_folder();
     app.shelf.look(&folder);
     let open = app.project.as_ref().map(|p| p.folder().to_path_buf());
-    let projects = app.shelf.list.iter().map(|p| ProjectListed { name: p.name.clone(), data: p.data.clone(), changed: crate::when::exact(p.changed), open: open.as_ref() == Some(&p.folder) });
+    let projects = app.shelf.list.iter().map(|p| ProjectListed {
+        name: p.name.clone(),
+        data: p.data.clone(),
+        models: p.models.clone(),
+        changed: crate::when::exact(p.changed),
+        open: open.as_ref() == Some(&p.folder),
+    });
     Projects { projects: projects.collect(), folder: folder.display().to_string() }
 }
 
@@ -147,10 +156,13 @@ pub(super) struct ProjectStatus {
     pub name: String,
     pub folder: String,
     pub data: Vec<DataStatus>,
-    /// The data that the window shows. Commands use it unless they are told another.
+    /// The data that the window shows. Commands use it unless they are told another. While a model is shown, they use the model's data.
     pub open_data: Option<String>,
     /// The page of it that is shown.
     pub page: Option<Page>,
+    pub models: Vec<ModelListed>,
+    /// The model that the window shows. Commands use it unless they are told another.
+    pub open_model: Option<String>,
     /// What `undo` would take back.
     pub undo: Option<String>,
     /// What `redo` would make again.
@@ -214,7 +226,9 @@ pub(super) fn project_status(app: &mut App) -> Result<ProjectStatus, String> {
     let (undo, redo) = (undo.map(String::from), redo.map(String::from));
     let (name, folder) = (project.name(), project.folder().display().to_string());
     let data = ids.into_iter().map(|id| data_status(app, id)).collect::<Result<_, _>>()?;
+    let models = models_listed(app)?;
+    let open_model = app.board().and_then(|b| app.model(b.model).ok()).map(|m| m.name.clone());
     let open = app.tab().map(|t| (t.data, t.page));
     let open_data = open.and_then(|(id, _)| app.set(id).ok()).map(|d| d.name.clone());
-    Ok(ProjectStatus { name, folder, data, page: open_data.is_some().then(|| open.map(|(_, page)| page)).flatten(), open_data, undo, redo })
+    Ok(ProjectStatus { name, folder, data, page: open_data.is_some().then(|| open.map(|(_, page)| page)).flatten(), open_data, models, open_model, undo, redo })
 }

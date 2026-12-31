@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/data", "crates/ui", "crates/app"]
+members = ["crates/data", "crates/model", "crates/ui", "crates/app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 mimamsa-data = { path = "crates/data" }
+mimamsa-model = { path = "crates/model" }
 mimamsa-ui = { path = "crates/ui" }
 
 eframe = "0.38.1"
@@ -37,6 +38,11 @@ libm = "0.2"
 memchr = "2"
 memmap2 = "0.9"
 rayon = "1.12"
+
+# Images of models: PNG from `resvg`, and PDF from `svg2pdf`, which needs this
+# version of it.
+resvg = { version = "0.45", default-features = false, features = ["text"] }
+svg2pdf = { version = "0.13", default-features = false, features = ["text"] }
 
 base64 = "0.23"
 env_logger = "0.11"
