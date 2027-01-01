@@ -2,7 +2,7 @@
 
 use mimamsa_data::{Gaps, count, grouped, short};
 use mimamsa_model::Model;
-use mimamsa_stats::{Bootstrap, Bootstrapped, Part, Plan, Pls, Sample, Tested, Units};
+use mimamsa_stats::{Bootstrap, Bootstrapped, Part, Plan, Pls, Sample, Scheme, Tested, Units};
 
 use crate::{Cell, Chart, Column, Mark, Marks, Report, Row, Rule, Section, Table};
 
@@ -99,12 +99,21 @@ pub(crate) fn percent(part: f64) -> String {
     format!("{}%", short((part * 1e5).round() / 1e3))
 }
 
+/// What estimates a model in this way.
+pub(crate) fn method(how: &Pls) -> &'static str {
+    match how.scheme {
+        Scheme::Gsca => "GSCA",
+        _ if how.consistent => "Consistent PLS-SEM",
+        _ => "PLS-SEM",
+    }
+}
+
 /// How a PLS-SEM model is estimated, for the settings of all that is made from it.
 pub(crate) fn algorithm(how: &Pls) -> Vec<(&'static str, String)> {
-    let mut all = vec![
-        ("Algorithm", if how.consistent { "Consistent PLS-SEM" } else { "PLS-SEM" }.to_string()),
-        ("Weighting scheme", if how.iterations == 0 { "None (sum scores)" } else { how.scheme.name() }.into()),
-    ];
+    let mut all = vec![("Algorithm", method(how).to_string())];
+    if how.iterations == 0 || how.scheme != Scheme::Gsca {
+        all.push(("Weighting scheme", if how.iterations == 0 { "None (sum scores)" } else { how.scheme.name() }.into()));
+    }
     if how.consistent {
         all.push(("Weights are found with", if how.connect_all { "All constructs connected" } else { "The paths of the model" }.into()));
     }

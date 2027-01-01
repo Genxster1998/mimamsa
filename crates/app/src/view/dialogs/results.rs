@@ -91,11 +91,17 @@ impl App {
             let about = if covariance_based {
                 how_much(ui, &mut d.cbsem, &set.model)
             } else {
-                ui::segmented(ui, "Method", &mut d.pls.consistent, &[(false, "PLS-SEM"), (true, "Consistent PLS-SEM")]);
-                if d.pls.consistent {
-                    "Corrects for measurement error in reflective constructs, so that results are like those of CB-SEM."
-                } else {
-                    "The usual choice: predicts and explains as much of the constructs as possible."
+                let now = if d.pls.scheme == Scheme::Gsca { Scheme::Gsca } else { Scheme::Path };
+                let mut method = (now, d.pls.consistent);
+                ui::segmented(ui, "Method", &mut method, &[((Scheme::Path, false), "PLS-SEM"), ((Scheme::Path, true), "Consistent PLS-SEM"), ((Scheme::Gsca, false), "GSCA")]);
+                if method.0 != now {
+                    d.pls.scheme = method.0;
+                }
+                d.pls.consistent = method.1;
+                match method {
+                    (Scheme::Gsca, _) => "Generalized structured component analysis: finds the weights that explain all indicators and constructs together best.",
+                    (_, true) => "Corrects for measurement error in reflective constructs, so that results are like those of CB-SEM.",
+                    _ => "The usual choice: predicts and explains as much of the constructs as possible.",
                 }
             };
             ui.add(egui::Label::new(ui::hint(about)).wrap());
@@ -274,7 +280,9 @@ pub(super) fn typed_seed(text: &str) -> Result<Option<u64>, String> {
 
 /// What few people change. Not every method lets scores have other units.
 pub(super) fn more(ui: &mut egui::Ui, pls: &mut Pls, units: bool, variables: &[Kept]) {
-    choice(ui, "Weighting scheme", "How connected constructs shape each other's weights. Path is the usual choice.", &mut pls.scheme, &Scheme::ALL, Scheme::name);
+    // Consistent PLS only knows how to correct weights of PLS-SEM.
+    let schemes: Vec<Scheme> = Scheme::ALL.into_iter().filter(|s| *s != Scheme::Gsca || !pls.consistent).collect();
+    choice(ui, "Weighting scheme", "How connected constructs shape each other's weights. Path is the usual choice.", &mut pls.scheme, &schemes, Scheme::name);
     if units {
         choice(ui, "Scores", "What paths and effects are measured in. Loadings and quality criteria are always standardized.", &mut pls.units, &Units::ALL, Units::name);
     }

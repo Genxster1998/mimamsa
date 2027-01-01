@@ -331,3 +331,19 @@ fn a_person_calculates_and_looks_around() {
     run.press("Delete these results");
     assert_eq!(run.results(), ["Loyalty, PLS-SEM"]);
 }
+
+#[test]
+fn gsca_finds_other_weights() {
+    let mut run = Run::example();
+    let done = run.long("estimate_pls", json!({ "scheme": "gsca" }));
+    assert_eq!((&done["name"], &done["method"]), (&json!("Loyalty, GSCA"), &json!("GSCA")));
+    near(run.number(None, ["Model fit", "Model fit", "FIT", "Value"]), 0.612503773831526, 1e-6);
+    let weight = run.number(None, ["Outer weights", "Outer weights", "QUAL1 ← QUAL", "Outer weight"]);
+    near(weight, 0.278932649807106, 1e-5);
+    let tested = run.long("bootstrap_pls", json!({ "scheme": "gsca", "samples": 200, "seed": 1, "complete": true }));
+    assert_eq!(tested["method"], "GSCA bootstrapping");
+    near(run.number(None, ["Outer weights", "Outer weights", "QUAL1 ← QUAL", "Original sample (O)"]), weight, 1e-6);
+    // It is found again as it was made, in the window too.
+    run.ask("open_dialog", json!({ "dialog": "bootstrap_pls" }));
+    assert!(run.fails("estimate_pls", json!({ "model": "Loyalty", "scheme": "gsca", "consistent": true })).contains("Choose one of the two"));
+}

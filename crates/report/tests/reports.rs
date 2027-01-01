@@ -20,7 +20,7 @@ fn reports(m: &Model, how: &Pls, complete: bool) -> (Report, Report) {
     let fits = fit(&plan, &e, &sample.correlations, sample.cases);
     let settings = Bootstrap { samples: 200, complete, ..Bootstrap::default() };
     let b = bootstrap(&plan, &sample, how, &settings, 7, &e, &Progress::default()).unwrap();
-    (pls_report(&about, m, &plan, &sample, how, &e, &fits), bootstrap_report(&about, m, &plan, &sample, how, &settings, &e, &b))
+    (pls_report(&about, m, &plan, &sample, how, &e, &fits, None), bootstrap_report(&about, m, &plan, &sample, how, &settings, &e, &b))
 }
 
 fn cb_reports(m: &Model, how: &CbSem, complete: bool) -> (Report, Report) {

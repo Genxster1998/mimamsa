@@ -3,7 +3,7 @@
 
 use mimamsa_data::{Gaps, count, grouped};
 use mimamsa_model::Measurement;
-use mimamsa_stats::{Bootstrap, Fimix, Interval, Metric, Permutation, Pls, Pos, Predict, Probe, Process, Robust, Units};
+use mimamsa_stats::{Bootstrap, Fimix, Interval, Metric, Permutation, Pls, Pos, Predict, Probe, Process, Robust, Scheme, Units};
 use mimamsa_ui::{self as ui, Status, space};
 use serde_json::{Value, json};
 
@@ -554,15 +554,24 @@ impl App {
     }
 }
 
+/// Consistent PLS-SEM, which only knows how to correct the weights of PLS-SEM.
+fn corrected(ui: &mut egui::Ui, pls: &mut Pls) {
+    if pls.scheme == Scheme::Gsca {
+        pls.consistent = false;
+    } else {
+        ui::setting_toggle(ui, &mut pls.consistent, "Consistent PLS-SEM", Some("Corrects for measurement error in reflective constructs."));
+    }
+}
+
 /// What few people change about a method itself.
 fn fine_settings(ui: &mut egui::Ui, dialog: Dialog, d: &mut Draft) {
     match dialog {
         Dialog::PermuteGroups => {
             test(ui, &mut d.permutation.one_tailed, &mut d.permutation.level);
-            ui::setting_toggle(ui, &mut d.pls.consistent, "Consistent PLS-SEM", Some("Corrects for measurement error in reflective constructs."));
+            corrected(ui, &mut d.pls);
         }
         Dialog::CompareGroups => {
-            ui::setting_toggle(ui, &mut d.pls.consistent, "Consistent PLS-SEM", Some("Corrects for measurement error in reflective constructs."));
+            corrected(ui, &mut d.pls);
         }
         Dialog::FimixSegments => {
             ui::setting_toggle(ui, &mut d.fimix.intercepts, "Segments may differ in level", Some("Gives each regression an intercept of its own in each segment."));

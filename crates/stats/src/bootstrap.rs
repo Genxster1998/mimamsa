@@ -10,7 +10,7 @@ use crate::chance::{Random, normal, normal_quantile, t_both, t_quantile};
 use crate::fit::{compare, implied, observed};
 use crate::matrix::{Mat, power};
 use crate::plan::Plan;
-use crate::pls::{Estimate, Known, Pls, solve};
+use crate::pls::{Estimate, Known, Pls, Scheme, solve};
 use crate::sample::{Drawn, Sample, Spare, Stored};
 
 /// How confidence intervals are found.
@@ -273,7 +273,8 @@ pub(crate) fn drawn(plan: &Plan, sample: &Sample, how: &Pls, settings: &Bootstra
     let mut run = Run { plan, how, sample, stored: sample.stored(), complete: settings.complete, turns: Vec::new() };
     let mut exact = Vec::new();
     // An indicator that two constructs have can't be told apart from itself.
-    if settings.complete && plan.items.iter().map(Vec::len).sum::<usize>() == plan.variables.len() {
+    // GSCA has a fit of its own.
+    if settings.complete && how.scheme != Scheme::Gsca && plan.items.iter().map(Vec::len).sum::<usize>() == plan.variables.len() {
         let s = observed(plan, &sample.correlations);
         let places = plan.items.concat();
         let turn = |sigma: &Mat| {

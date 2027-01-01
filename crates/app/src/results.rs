@@ -6,7 +6,7 @@ use std::time::SystemTime;
 use mimamsa_data::{Column, Condition, Data, Matrix, Progress, Rows, Scale, Variable, matching};
 use mimamsa_model::{Kind, Model, Point};
 use mimamsa_report::{About, Chosen, Report, bootstrap_report, cb_bootstrap_report, cbsem_report, pls_report};
-use mimamsa_stats::{Layout, Plan, Sample, Units, bootstrap, bootstrap_cb, estimate, estimate_cb, factor_scores, fit, mean_scores, scores};
+use mimamsa_stats::{Layout, Plan, Sample, Scheme, Units, bootstrap, bootstrap_cb, estimate, estimate_cb, explained_by, factor_scores, fit, mean_scores, scores};
 use mimamsa_ui::GridState;
 use serde::Serialize;
 
@@ -246,6 +246,7 @@ impl App {
         let method = match &how.analysis {
             Some(analysis) => analysis.title(),
             None if how.bootstrap.is_some() => "Bootstrapping",
+            None if how.cbsem.is_none() && how.pls.scheme == Scheme::Gsca => "GSCA",
             None => set.model.kind.name(),
         };
         let title = format!("{method} of {}", set.name);
@@ -410,7 +411,11 @@ fn work_out(about: &About, model: &Model, task: &Task, source: &Source, how: &Ca
         Task::Pls(plan) => {
             let found = estimate(plan, &sample, &how.pls)?;
             match drawn {
-                None => pls_report(about, model, plan, &sample, &how.pls, &found, &fit(plan, &found, &sample.correlations, sample.cases)),
+                None => {
+                    let (r, cases) = (&sample.correlations, sample.cases);
+                    let whole = if how.pls.scheme == Scheme::Gsca { Some(explained_by(plan, &found, r, cases)?) } else { None };
+                    pls_report(about, model, plan, &sample, &how.pls, &found, &fit(plan, &found, r, cases), whole.as_ref())
+                }
                 Some((settings, seed)) => {
                     let tested = bootstrap(plan, &sample, &how.pls, settings, seed, &found, progress)?;
                     bootstrap_report(about, model, plan, &sample, &how.pls, settings, &found, &tested)

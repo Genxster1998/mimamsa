@@ -27,7 +27,7 @@ Actions checks each push to `main` too, and builds the Mac app.
   constructs that stand for others, and their two stages. No interface code.
 - `crates/stats`: PLS-SEM, CB-SEM and bootstrapping. `plan.rs` turns a model into
   what has to be worked out, `sample.rs` goes through the rows, `pls.rs`
-  estimates, `fit.rs` is model fit, `bootstrap.rs` the samples. Each method that
+  estimates, `gsca.rs` is another way to find weights, `fit.rs` is model fit, `bootstrap.rs` the samples. Each method that
   builds on PLS-SEM has a file: `predict.rs`, `groups.rs` (permutation, MICOM and
   MGA), `ipma.rs`, `fimix.rs`, `pos.rs`, `tetrads.rs`, `components.rs`, `copula.rs`
   and `blindfold.rs`. `process.rs` is mediation and moderation with regressions
@@ -65,8 +65,8 @@ Actions checks each push to `main` too, and builds the Mac app.
 - `scripts/test-*` make the files and right results that tests compare with.
   `test-pls` needs R with seminr and cSEM, `test-pls-more` also seminrExtras,
   `test-cbsem` R with lavaan, and `test-cbsem-more` also semTools.
-  `test-regression` needs car, lmtest and sandwich, `test-process` sandwich and
-  `test-necessity` NCA. R may run
+  `test-regression` needs car, lmtest and sandwich, `test-process` sandwich,
+  `test-necessity` NCA and `test-gsca` gesca and cSEM. R may run
   on the Mac.
 - `refs/` (git-ignored): Mapache, GridCraft and the SmartPLS docs, to read.
 

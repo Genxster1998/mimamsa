@@ -3,9 +3,9 @@
 
 use mimamsa_data::{count, grouped};
 use mimamsa_model::{Measurement, Model};
-use mimamsa_stats::{Bootstrap, Bootstrapped, Estimate, Fit, Mat, Part, Plan, Pls, Sample, Tested, Units, normality, scores};
+use mimamsa_stats::{Bootstrap, Bootstrapped, Estimate, Explained, Fit, Mat, Part, Plan, Pls, Sample, Scheme, Tested, Units, normality, scores};
 
-use crate::parts::{About, Judged, LARGE, QUALITY, RESULTS, algorithm, bars, details, drawing, finished, indicators, mark, missing, on_paths, power_of_ten, row, section, table};
+use crate::parts::{About, Judged, LARGE, QUALITY, RESULTS, algorithm, bars, details, drawing, finished, indicators, mark, method, missing, on_paths, power_of_ten, row, section, table};
 use crate::{Cell, Chart, Column, Mark, Marks, Report, Row, Rule, Section, Table};
 
 /// Everything that tables are made from.
@@ -94,9 +94,9 @@ impl Made<'_> {
     }
 }
 
-/// What PLS-SEM found.
+/// What PLS-SEM found, or GSCA, which has a fit of its own.
 #[allow(clippy::too_many_arguments)]
-pub fn pls_report(about: &About, model: &Model, plan: &Plan, sample: &Sample, how: &Pls, e: &Estimate, fits: &[Fit; 2]) -> Report {
+pub fn pls_report(about: &About, model: &Model, plan: &Plan, sample: &Sample, how: &Pls, e: &Estimate, fits: &[Fit; 2], whole: Option<&Explained>) -> Report {
     let m = Made { plan, model, e };
     let count_of = plan.constructs();
     let everyone: Vec<usize> = (0..count_of).collect();
@@ -201,7 +201,7 @@ pub fn pls_report(about: &About, model: &Model, plan: &Plan, sample: &Sample, ho
         let mut s = section(
             QUALITY,
             "Reliability and validity",
-            "Whether the indicators of each reflective construct measure the same thing. Alpha, rho_a and rho_c should be 0.70 or more, and not much above 0.95. AVE is the part of the indicators' variance that the construct explains.",
+            "Whether the indicators of each reflective construct measure the same thing. Alpha and composite reliability should be 0.70 or more, and not much above 0.95. AVE is the part of the indicators' variance that the construct explains.",
         );
         let columns = [
             ("Cronbach's alpha", Rule::Reliability, &e.alpha),
@@ -209,6 +209,8 @@ pub fn pls_report(about: &About, model: &Model, plan: &Plan, sample: &Sample, ho
             ("Composite reliability (rho_c)", Rule::Reliability, &e.rho_c),
             ("Average variance extracted (AVE)", Rule::Ave, &e.ave),
         ];
+        // rho_a is only right for the weights of PLS-SEM.
+        let columns: Vec<_> = columns.into_iter().filter(|(.., v)| factors.iter().any(|c| v[*c].is_finite())).collect();
         let rows = factors.iter().map(|c| row(&plan.names[*c], columns.iter().map(|(.., v)| v[*c]))).collect();
         s.tables.push(table("Reliability and validity", "Construct", columns.iter().map(|(title, rule, _)| Column::with(*title, *rule)).collect(), rows));
         s.charts.extend(columns.iter().map(|(title, rule, v)| bars(title, factors.iter().map(|c| (plan.names[*c].clone(), v[*c])), Some(*rule))));
@@ -243,7 +245,8 @@ pub fn pls_report(about: &About, model: &Model, plan: &Plan, sample: &Sample, ho
     s.tables.push(table("Outer model", "Indicator", vec![Column::with("VIF", Rule::Vif)], arms.iter().zip(e.item_vif.concat()).map(|(name, v)| row(name, [v])).collect()));
     sections.push(s);
 
-    let mut s = section(
+    let mut s = whole.map(fit_of_gsca).unwrap_or_else(|| {
+        let mut s = section(
         QUALITY,
         "Model fit",
         "How close the correlations that the model implies are to those in the data. An SRMR below 0.08 counts as a good fit, and an NFI above 0.90. Bootstrapping with all results tests SRMR, d_ULS and d_G. In the saturated model, all constructs go together freely.",
@@ -251,6 +254,8 @@ pub fn pls_report(about: &About, model: &Model, plan: &Plan, sample: &Sample, ho
     let fit = |name: &str, of: fn(&Fit) -> f64| row(name, [of(&fits[0]), of(&fits[1])]);
     let rows = vec![fit("SRMR", |f| f.srmr), fit("d_ULS", |f| f.d_uls), fit("d_G", |f| f.d_g), fit("Chi-square", |f| f.chi2), fit("NFI", |f| f.nfi)];
     s.tables.push(table("Model fit", "Measure", vec![Column::new("Saturated model"), Column::new("Estimated model")], rows));
+        s
+    });
     if !plan.products.is_empty() {
         s.about += " Moderators and quadratic effects are left out.";
     }
@@ -305,7 +310,25 @@ pub fn pls_report(about: &About, model: &Model, plan: &Plan, sample: &Sample, ho
         indicators: vec![mark("Loadings or weights", &by_kind(true)), mark("Outer loadings", &loadings), mark("Outer weights", &weights)],
         ..Marks::default()
     };
-    finished(about, model, if how.consistent { "Consistent PLS-SEM" } else { "PLS-SEM" }, notes, marks, sections)
+    finished(about, model, method(how), notes, marks, sections)
+}
+
+fn fit_of_gsca(whole: &Explained) -> Section {
+    let mut s = section(
+        QUALITY,
+        "Model fit",
+        "FIT says how much of the variance of all indicators and constructs the model explains, which is what GSCA makes as large as it can. AFIT takes into account how many numbers that needs: of two models, the one with the higher AFIT is better. With more than 100 rows, a GFI of 0.93 or more and an SRMR of 0.08 or less count as a good fit.",
+    );
+    let rows = [
+        ("FIT", whole.all),
+        ("Adjusted FIT (AFIT)", whole.adjusted),
+        ("FIT of the indicators (FIT_M)", whole.indicators),
+        ("FIT of the constructs (FIT_S)", whole.constructs),
+        ("GFI", whole.gfi),
+        ("SRMR", whole.srmr),
+    ];
+    s.tables.push(table("Model fit", "Measure", vec![Column::new("Value")], rows.into_iter().map(|(name, v)| row(name, [v])).collect()));
+    s
 }
 
 /// How many rows it takes to find a path of this size in 80 of 100 samples, at
@@ -596,5 +619,10 @@ pub fn bootstrap_report(about: &About, model: &Model, plan: &Plan, sample: &Samp
         ],
         ..Marks::default()
     };
-    finished(about, model, if how.consistent { "Consistent bootstrapping" } else { "Bootstrapping" }, notes, marks, sections)
+    let name = match how.scheme {
+        Scheme::Gsca => "GSCA bootstrapping",
+        _ if how.consistent => "Consistent bootstrapping",
+        _ => "Bootstrapping",
+    };
+    finished(about, model, name, notes, marks, sections)
 }

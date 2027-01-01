@@ -188,7 +188,7 @@ fn other_tests_have_reports() {
 }
 
 fn pls(g: &Given) -> Report {
-    pls_report(&about(), &g.model, &g.plan, &g.sample, &g.how, &g.e, &fit(&g.plan, &g.e, &g.sample.correlations, g.sample.cases))
+    pls_report(&about(), &g.model, &g.plan, &g.sample, &g.how, &g.e, &fit(&g.plan, &g.e, &g.sample.correlations, g.sample.cases), None)
 }
 
 #[test]

@@ -8,6 +8,7 @@ use mimamsa_data::Gaps;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::gsca::weigh;
 use crate::matrix::{Cholesky, Mat, eigen};
 use crate::plan::{Moderated, Plan, Product, Weights};
 use crate::sample::{Line, Moments, Sample};
@@ -23,16 +24,19 @@ pub enum Scheme {
     Factor,
     /// Not at all: each construct is the first principal component of its indicators.
     Pca,
+    /// By generalized structured component analysis (GSCA): weights that explain all indicators and constructs together as well as possible, instead of construct by construct as PLS-SEM does.
+    Gsca,
 }
 
 impl Scheme {
-    pub const ALL: [Self; 3] = [Self::Path, Self::Factor, Self::Pca];
+    pub const ALL: [Self; 4] = [Self::Path, Self::Factor, Self::Pca, Self::Gsca];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Path => "Path",
             Self::Factor => "Factor",
             Self::Pca => "PCA",
+            Self::Gsca => "GSCA",
         }
     }
 }
@@ -187,24 +191,33 @@ pub(crate) fn regress(v: &Mat, on: &[usize], of: usize) -> Option<(Vec<f64>, f64
     Some((b, explained / v[(of, of)], (0..on.len()).map(|i| inverse[(i, i)]).collect()))
 }
 
+/// Gives a construct's score a variance of 1.
+pub(crate) fn scaled(plan: &Plan, c: usize, block: &Mat, mut w: Vec<f64>) -> Result<Vec<f64>, String> {
+    let variance: f64 = (0..w.len()).map(|i| w[i] * block.row(i).iter().zip(&w).map(|(a, b)| a * b).sum::<f64>()).sum();
+    if !(variance > 1e-12) {
+        return Err(format!("The indicators of {} cancel each other out. Check whether some of them are worded the other way round.", plan.names[c]));
+    }
+    w.iter_mut().for_each(|w| *w /= variance.sqrt());
+    Ok(w)
+}
+
+/// Correlations of each variable with each construct, and of the constructs.
+pub(crate) fn score_of(plan: &Plan, weights: &[Vec<f64>], r: &Mat) -> (Mat, Mat) {
+    let count = plan.constructs();
+    let cross = Mat::from_fn(r.rows, count, |v, c| plan.items[c].iter().zip(&weights[c]).map(|(i, w)| r[(v, *i)] * w).sum());
+    let between = Mat::from_fn(count, count, |a, b| if a == b { 1.0 } else { plan.items[a].iter().zip(&weights[a]).map(|(i, w)| cross[(*i, b)] * w).sum() });
+    (cross, between)
+}
+
 /// Finds the weights (stage 1).
 pub(crate) fn score(plan: &Plan, how: &Pls, r: &Mat) -> Result<Scored, String> {
+    if how.scheme == Scheme::Gsca && how.iterations > 0 {
+        return weigh(plan, how, r);
+    }
     let count = plan.constructs();
     let blocks: Vec<Mat> = plan.items.iter().map(|items| r.pick(items, items)).collect();
-    // Gives a score a variance of 1.
-    let scaled = |c: usize, mut w: Vec<f64>| -> Result<Vec<f64>, String> {
-        let variance: f64 = (0..w.len()).map(|i| w[i] * blocks[c].row(i).iter().zip(&w).map(|(a, b)| a * b).sum::<f64>()).sum();
-        if !(variance > 1e-12) {
-            return Err(format!("The indicators of {} cancel each other out. Check whether some of them are worded the other way round.", plan.names[c]));
-        }
-        w.iter_mut().for_each(|w| *w /= variance.sqrt());
-        Ok(w)
-    };
-    let score_of = |weights: &[Vec<f64>]| {
-        let cross = Mat::from_fn(r.rows, count, |v, c| plan.items[c].iter().zip(&weights[c]).map(|(i, w)| r[(v, *i)] * w).sum());
-        let between = Mat::from_fn(count, count, |a, b| if a == b { 1.0 } else { plan.items[a].iter().zip(&weights[a]).map(|(i, w)| cross[(*i, b)] * w).sum() });
-        (cross, between)
-    };
+    let scaled = |c: usize, w: Vec<f64>| scaled(plan, c, &blocks[c], w);
+    let score_of = |weights: &[Vec<f64>]| score_of(plan, weights, r);
     let solvers = (0..count).map(|c| match plan.weights[c] {
         Weights::B if how.iterations > 0 && how.scheme != Scheme::Pca => {
             Cholesky::new(&blocks[c]).map(Some).ok_or_else(|| format!("The indicators of {} are made up of each other, so their weights can't be told apart. Take one of them out.", plan.names[c]))
@@ -266,7 +279,7 @@ pub(crate) fn score(plan: &Plan, how: &Pls, r: &Mat) -> Result<Scored, String> {
     Ok(Scored { iterations: how.iterations, settled: how.iterations == 0, weights, cross, between })
 }
 
-fn same(plan: &Plan, construct: usize) -> String {
+pub(crate) fn same(plan: &Plan, construct: usize) -> String {
     format!("The constructs that lead to {} are made up of each other, so their paths can't be told apart. Take one of them out.", plan.names[construct])
 }
 
@@ -310,6 +323,10 @@ pub(crate) fn lines(plan: &Plan, units: Units, weights: &[Vec<f64>], known: &Kno
 pub(crate) fn solve(plan: &Plan, how: &Pls, known: &Known, second: &dyn Fn(&[Line]) -> Moments, full: bool) -> Result<Estimate, String> {
     let (count, nodes) = (plan.constructs(), plan.nodes());
     let r = known.correlations;
+    let whole = how.scheme == Scheme::Gsca;
+    if whole && how.consistent {
+        return Err("Consistent PLS corrects the weights of PLS-SEM, not those of GSCA. Choose one of the two.".into());
+    }
     let Scored { iterations, settled, weights, cross, between } = score(plan, how, r)?;
     let blocks: Vec<Mat> = plan.items.iter().map(|items| r.pick(items, items)).collect();
     let corrected = |c: usize| how.consistent && plan.reflective[c] && weights[c].len() > 1;
@@ -405,7 +422,7 @@ pub(crate) fn solve(plan: &Plan, how: &Pls, known: &Known, second: &dyn Fn(&[Lin
         let over = |c: usize, of: &dyn Fn(&[f64]) -> f64| if factor(c) { of(&loadings[c]) } else { f64::NAN };
         out.rho_c = (0..count).map(|c| over(c, &rho_c)).collect();
         out.ave = (0..count).map(|c| over(c, &ave)).collect();
-        out.rho_a = (0..count).map(|c| if factor(c) { reliable[c] } else { f64::NAN }).collect();
+        out.rho_a = (0..count).map(|c| if factor(c) && !whole { reliable[c] } else { f64::NAN }).collect();
         out.alpha = (0..count).map(|c| if factor(c) { alpha(&blocks[c]) } else { f64::NAN }).collect();
         out.item_vif = blocks.iter().map(|b| Cholesky::new(b).map_or(vec![f64::NAN; b.rows], |s| (0..b.rows).map(|i| s.inverse()[(i, i)]).collect())).collect();
         out.htmt = htmt(&plan.items, &plan.reflective, r);

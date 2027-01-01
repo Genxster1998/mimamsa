@@ -24,7 +24,7 @@ pub(super) fn list() -> Vec<Command> {
             "estimate_pls",
             "Calculate PLS-SEM",
             Effect::Changes,
-            "Estimates a PLS-SEM model: path coefficients, indirect and total effects, loadings, weights, R², f², reliability, validity, collinearity and model fit. Keeps the results in the project and opens them; `read_results` gives the numbers. Whether an effect is significant is what `bootstrap_pls` tells.",
+            "Estimates a PLS-SEM model: path coefficients, indirect and total effects, loadings, weights, R², f², reliability, validity, collinearity and model fit. With `scheme` as `gsca`, it is a generalized structured component analysis (GSCA) instead, with FIT, AFIT and GFI. Keeps the results in the project and opens them; `read_results` gives the numbers. Whether an effect is significant is what `bootstrap_pls` tells.",
             |app, a: EstimatePls| {
                 let model = app.to_calculate(&a.model)?;
                 app.calculate(model, a.name, Calculation { pls: a.pls, which: a.which, ..Calculation::default() }, results_status)
@@ -34,7 +34,7 @@ pub(super) fn list() -> Vec<Command> {
             "bootstrap_pls",
             "Calculate bootstrapping",
             Effect::Changes,
-            "Tests the results of a PLS-SEM model: estimates it again with many samples drawn from its rows, which gives standard errors, t and p values, and confidence intervals. Also the test for mediation (indirect effects) and moderation. With `complete`, also for the quality criteria and the model fit. Keeps the results in the project and opens them; `read_results` gives the numbers.",
+            "Tests the results of a PLS-SEM model: estimates it again with many samples drawn from its rows, which gives standard errors, t and p values, and confidence intervals. Also the test for mediation (indirect effects) and moderation. For GSCA, set `scheme` to `gsca`. With `complete`, also for the quality criteria and the model fit. Keeps the results in the project and opens them; `read_results` gives the numbers.",
             |app, a: BootstrapPls| {
                 let model = app.to_calculate(&a.model)?;
                 app.calculate(model, a.name, Calculation { pls: a.pls, bootstrap: Some(a.bootstrap), which: a.which, ..Calculation::default() }, results_status)

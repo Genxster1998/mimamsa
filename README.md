@@ -25,7 +25,7 @@ Other methods are still missing.
   reflective or formative. The app lists what is still missing, and arranges the
   model tidily.
 - **Calculate PLS-SEM:** PLS and consistent PLS, with path, factor or PCA
-  weighting. It gives direct, indirect and total effects, simple slopes,
+  weighting, or generalized structured component analysis (GSCA) instead. It gives direct, indirect and total effects, simple slopes,
   reliability, AVE, HTMT, Fornell-Larcker, VIF, R², f² and model fit, in
   SmartPLS's colours.
 - **Predict:** PLSpredict and CVPAT say how well a model predicts people it wasn't

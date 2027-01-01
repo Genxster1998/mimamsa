@@ -1,0 +1,42 @@
+#!/usr/bin/env Rscript
+# Writes what R says about GSCA, for the tests in crates/stats to compare with.
+#
+# Needs R with gesca, which its author Heungsun Hwang wrote, cSEM and jsonlite.
+# They may be in refs/r/lib.
+here <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))))
+.libPaths(c(file.path(here, "..", "refs", "r", "lib"), .libPaths()))
+suppressPackageStartupMessages({ library(gesca); library(jsonlite) })
+raw <- read.csv(file.path(here, "..", "examples", "simulated-survey.csv"))
+
+sizes <- c(QUAL = 4, PRICE = 3, TRUST = 3, SAT = 3, SWITCH = 3, LOY = 4)
+items <- lapply(names(sizes), function(n) paste0(n, seq_len(sizes[[n]]))); names(items) <- names(sizes)
+all_items <- unlist(items, use.names = FALSE)
+filled <- as.data.frame(lapply(raw[all_items], function(x) replace(x, is.na(x), mean(x, na.rm = TRUE))))
+before <- list(TRUST = "QUAL", SAT = c("QUAL", "PRICE", "TRUST"), LOY = c("TRUST", "SAT", "SWITCH"))
+
+one <- function(formative) {
+  lines <- c(
+    vapply(names(items), function(n) paste0(n, if (n %in% formative) "(0)" else "(1)", " =~ ", paste(items[[n]], collapse = " + ")), ""),
+    vapply(names(before), function(n) paste(n, "~", paste(before[[n]], collapse = " + ")), "")
+  )
+  invisible(capture.output(found <- suppressMessages(gesca.run(paste(lines, collapse = "\n"), filled, nbt = 0, itmax = 5000, ceps = 1e-15))))
+  W <- found$WR; C <- found$CR; B <- found$BR
+  dimnames(W) <- list(all_items, names(items)); dimnames(C) <- dimnames(W); dimnames(B) <- list(names(items), names(items))
+  # gesca 1.0.5 only adds up the squares on the diagonal for its GFI, which its
+  # own books define with all of them. So this does that.
+  S <- cor(filled); V <- cbind(diag(nrow(W)), W); A <- cbind(t(C), t(B)); left <- V - W %*% A
+  M <- solve(left %*% t(left)); Sigma <- M %*% left %*% diag(diag(t(left) %*% S %*% left)) %*% t(left) %*% M
+  each <- function(of) lapply(setNames(names(items), names(items)), function(n) unname(of[items[[n]], n]))
+  list(formative = I(formative), weights = each(W), loadings = each(C)[setdiff(names(items), formative)],
+    paths = lapply(setNames(names(before), names(before)), function(n) as.list(setNames(B[n, before[[n]]], before[[n]]))),
+    fit = found$FIT, adjusted = found$AFIT, indicators = found$FIT_M, constructs = found$FIT_S, srmr = found$SRMR, gfi = 1 - sum((S - Sigma)^2) / sum(S^2), numbers = found$NPAR)
+}
+
+out <- list(reflective = one(character()), mixed = one(c("PRICE", "SWITCH")))
+
+# cSEM finds the same weights in another way.
+lines <- c(vapply(names(items), function(n) paste(n, "=~", paste(items[[n]], collapse = " + ")), ""), vapply(names(before), function(n) paste(n, "~", paste(before[[n]], collapse = " + ")), ""))
+other <- suppressWarnings(cSEM::csem(filled, paste(lines, collapse = "\n"), .approach_weights = "GSCA", .disattenuate = FALSE, .tolerance = 1e-12, .iter_max = 5000))$Estimates$Weight_estimates
+apart <- max(abs(vapply(names(items), function(n) max(abs(other[n, items[[n]]] - out$reflective$weights[[n]])), 0)))
+cat("gesca and cSEM differ by", signif(apart, 2), "at most\n"); stopifnot(apart < 1e-6)
+write_json(out, file.path(here, "..", "crates", "stats", "tests", "right", "gsca.json"), auto_unbox = TRUE, digits = NA, pretty = 1)

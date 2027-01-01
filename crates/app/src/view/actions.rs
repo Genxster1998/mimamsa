@@ -182,7 +182,7 @@ const DELETE_PARTS: Action = Action {
 pub(crate) const ESTIMATE: Action = Action {
     icon: "play",
     title: "Calculate the model",
-    also: "estimate run algorithm pls-sem cb-sem cfa factor analysis consistent plsc path coefficients r-square reliability validity fit",
+    also: "estimate run algorithm pls-sem cb-sem cfa factor analysis consistent plsc gsca generalized structured component analysis path coefficients r-square reliability validity fit",
     keys: "Cmd+R",
     needs: Needs::Calculated,
     runs: |app| dialog(if covariance_based(app) { "estimate_cbsem" } else { "estimate_pls" }),

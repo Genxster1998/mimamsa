@@ -391,6 +391,15 @@ const SCREENS: &[Screen] = &[
         run(h, "blindfold_pls", json!({}));
         run(h, "open_results", json!({ "section": "Cross-validated redundancy" }));
     }),
+    ("fit of gsca", |h| {
+        model(h);
+        run(h, "estimate_pls", json!({ "scheme": "gsca" }));
+        run(h, "open_results", json!({ "section": "Model fit" }));
+    }),
+    ("calculate with gsca", |h| {
+        of_model(h, "estimate_pls");
+        press(h, "Method: GSCA");
+    }),
     ("paths with regressions", |h| {
         paths_analyzed(h);
         run(h, "open_results", json!({ "section": "Coefficients" }));
