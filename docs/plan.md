@@ -57,7 +57,7 @@ Arranged like VS Code, with Mapache's look:
 5. **CB-SEM core:** maximum likelihood, CFA, fit indices, constraints, mean structure, modification indices and bootstrapping. **Built.**
 6. **Rest of PLS-SEM:** PLSpredict, CVPAT, MICOM, MGA, permutation, IPMA, FIMIX, PLS-POS, CTA-PLS, higher-order and nonlinear models, model comparison, Gaussian copulas, weighted PLS, PCA, blindfolding and power analysis. **Built.**
 7. **Rest of CB-SEM:** the other eight estimators (MLM, MLMV, MLMVS, MLR, GLS, ULS, DWLS, WLS), multigroup analysis, invariance, model comparison and moderation. **Built.**
-8. **Beyond:** SmartPLS's regression, PROCESS, NCA and GSCA. Then descriptives, t-tests, ANOVA, nonparametric tests, factor analysis and panel models.
+8. **Beyond:** SmartPLS's regression, PROCESS, NCA and GSCA. Then descriptives, t-tests, ANOVA, nonparametric tests, factor analysis and panel models. **Built.**
 
 Each stage also adds its commands for AI.
 
@@ -72,5 +72,5 @@ Rough working time for me: about 4 hours for stages 1 to 5 and 4 more for 6 and 
 I'll go with these unless you comment:
 - **Licence:** GPL-3.0, because we reuse Mapache and `seminr` code. MIT or Apache would mean writing those parts from scratch.
 - **"Identical":** the same steps, defaults and result tables, in the main window described above and with our own name, icons and wording. [SmartPLS's terms](https://smartpls.com/terms/) bar decompiling it or publishing its screenshots, so I work from its [public docs](https://www.smartpls.com/documentation/algorithms-and-techniques/).
-- **Platforms:** macOS first, with Linux built and tested along the way on the workstation. Windows follows after stage 5.
+- **Platforms:** macOS first, with Linux built and tested along the way on the workstation. Windows comes after stage 8.
 - **GitHub:** the repo is `mimamsa` under your active `gh` account, `Genxster1998`. You chose to make it public.
