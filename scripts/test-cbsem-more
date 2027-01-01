@@ -1,0 +1,103 @@
+#!/usr/bin/env Rscript
+# Writes what R says about CB-SEM with other estimators and about models for
+# several groups, from examples/simulated-survey.csv, for the tests in
+# crates/stats to compare with. Takes some seconds.
+#
+# Needs R with lavaan, semTools and jsonlite.
+suppressPackageStartupMessages({ library(lavaan); library(semTools); library(jsonlite) })
+here <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))))
+raw <- read.csv(file.path(here, "..", "examples", "simulated-survey.csv"))
+into <- file.path(here, "..", "crates", "stats", "tests", "right")
+
+# Two indicators are bent, so that the answers are far from normally distributed.
+bent <- raw[5:24]; bent$LOY1 <- bent$LOY1^2 / 4; bent$SAT2 <- exp(bent$SAT2 / 4)
+bent <- as.data.frame(lapply(bent, function(x) replace(x, is.na(x), mean(x, na.rm = TRUE))))
+bent$customer <- raw$customer; bent$region <- raw$region
+# Groups of unequal size. Here, each group has its own means in the place of missing answers.
+apart <- raw[c(5:24, 2, 3)]; apart$LOY1 <- apart$LOY1^2 / 4; apart$SAT2 <- exp(apart$SAT2 / 4)
+apart <- apart[!(raw$customer == 1 & raw$id > 300), ]
+apart <- do.call(rbind, lapply(split(apart, apart$customer), function(d) as.data.frame(lapply(d, function(x) replace(x, is.na(x), mean(x, na.rm = TRUE))))))
+small <- "QUAL =~ QUAL1 + QUAL2 + QUAL3 + QUAL4\nSAT =~ SAT1 + SAT2 + SAT3\nLOY =~ LOY1 + LOY2 + LOY3 + LOY4\nSAT ~ QUAL\nLOY ~ SAT"
+
+named <- function(v) as.list(unclass(v))
+square <- function(m) { m <- unclass(m); lapply(split(m, row(m)), function(r) as.list(setNames(r, colnames(m)))) |> setNames(rownames(m)) }
+estimates <- function(m, group = 1) { e <- parameterEstimates(m, remove.nonfree = FALSE); s <- standardizedSolution(m)
+  if (is.null(e$group)) { e$group <- 1; s$group <- 1 }
+  e <- e[e$op != ":=" & e$group == group, ]; s <- s[s$op != ":=" & s$group == group, ]; of <- paste0(e$lhs, e$op, e$rhs); key <- paste0(s$lhs, s$op, s$rhs)
+  setNames(lapply(seq_len(nrow(e)), function(i) { j <- match(of[i], key); list(est = e$est[i], se = e$se[i], std = s$est.std[j], std_se = s$se[j]) }), of) }
+made <- function(m) { e <- parameterEstimates(m); e <- e[e$op == ":=", ]; setNames(lapply(seq_len(nrow(e)), function(i) list(est = e$est[i], se = e$se[i])), e$lhs) }
+fit <- function(m) { f <- fitMeasures(m); f <- f[!grepl("^(cat|crmr|group|ecvi|cn_|mfi|ifi|rni|pnfi|rfi|nnfi)", names(f))]; named(f[is.finite(f)]) }
+indices <- function(m) { i <- modindices(m, sort. = TRUE, minimum.value = 1); g <- if (is.null(i$group)) 1 else i$group
+  lapply(seq_len(nrow(i)), function(r) list(of = paste0(i$lhs[r], i$op[r], i$rhs[r]), group = if (length(g) > 1) g[r] else 1, mi = i$mi[r], epc = i$epc[r], sepc = i$sepc.all[r])) }
+
+estimator <- function(e, data = bent, ...) { args <- list(small, data, estimator = e, ...)
+  if (e %in% c("ULS", "DWLS")) { args$se <- "robust.sem"; args$test <- "satorra.bentler" }
+  if (e == "DWLS") args$ordered <- FALSE
+  m <- do.call(sem, args)
+  # As close as it gets: again from where it stopped.
+  for (i in 1:3) { n <- suppressWarnings(do.call(sem, c(args, list(start = m, control = list(rel.tol = 1e-13))))); if (lavInspect(n, "converged")) m <- n }
+  m }
+
+# A test for one more number that supposes nothing about the answers (a
+# generalized score test), step by step.
+half <- function(S) S[lower.tri(S, diag = TRUE)]
+robust_index <- function(e, from, op, to) {
+  m <- estimator(e); wide <- sem(paste0(small, "\n", from, " ", op, " start(0) * ", to), bent, estimator = if (e %in% c("ULS", "DWLS")) e else "ML", do.fit = FALSE, start = m, ordered = FALSE)
+  X <- as.matrix(bent[lavNames(m)]); n <- nrow(X); p <- ncol(X); S <- cov(X) * if (e %in% c("ULS", "DWLS")) 1 else (n - 1) / n; Sigma <- unclass(lavInspect(m, "implied")$cov)
+  Z <- scale(X, scale = FALSE); ix <- which(lower.tri(S, diag = TRUE), arr.ind = TRUE); T <- Z[, ix[, 1]] * Z[, ix[, 2]]; G <- crossprod(scale(T, scale = FALSE)) / n
+  V <- solve(Sigma); h <- ifelse(ix[, 1] == ix[, 2], 0.5, 1)
+  W <- switch(e, ULS = diag(nrow(G)), DWLS = diag(1 / diag(G)), outer(seq_len(nrow(ix)), seq_len(nrow(ix)), function(a, b) h[a] * h[b] * (V[cbind(ix[a, 1], ix[b, 1])] * V[cbind(ix[a, 2], ix[b, 2])] + V[cbind(ix[a, 1], ix[b, 2])] * V[cbind(ix[a, 2], ix[b, 1])])))
+  D <- lavInspect(wide, "delta", add.class = FALSE); k <- which(partable(wide)$free[partable(wide)$lhs == from & partable(wide)$rhs == to] == seq_len(ncol(D)))
+  D0 <- D[, -k]; d <- D[, k]; E <- solve(t(D0) %*% W %*% D0); a <- W %*% d - W %*% D0 %*% E %*% t(D0) %*% W %*% d; r <- half(S - Sigma)
+  list(mi = (if (e %in% c("ULS", "DWLS")) n - 1 else n) * sum(a * r)^2 / c(t(a) %*% G %*% a), epc = sum(a * r) / sum(a * d)) }
+
+ALL <- c("ML", "MLM", "MLMV", "MLMVS", "MLR", "GLS", "ULS", "DWLS", "WLS")
+one <- function(e, ...) { m <- estimator(e, ...); list(estimates = estimates(m), fit = fit(m), implied = square(lavInspect(m, "implied")$cov), standardized = square(residuals(m, type = "standardized")$cov), indices = if (e %in% c("ML", "GLS", "WLS")) indices(m)) }
+estimators <- setNames(lapply(ALL, one), ALL)
+with_means <- setNames(lapply(ALL, one, meanstructure = TRUE), ALL)
+robust <- setNames(lapply(c("MLM", "ULS", "DWLS"), function(e) list("LOY=~QUAL2" = robust_index(e, "LOY", "=~", "QUAL2"), "QUAL1~~LOY1" = robust_index(e, "QUAL1", "~~", "LOY1"))), c("MLM", "ULS", "DWLS"))
+
+LEVELS <- list(configural = "", weak = "loadings", strong = c("loadings", "intercepts"), strong_means = c("loadings", "intercepts", "means"),
+  strict = c("loadings", "intercepts", "residuals"), strict_means = c("loadings", "intercepts", "residuals", "means"))
+levels_of <- function(e, group, data, ...) {
+  m <- lapply(LEVELS, function(l) estimator(e, data, meanstructure = TRUE, group = group, group.label = sort(unique(data[[group]])), group.equal = l, ...))
+  after <- list(weak = "configural", strong = "weak", strong_means = "strong", strict = "strong", strict_means = "strict")
+  tests <- lapply(names(after), function(n) { t <- lavTestLRT(m[[after[[n]]]], m[[n]], method = if (e %in% c("ML", "GLS", "WLS")) "standard" else "satorra.bentler.2001"); list(chi2 = t[2, "Chisq diff"], df = t[2, "Df diff"], p = t[2, "Pr(>Chisq)"]) })
+  list(fit = lapply(m, fit), tests = setNames(tests, names(after)), strong = lapply(seq_along(unique(data[[group]])), function(g) estimates(m$strong, g)), weak = lapply(seq_along(unique(data[[group]])), function(g) estimates(m$weak, g))) }
+groups <- list(customer = setNames(lapply(c("ML", "MLM", "MLR", "GLS", "ULS", "DWLS"), levels_of, "customer", apart), c("ML", "MLM", "MLR", "GLS", "ULS", "DWLS")), region = list(ML = levels_of("ML", "region", bent)))
+
+labels <- sem(sub("SAT ~ QUAL\nLOY ~ SAT", "SAT ~ c(a1, a2) * QUAL\nLOY ~ c(b1, b2) * SAT\npath := a1 - a2\nindirect := a1 * b1 - a2 * b2", small), apart, group = "customer", group.label = 1:2, group.equal = "loadings", meanstructure = FALSE)
+plain <- sem(small, apart, group = "customer", group.label = 1:2)
+partial <- sem(small, apart, group = "customer", group.label = 1:2, group.equal = c("loadings", "intercepts"), group.partial = c("LOY =~ LOY2", "LOY2 ~ 1"))
+strong <- sem(small, apart, group = "customer", group.label = 1:2, group.equal = c("loadings", "intercepts"))
+unit <- sem(small, apart, group = "customer", group.label = 1:2, group.equal = "loadings", std.lv = TRUE, meanstructure = FALSE)
+paths <- sem(small, apart, group = "customer", group.label = 1:2, group.equal = c("loadings", "regressions"), meanstructure = FALSE)
+released <- { t <- lavTestScore(strong)$uni; p <- partable(strong); lapply(seq_len(nrow(t)), function(i) { r <- p[match(t$lhs[i], p$plabel), ]; list(of = paste0(r$lhs, r$op, r$rhs), mi = t$X2[i]) }) }
+
+# Moderators and quadratic effects. Products are made by semTools.
+filled <- as.data.frame(lapply(raw[5:24], function(x) replace(x, is.na(x), mean(x, na.rm = TRUE)))); filled$customer <- raw$customer
+sats <- paste0("SAT", 1:3); switches <- paste0("SWITCH", 1:3); quals <- paste0("QUAL", 1:4)
+times <- function(data, a, b, match, double = TRUE, centre = TRUE, residual = FALSE) {
+  of <- if (match) paste0(a, "x", b) else paste0(rep(a, each = length(b)), "x", rep(b, length(a)))
+  out <- indProd(data, var1 = a, var2 = b, match = match, meanC = centre, doubleMC = double, residualC = residual)
+  new <- setdiff(names(out), names(data)); stopifnot(length(new) == length(of)); names(out)[match(new, names(out))] <- of; list(data = out, of = of, a = if (match) a else rep(a, each = length(b)), b = if (match) b else rep(b, length(a))) }
+sharing <- function(t) { n <- length(t$of); unlist(lapply(2:n, function(i) lapply(1:(i - 1), function(j) if (t$a[i] == t$a[j] || t$b[i] == t$b[j]) paste(t$of[j], "~~", t$of[i])))) }
+moderated <- function(t, more = "", errors = TRUE, ...) { sem(paste(c("QUAL =~ QUAL1 + QUAL2 + QUAL3 + QUAL4", "SAT =~ SAT1 + SAT2 + SAT3", "SWITCH =~ SWITCH1 + SWITCH2 + SWITCH3", "LOY =~ LOY1 + LOY2 + LOY3 + LOY4",
+  paste("SATxSWITCH =~", paste(t$of, collapse = " + ")), "SAT ~ QUAL", "LOY ~ b1 * SAT + b2 * SWITCH + b3 * SATxSWITCH", "SAT ~~ SATxSWITCH", "SWITCH ~~ w * SWITCH", if (errors) sharing(t), more), collapse = "\n"), t$data, ...) }
+found <- function(m) list(fit = fit(m), estimates = estimates(m), slopes = made(m))
+slopes <- "low := b1 - b3 * sqrt(w)\nhigh := b1 + b3 * sqrt(w)"
+all <- times(filled, sats, switches, FALSE); matched <- times(filled, sats, switches, TRUE); zero <- times(filled, sats, switches, FALSE, FALSE, FALSE); apart_of <- times(filled, sats, switches, FALSE, FALSE, FALSE, TRUE)
+mean_of <- sprintf("%.15f", mean(filled$SWITCH1))
+squares <- { a <- sapply(filled[quals], function(x) x - mean(x)); d <- filled; for (i in 1:4) d[[paste0(quals[i], "x", quals[i])]] <- a[, i]^2
+  sem("QUAL =~ QUAL1 + QUAL2 + QUAL3 + QUAL4\nLOY =~ LOY1 + LOY2 + LOY3 + LOY4\nSQ =~ QUAL1xQUAL1 + QUAL2xQUAL2 + QUAL3xQUAL3 + QUAL4xQUAL4\nLOY ~ b1 * QUAL + b3 * SQ\nQUAL ~~ w * QUAL\nlow := b1 - 2 * b3 * sqrt(w)\nhigh := b1 + 2 * b3 * sqrt(w)", d) }
+off <- sapply(1:2, function(g) mean(filled$SWITCH1[filled$customer == g]) - mean(filled$SWITCH1))
+two <- { s <- gsub("b1 * SAT + b2 * SWITCH + b3 * SATxSWITCH", "c(b11, b12) * SAT + SWITCH + c(b31, b32) * SATxSWITCH", paste(c("QUAL =~ QUAL1 + QUAL2 + QUAL3 + QUAL4", "SAT =~ SAT1 + SAT2 + SAT3", "SWITCH =~ SWITCH1 + SWITCH2 + SWITCH3", "LOY =~ LOY1 + LOY2 + LOY3 + LOY4",
+  paste("SATxSWITCH =~", paste(matched$of, collapse = " + ")), "SAT ~ QUAL", "LOY ~ b1 * SAT + b2 * SWITCH + b3 * SATxSWITCH", "SAT ~~ SATxSWITCH", sprintf("m1 := b11 + b31 * %.15f", off[1]), sprintf("m2 := b12 + b32 * %.15f", off[2]), "difference := m1 - m2"), collapse = "\n"), fixed = TRUE)
+  m <- sem(s, matched$data, group = "customer", group.label = 1:2, group.equal = "loadings", meanstructure = FALSE); list(fit = fit(m), slopes = made(m)) }
+moderation <- list(double_mean_centering = found(moderated(all, slopes)), means = found(moderated(all, slopes, meanstructure = TRUE)), matched = found(moderated(matched, slopes)), alone = found(moderated(all, slopes, errors = FALSE)),
+  robust = found(moderated(matched, slopes, estimator = "MLM")), as_they_are = found(moderated(zero, sprintf("low := b1 + b3 * (%s - sqrt(w))\nmiddle := b1 + b3 * %s\nhigh := b1 + b3 * (%s + sqrt(w))", mean_of, mean_of, mean_of))),
+  orthogonalization = found(moderated(apart_of, slopes)), square = found(squares), groups = two)
+
+write(toJSON(list(moderation = moderation, estimators = estimators, means = with_means, robust = robust, groups = groups, contrast = made(labels), partial = list(fit = fit(partial), estimates = lapply(1:2, estimates, m = partial)),
+  released = released, unit = list(fit = fit(unit), estimates = lapply(1:2, estimates, m = unit)), paths = list(fit = fit(paths), estimates = lapply(1:2, estimates, m = paths)),
+  plain = list(fit = fit(plain), indices = indices(plain), standardized = lapply(residuals(plain, type = "standardized"), function(r) square(r$cov)))), digits = 12, auto_unbox = TRUE, na = "null"), file.path(into, "cbsem-more.json"))

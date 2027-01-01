@@ -578,7 +578,7 @@ fn total<T: Number>(x: &[T]) -> f64 {
     sums.iter().chain(rest).map(|s| (*s).into()).sum()
 }
 
-fn dot<T: Number>(a: &[T], b: &[T]) -> f64 {
+pub(crate) fn dot<T: Number>(a: &[T], b: &[T]) -> f64 {
     let mut sums = [T::default(); LANES];
     let ((a, a_rest), (b, b_rest)) = (a.as_chunks::<LANES>(), b.as_chunks::<LANES>());
     for (a, b) in a.iter().zip(b) {
@@ -679,6 +679,44 @@ impl Stored {
         }
         let covariances = Mat::from_fn(k, k, |i, j| correlations[(i, j)] * deviations[i] * deviations[j]);
         Some(Drawn { means: (0..k).map(|i| over(i, i) / both(i, i)).collect(), deviations, covariances, correlations })
+    }
+
+    /// How the variables' covariances (and means) vary from row to row,
+    /// together, in a sample that has each row this often.
+    pub fn varies(&self, counts: &[u8], means: bool, units: &[f64]) -> Mat {
+        let (p, mut spare) = (self.k, vec![0.0; BLOCK]);
+        // Around the means of this sample.
+        let (mut centre, mut n) = (vec![0.0; p], 0.0);
+        self.each(counts, &mut spare, |block, counts, _| {
+            n += total(counts);
+            centre.iter_mut().enumerate().for_each(|(v, c)| *c += dot(&block[v * BLOCK..][..counts.len()], counts));
+        });
+        centre.iter_mut().for_each(|c| *c /= n);
+        let first = if means { p } else { 0 };
+        let size = first + p * (p + 1) / 2;
+        let (mut all, mut weighed) = (vec![0.0f64; size * BLOCK], vec![0.0f64; BLOCK]);
+        let (mut sums, mut two) = (vec![0.0; size], Mat::zeros(size, size));
+        self.each(counts, &mut spare, |block, counts, rows| {
+            let mut own = vec![0.0f64; p * BLOCK];
+            for v in 0..p {
+                own[v * BLOCK..].iter_mut().zip(&block[v * BLOCK..][..rows]).for_each(|(o, x)| *o = (f64::from(*x) - centre[v]) * units[v]);
+            }
+            all[..first * BLOCK].copy_from_slice(&own[..first * BLOCK]);
+            let mut at = first;
+            for i in 0..p {
+                for j in 0..=i {
+                    let (x, y) = (&own[i * BLOCK..][..rows], &own[j * BLOCK..][..rows]);
+                    all[at * BLOCK..].iter_mut().zip(x).zip(y).for_each(|((o, x), y)| *o = x * y);
+                    at += 1;
+                }
+            }
+            for i in 0..size {
+                weighed.iter_mut().zip(&all[i * BLOCK..][..rows]).zip(counts).for_each(|((w, x), c)| *w = x * f64::from(*c));
+                sums[i] += total(&weighed[..rows]);
+                two.row_mut(i)[..=i].iter_mut().enumerate().for_each(|(j, sum)| *sum += dot(&weighed[..rows], &all[j * BLOCK..][..rows]));
+            }
+        });
+        Mat::from_fn(size, size, |i, j| two[(i.max(j), i.min(j))] / n - sums[i] / n * (sums[j] / n))
     }
 
     /// How constructs, their products and copulas go together in such a sample.

@@ -1,7 +1,8 @@
-//! Commands for the methods that build on a PLS-SEM model.
+//! Commands for the methods that build on a model.
 
 use mimamsa_data::Group;
-use mimamsa_stats::{Bootstrap, Fimix, Permutation, Pls, Pos, Predict};
+use mimamsa_model::Param;
+use mimamsa_stats::{Alike, Bootstrap, CbSem, Fimix, Permutation, Pls, Pos, Predict};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -35,7 +36,7 @@ pub(super) fn list() -> Vec<Command> {
             Effect::Changes,
             "Tests whether two groups differ, by putting people into two groups at random many times. First says whether the constructs mean the same in both groups (measurement invariance, MICOM), and then which paths, effects, loadings and weights differ. Start here when you compare groups. `make_groups` and `add_group` make groups.",
             |app, a: Run<PermuteGroups>| {
-                let groups = named(app, &a.model, &a.own.groups)?;
+                let groups = two(app, &a.model, &a.own.groups)?;
                 a.start(app, |own| Analysis::Permutation { groups, settings: own.permutation })
             },
         ),
@@ -45,7 +46,7 @@ pub(super) fn list() -> Vec<Command> {
             Effect::Changes,
             "Compares two groups by bootstrapping each of them (PLS-MGA): the difference of every result with Henseler's test, the parametric test and Welch and Satterthwaite's. Also gives each group's own results. Use `permute_groups` first, which says whether groups may be compared at all.",
             |app, a: Run<CompareGroups>| {
-                let groups = named(app, &a.model, &a.own.groups)?;
+                let groups = two(app, &a.model, &a.own.groups)?;
                 let bootstrap = a.own.bootstrap.clone();
                 a.start_with(app, Some(bootstrap), |_| Analysis::Multigroup { groups })
             },
@@ -102,6 +103,33 @@ pub(super) fn list() -> Vec<Command> {
             "Gives Stone and Geisser's Q² by taking out answers and filling them in again. Only to compare with older studies: `predict_pls` has replaced it.",
             |app, a: Run<BlindfoldPls>| a.start(app, |own| Analysis::Blindfold { distance: own.distance }),
         ),
+        Command::long(
+            "test_invariance",
+            "Test measurement invariance",
+            Effect::Changes,
+            "Tests whether two or more groups measure the constructs of a CB-SEM model in the same way, as they have to before they are compared. Makes more and more equal in all groups, step by step: nothing (configural), loadings (weak), intercepts (strong), and then error variances (strict) or the means of constructs. Says for each step how much worse the model fits, and which numbers differ most. Weak invariance lets you compare paths, strong invariance also means. Usually done with `measurement_only`. If a step fails because of a few numbers, name them in `except` and test again (partial invariance).",
+            |app, a: RunCb<TestInvariance>| {
+                let groups = named(app, &a.model, &a.own.groups)?;
+                a.start(app, |own| Analysis::Invariance { groups, strict: own.strict, except: own.except })
+            },
+        ),
+        Command::long(
+            "compare_cbsem_groups",
+            "Calculate a multigroup CB-SEM",
+            Effect::Changes,
+            "Estimates a CB-SEM model for two or more groups at once, and compares them: how much each path, effect, loading and mean differs, with p values, whether the paths differ at all, and how well the model fits all groups together. `level` says what the groups share. Use `test_invariance` first, and then the highest level that holds: `weak` at least, to compare paths.",
+            |app, a: RunCb<CompareCbsemGroups>| {
+                let groups = named(app, &a.model, &a.own.groups)?;
+                a.start(app, |own| Analysis::Groups { groups, alike: own.alike })
+            },
+        ),
+        Command::long(
+            "compare_cbsem_models",
+            "Compare how well two models fit",
+            Effect::Changes,
+            "Says which of two CB-SEM models of the same indicators fits better. If one is the other with fewer numbers to estimate, such as without a path, the chi-square difference test says whether that makes it worse by more than chance. For any two models, AIC and BIC do. To try a variant, use `copy_model` and change the copy.",
+            |app, a: RunCb<CompareCbsemModels>| a.start(app, |own| Analysis::Fit { with: own.with }),
+        ),
     ]
 }
 
@@ -134,8 +162,37 @@ impl<T> Run<T> {
     }
 }
 
+/// The same for those that build on CB-SEM.
+#[derive(Deserialize, JsonSchema)]
+struct RunCb<T> {
+    /// The model. The one in front, if left out, or the one that the results in front are of.
+    #[serde(default)]
+    model: Option<String>,
+    /// What to call the results. The model and the method, if left out.
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(flatten)]
+    which: Which,
+    #[serde(flatten)]
+    own: T,
+    #[serde(flatten)]
+    cbsem: CbSem,
+}
+
+impl<T> RunCb<T> {
+    fn start(self, app: &mut App, analysis: impl FnOnce(T) -> Analysis) -> Result<Later<ResultsStatus>, String> {
+        let model = app.to_calculate(&self.model)?;
+        let how = Calculation { cbsem: Some(self.cbsem), analysis: Some(analysis(self.own)), which: self.which, ..Calculation::default() };
+        app.calculate(model, self.name, how, results_status)
+    }
+}
+
+fn two(app: &App, model: &Option<String>, names: &[String; 2]) -> Result<[Group; 2], String> {
+    named(app, model, names)?.try_into().map_err(|_| "Two groups are needed.".into())
+}
+
 /// The groups of these names in the data of a model.
-fn named(app: &App, model: &Option<String>, names: &[String; 2]) -> Result<[Group; 2], String> {
+fn named(app: &App, model: &Option<String>, names: &[String]) -> Result<Vec<Group>, String> {
     let set = app.model(app.to_calculate(model)?)?;
     let data = app.set(set.data.ok_or("The model has no data. Choose the data it is for first.")?)?;
     let groups = data.groups();
@@ -149,10 +206,10 @@ fn named(app: &App, model: &Option<String>, names: &[String; 2]) -> Result<[Grou
             }
         })
     };
-    if names[0] == names[1] {
-        return Err("Choose two different groups.".into());
+    if names.iter().enumerate().any(|(i, name)| names[..i].contains(name)) {
+        return Err("Choose different groups.".into());
     }
-    Ok([find(&names[0])?, find(&names[1])?])
+    names.iter().map(find).collect()
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -231,4 +288,30 @@ struct BlindfoldPls {
 
 fn seven() -> u32 {
     7
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct TestInvariance {
+    /// The names of two or more groups. Others are compared with the first one.
+    groups: Vec<String>,
+    /// Also tests whether error variances are equal, before the means of constructs. Few studies need that.
+    #[serde(default)]
+    strict: bool,
+    /// Numbers that differ between groups in all steps (partial invariance). Loadings count from weak invariance on, intercepts from strong invariance on.
+    #[serde(default)]
+    except: Vec<Param>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct CompareCbsemGroups {
+    /// The names of two or more groups.
+    groups: Vec<String>,
+    #[serde(flatten)]
+    alike: Alike,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct CompareCbsemModels {
+    /// The name of the other model.
+    with: String,
 }

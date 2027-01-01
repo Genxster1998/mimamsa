@@ -4,7 +4,7 @@ use mimamsa_data::Scale;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{Kind, Measurement, Model};
+use crate::{Kind, Measurement, Model, Moderation};
 
 /// What is known about a model's data.
 pub struct Known<'a> {
@@ -73,15 +73,32 @@ impl Model {
         if pls && let Some(circle) = self.circle() {
             all.push(general(&format!("Paths can't lead back to where they started: {}.", circle.join(" → "))));
         }
-        if !pls && !self.moderations.is_empty() {
-            all.push(general("CB-SEM models can't be calculated with moderators and quadratic effects yet. Delete them, or make a copy of the model for PLS-SEM."));
-        } else if !data.rows && !self.moderations.is_empty() {
+        if !pls {
+            all.extend(self.moderations.iter().filter_map(|m| self.cannot_multiply(m)).map(|text| general(&text)));
+        }
+        if !data.rows && !self.moderations.is_empty() {
             all.push(general("Moderators and quadratic effects need rows of answers. This data is a matrix."));
         }
         if pls && !data.rows && self.paths.iter().any(|p| p.copula) {
             all.push(general("Gaussian copulas need rows of answers. This data is a matrix."));
         }
         all
+    }
+
+    /// Why CB-SEM can't measure the product of a moderation, if it can't.
+    fn cannot_multiply(&self, m: &Moderation) -> Option<String> {
+        if m.factors().count() > 2 {
+            return Some(format!("{} has more than two constructs. CB-SEM can only multiply two. Delete it, or make a copy of the model for PLS-SEM.", m.name()));
+        }
+        m.factors().filter_map(|name| self.construct(name)).find_map(|c| match c.measurement {
+            // Its own lack of indicators is a problem that is listed already, unless others measure it.
+            _ if c.indicators.is_empty() => {
+                let second = self.paths.iter().filter(|p| p.from == c.name).count() > 1;
+                second.then(|| format!("{} has no indicators of its own, so {} can't be measured in CB-SEM. Delete that effect, or make a copy of the model for PLS-SEM.", c.name, m.name()))
+            }
+            Measurement::Formative => Some(format!("{} is formative, so {} can't be measured in CB-SEM. Make it reflective, or delete that effect.", c.name, m.name())),
+            Measurement::Reflective => None,
+        })
     }
 
     /// Constructs whose paths lead round in a circle, the first one again at the end.
@@ -175,6 +192,14 @@ mod tests {
         m.covary("PRICE", "LOY").unwrap();
         m.moderate("SAT", "LOY", &["SWITCH".into()]).unwrap();
         let all = texts(&m, true);
-        assert!(all.len() == 4 && all[0].contains("Delete its covariance with LOY") && all[1].contains("no path leads on") && all[3].contains("moderators"), "{all:?}");
+        assert!(all.len() == 3 && all[0].contains("Delete its covariance with LOY") && all[1].contains("no path leads on"), "{all:?}");
+        // Two reflective constructs can be multiplied, and nothing else.
+        m.moderate("SAT", "LOY", &["PRICE".into()]).unwrap();
+        m.moderate("SAT", "LOY", &["GOOD".into()]).unwrap();
+        m.moderate("SAT", "LOY", &["SWITCH".into(), "TRUST".into()]).unwrap();
+        let all = texts(&m, true)[3..].join("\n");
+        for part in ["PRICE is formative, so SAT × PRICE", "GOOD has no indicators of its own", "SAT × SWITCH × TRUST has more than two"] {
+            assert!(all.contains(part), "{part}: {all}");
+        }
     }
 }

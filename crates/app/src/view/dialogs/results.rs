@@ -2,8 +2,8 @@
 //! and files of them.
 
 use mimamsa_data::Gaps;
-use mimamsa_model::{Kind, Measurement, Problem};
-use mimamsa_stats::{Bootstrap, CbSem, Interval, Means, Pls, Scale, Scheme, Start, Units};
+use mimamsa_model::{Kind, Measurement, Model, Problem};
+use mimamsa_stats::{Bootstrap, CbSem, Estimator, Interval, Means, Pls, Products, Scale, Scheme, Start, Units};
 use mimamsa_ui::{self as ui, Status, space};
 use serde_json::{Value, json};
 
@@ -89,16 +89,7 @@ impl App {
             let mut d = std::mem::take(&mut app.drafts.results);
             let seed = if bootstrap { samples(ui, &mut d.bootstrap, &mut d.seed) } else { Ok(None) };
             let about = if covariance_based {
-                if set.model.paths.is_empty() {
-                    "A confirmatory factor analysis (CFA): how well the indicators measure the constructs. There are no paths to estimate."
-                } else {
-                    ui::segmented(ui, "Model", &mut d.cbsem.measurement_only, &[(false, "Whole model"), (true, "Measurement only (CFA)")]);
-                    if d.cbsem.measurement_only {
-                        "How well the indicators measure the constructs. Paths are left out, and all constructs covary. Look at this first."
-                    } else {
-                        "How the constructs are measured, and what has an effect on what."
-                    }
-                }
+                how_much(ui, &mut d.cbsem, &set.model)
             } else {
                 ui::segmented(ui, "Method", &mut d.pls.consistent, &[(false, "PLS-SEM"), (true, "Consistent PLS-SEM")]);
                 if d.pls.consistent {
@@ -113,10 +104,12 @@ impl App {
                 let about = "Mean replacement uses all rows. Casewise deletion leaves out rows that lack an answer to any indicator of the model.";
                 choice(ui, "Missing answers", about, if covariance_based { &mut d.cbsem.missing } else { &mut d.pls.missing }, &Gaps::ALL, gaps_name);
             }
+            if covariance_based {
+                estimator(ui, &mut d.cbsem);
+            }
             let variables = rows.map(|id| app.numeric(id)).unwrap_or_default();
-            let formative = set.model.constructs.iter().any(|c| c.measurement == Measurement::Formative);
             let d_ref = &mut d;
-            let mut all = |ui: &mut egui::Ui| if covariance_based { more_cbsem(ui, &mut d_ref.cbsem, formative) } else { more(ui, &mut d_ref.pls, true, &variables) };
+            let mut all = |ui: &mut egui::Ui| if covariance_based { more_cbsem(ui, &mut d_ref.cbsem, &set.model) } else { more(ui, &mut d_ref.pls, true, &variables) };
             if bootstrap {
                 ui.add_space(space::S);
                 ui::fold(ui, "bootstrap-more", "More settings", all);
@@ -305,8 +298,51 @@ pub(super) fn more(ui: &mut egui::Ui, pls: &mut Pls, units: bool, variables: &[K
     }
 }
 
-/// The same for CB-SEM.
-fn more_cbsem(ui: &mut egui::Ui, cb: &mut CbSem, formative: bool) {
+/// Chooses between a whole CB-SEM model and its measurement. Says what that is.
+pub(super) fn how_much(ui: &mut egui::Ui, cb: &mut CbSem, model: &Model) -> &'static str {
+    if model.paths.is_empty() {
+        return "A confirmatory factor analysis (CFA): how well the indicators measure the constructs. There are no paths to estimate.";
+    }
+    ui::segmented(ui, "Model", &mut cb.measurement_only, &[(false, "Whole model"), (true, "Measurement only (CFA)")]);
+    if cb.measurement_only {
+        "How well the indicators measure the constructs. Paths are left out, and all constructs covary. Look at this first."
+    } else {
+        "How the constructs are measured, and what has an effect on what."
+    }
+}
+
+/// How a CB-SEM model is brought close to the data.
+pub(super) fn estimator(ui: &mut egui::Ui, cb: &mut CbSem) {
+    let about = match cb.estimator {
+        Estimator::Ml => "The usual choice. It supposes that answers are normally distributed.",
+        Estimator::Mlm | Estimator::Mlmv | Estimator::Mlmvs | Estimator::Mlr => {
+            "Gives the same numbers as ML. Standard errors and chi-square are corrected for answers that aren't normally distributed."
+        }
+        Estimator::Gls => "Like ML, but weighted by the data instead of the model. Seldom better.",
+        Estimator::Uls => "All covariances count the same. Indicators need the same scale.",
+        Estimator::Dwls => "Covariances that are less sure count less. Supposes no distribution.",
+        Estimator::Wls => "Supposes no distribution, but needs thousands of rows.",
+    };
+    ui::setting_row(ui, "Estimator", Some(about), |ui| {
+        ui::select("estimator", "Estimator").selected_text(cb.estimator.name()).width(ui::width::INPUT_MD).truncate().show_ui(ui, |ui| {
+            for one in Estimator::ALL {
+                ui.selectable_value(&mut cb.estimator, one, one.name());
+            }
+        });
+    });
+}
+
+/// What few people change about a CB-SEM model.
+pub(super) fn more_cbsem(ui: &mut egui::Ui, cb: &mut CbSem, model: &Model) {
+    if !cb.measurement_only && !model.moderations.is_empty() {
+        let about = "How a moderator's indicators are multiplied with those of the construct it acts on. Double mean centering is the usual choice.";
+        choice(ui, "Products of indicators", about, &mut cb.products, &Products::ALL, Products::name);
+        ui::setting_row(ui, "Multiply", Some("Matched pairs are the first with the first, the second with the second, and so on. That makes fewer products."), |ui| {
+            ui::segmented(ui, "Multiply", &mut cb.matched_products, &[(false, "Each with each"), (true, "Matched pairs")]);
+        });
+        ui::setting_toggle(ui, &mut cb.correlate_products, "Errors of products covary", Some("Those of products that share an indicator."));
+    }
+    let formative = model.constructs.iter().any(|c| c.measurement == Measurement::Formative);
     choice(ui, "Scale of constructs", "Constructs have no units of their own. Standardized results are the same either way.", &mut cb.scale, &Scale::ALL, Scale::name);
     choice(ui, "Means", "Only needed to compare means, or for growth models.", &mut cb.means, &Means::ALL, Means::name);
     if !cb.measurement_only {

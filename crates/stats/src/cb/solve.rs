@@ -1,27 +1,52 @@
-//! Finds the numbers under which the answers are most likely.
+//! Finds the numbers under which a model comes closest to the answers.
 //!
 //! Every number changes the implied covariances by `u v' + v u'`, where `u`
-//! and `v` are columns of one matrix `Z`. So the slopes and the information
-//! (how sharply the likelihood bends) only need two small products with `Z`,
-//! whatever the model looks like.
+//! and `v` are columns of one matrix `Z`. So for maximum likelihood, the slopes
+//! and the information (how sharply the likelihood bends) only need two small
+//! products with `Z`, whatever the model looks like. Least squares that weigh
+//! each covariance differently go through all covariances instead.
 
 use super::layout::{Layout, Role, Spot};
+use super::weigh::{Even, Weigh, changed, gaps};
 use crate::matrix::{Cholesky, Mat, eigen, inverse};
 
-/// What a model is estimated from.
+/// What a model is estimated from, for one group of rows.
 pub(crate) struct Known {
+    /// How many rows there are.
     pub cases: f64,
-    /// Over all rows, in the units of the answers.
+    /// How much they count against those of other groups: one less for least squares.
+    pub counts: f64,
+    /// In the units of the answers, over all rows or one less.
     pub covariances: Mat,
     pub means: Vec<f64>,
     log_determinant: f64,
+    pub weigh: Weigh,
+    /// What rounding can't tell from nothing is a part of this.
+    size: f64,
+    /// How far a step leads, if this is one standard error of a single row.
+    grain: f64,
 }
 
 impl Known {
-    /// `None` if some variables are made up of others.
+    /// For maximum likelihood. `None` if some variables are made up of others.
     pub fn new(cases: f64, covariances: Mat, means: Vec<f64>) -> Option<Self> {
         let log_determinant = Cholesky::new(&covariances)?.log_determinant();
-        Some(Self { cases, covariances, means, log_determinant })
+        Some(Self { cases, counts: cases, covariances, means, log_determinant, weigh: Weigh::Implied, size: 1.0 + log_determinant.abs(), grain: 1.0 })
+    }
+
+    /// For least squares, where covariances are over one row less.
+    pub fn weighed(mut self, weigh: Weigh, means: bool) -> Self {
+        self.counts = self.cases - 1.0;
+        self.weigh = weigh;
+        let mut all = gaps(&self, None, means);
+        if let Some(even) = Even::of(&self, None) {
+            even.turn(self.covariances.rows, means, &mut all);
+        }
+        self.size = dot(&all, &all);
+        if matches!(self.weigh, Weigh::Each(..)) {
+            self.grain = (self.size / all.len() as f64).sqrt();
+        }
+        self
     }
 
     pub fn log_determinant(&self) -> f64 {
@@ -37,8 +62,8 @@ pub(crate) struct Turn {
     v: usize,
     much: f64,
     /// The one that changes the means, and by how much.
-    mean: usize,
-    shift: f64,
+    pub mean: usize,
+    pub shift: f64,
 }
 
 impl Turn {
@@ -72,22 +97,37 @@ pub(crate) struct State {
     pub with: Mat,
     pub implied: Mat,
     pub implied_means: Vec<f64>,
-    solver: Cholesky,
+    pub solver: Cholesky,
     /// How far off the covariances and means are (the discrepancy).
     pub off: f64,
 }
 
 /// What is needed to say how the fit would change with any number.
-pub(crate) struct Slopes {
+pub(crate) struct Slopes<'a> {
     pub z: Mat,
-    /// `Σ⁻¹ Z`
-    pub wz: Mat,
-    /// `Z' Σ⁻¹ Z`
-    k: Mat,
-    /// `Z' Σ⁻¹ (Σ - T) Σ⁻¹ Z`, where `T` is what the answers say.
-    r: Mat,
-    /// `Z' Σ⁻¹` times how far off the means are.
-    d: Vec<f64>,
+    means: bool,
+    lens: Lens<'a>,
+}
+
+enum Lens<'a> {
+    /// `V` is the inverse of the covariances that are implied, or of those in
+    /// the answers.
+    Pairs {
+        /// `V Z`
+        wz: Mat,
+        /// `Z' V Z`
+        k: Mat,
+        /// `Z' V (Σ - T) V Z`, where `T` is what the answers say.
+        r: Mat,
+        /// `Z' V` times how far off the means are.
+        d: Vec<f64>,
+    },
+    /// Each covariance has a weight of its own.
+    Wide {
+        even: Even<'a>,
+        /// How far off everything is, weighed.
+        gap: Vec<f64>,
+    },
 }
 
 impl Layout {
@@ -136,12 +176,18 @@ impl Layout {
         let centres: Vec<f64> = (0..m).map(|l| dot(through.row(l), &alpha)).collect();
         let implied_means: Vec<f64> = if self.means { (0..p).map(|v| nu[v] + dot(lambda.row(v), &centres)).collect() } else { known.means.clone() };
         let solver = Cholesky::new(&implied)?;
-        let turned = solver.inverse();
-        let trace: f64 = (0..p).map(|i| dot(turned.row(i), known.covariances.row(i))).sum();
-        let gap: Vec<f64> = known.means.iter().zip(&implied_means).map(|(a, b)| a - b).collect();
-        let far = if self.means { dot(&solver.solve(&gap), &gap) } else { 0.0 };
-        let off = solver.log_determinant() + trace + far - known.log_determinant - p as f64;
-        off.is_finite().then(|| State { free: free.to_vec(), beta, psi, theta, through, between, centres, shows, with, implied, implied_means, solver, off })
+        let mut state = State { free: free.to_vec(), beta, psi, theta, through, between, centres, shows, with, implied, implied_means, solver, off: 0.0 };
+        state.off = if matches!(known.weigh, Weigh::Implied) {
+            let turned = state.solver.inverse();
+            let trace: f64 = (0..p).map(|i| dot(turned.row(i), known.covariances.row(i))).sum();
+            let gap: Vec<f64> = known.means.iter().zip(&state.implied_means).map(|(a, b)| a - b).collect();
+            let far = if self.means { dot(&state.solver.solve(&gap), &gap) } else { 0.0 };
+            state.solver.log_determinant() + trace + far - known.log_determinant - p as f64
+        } else {
+            let gap = state.gap(known, self.means);
+            dot(&gap, &gap)
+        };
+        state.off.is_finite().then_some(state)
     }
 
     /// What changes with a number at this place.
@@ -179,9 +225,19 @@ impl State {
         self.solver.inverse()
     }
 
-    pub fn slopes(&self, known: &Known, means: bool) -> Slopes {
+    /// How far off all covariances and means are, weighed.
+    pub fn gap(&self, known: &Known, means: bool) -> Vec<f64> {
+        let mut all = gaps(known, Some(self), means);
+        if let Some(even) = Even::of(known, Some(self)) {
+            even.turn(self.implied.rows, means, &mut all);
+        }
+        all
+    }
+
+    /// The columns that changes are made of.
+    pub fn columns(&self) -> Mat {
         let (p, m) = (self.implied.rows, self.between.rows);
-        let z = Mat::from_fn(p, p + 2 * m, |i, j| {
+        Mat::from_fn(p, p + 2 * m, |i, j| {
             if j < p {
                 if i == j { 1.0 } else { 0.0 }
             } else if j < p + m {
@@ -189,43 +245,168 @@ impl State {
             } else {
                 self.with[(i, j - p - m)]
             }
-        });
-        let turned = self.inverse();
+        })
+    }
+
+    pub fn slopes<'a>(&'a self, known: &'a Known, means: bool) -> Slopes<'a> {
+        let (p, z) = (self.implied.rows, self.columns());
+        let turned = match &known.weigh {
+            Weigh::Implied => self.inverse(),
+            Weigh::Observed(_, inverse) => inverse.clone(),
+            Weigh::Each(..) | Weigh::Whole(..) => {
+                let even = Even::of(known, Some(self)).expect("these weigh each covariance");
+                return Slopes { z, means, lens: Lens::Wide { even, gap: self.gap(known, means) } };
+            }
+        };
+        let likely = matches!(known.weigh, Weigh::Implied);
         let wz = turned.times(&z);
-        let flat = z.turned();
-        let k = flat.times(&wz);
+        let k = z.turned().times(&wz);
         let gap: Vec<f64> = known.means.iter().zip(&self.implied_means).map(|(a, b)| a - b).collect();
-        let said = if means { Mat::from_fn(p, p, |i, j| known.covariances[(i, j)] + gap[i] * gap[j]) } else { known.covariances.clone() };
+        // In the likelihood, means that are off are like covariances that are.
+        let said = Mat::from_fn(p, p, |i, j| known.covariances[(i, j)] - if likely { 0.0 } else { self.implied[(i, j)] } + if means && likely { gap[i] * gap[j] } else { 0.0 });
         let seen = wz.turned().times(&said.times(&wz));
-        let r = Mat::from_fn(k.rows, k.columns, |i, j| k[(i, j)] - seen[(i, j)]);
+        let r = Mat::from_fn(k.rows, k.columns, |i, j| if likely { k[(i, j)] - seen[(i, j)] } else { -seen[(i, j)] });
         let d = if means { (0..k.rows).map(|j| (0..p).map(|i| wz[(i, j)] * gap[i]).sum()).collect() } else { vec![0.0; k.rows] };
-        Slopes { z, wz, k, r, d }
+        Slopes { z, means, lens: Lens::Pairs { wz, k, r, d } }
     }
 }
 
-impl Slopes {
-    /// How sharply the likelihood of one row bends with two numbers together.
-    #[inline]
-    pub fn bend(&self, a: &Turn, b: &Turn) -> f64 {
-        a.both(b, &self.k)
+impl Slopes<'_> {
+    /// `V Z`, if there is one `V` for all covariances.
+    pub fn wz(&self) -> Option<&Mat> {
+        if let Lens::Pairs { wz, .. } = &self.lens { Some(wz) } else { None }
     }
 
-    /// How the log-likelihood of one row grows with a number.
-    #[inline]
-    pub fn pull(&self, a: &Turn) -> f64 {
-        a.shift * self.d[a.mean] - a.much * self.r[(a.u, a.v)]
+    /// How a number changes each covariance and mean, weighed.
+    pub fn lay(&self, turn: &Turn) -> Vec<f64> {
+        let p = self.z.rows;
+        let mut out = vec![0.0; changes(p, self.means)];
+        changed(turn, &self.z, self.means, &mut out);
+        if let Lens::Wide { even, .. } = &self.lens {
+            even.turn(p, self.means, &mut out);
+        }
+        out
     }
 
-    /// For all numbers that are estimated: the slopes and the information.
-    pub fn all(&self, turns: &[(usize, Turn)], free: usize) -> (Vec<f64>, Mat) {
-        let (mut pulls, mut bends) = (vec![0.0; free], Mat::zeros(free, free));
-        for (n, (i, a)) in turns.iter().enumerate() {
-            pulls[*i] += self.pull(a);
-            for (j, b) in &turns[..n] {
-                let bend = self.bend(a, b);
-                bends[(*i.max(j), *i.min(j))] += if i == j { 2.0 * bend } else { bend };
+    /// How sharply the fit of one row bends with a number together with each
+    /// one that is estimated, and with itself. `laid` is from `laid`.
+    pub fn bends(&self, turn: &Turn, turns: &[(usize, Turn)], laid: &[Vec<f64>], free: usize) -> (Vec<f64>, f64) {
+        match &self.lens {
+            Lens::Pairs { k, .. } => {
+                let mut with = vec![0.0; free];
+                turns.iter().for_each(|(at, t)| with[*at] += turn.both(t, k));
+                (with, turn.both(turn, k))
             }
-            bends[(*i, *i)] += self.bend(a, a);
+            Lens::Wide { .. } => {
+                let own = self.lay(turn);
+                (laid.iter().map(|l| if l.is_empty() { 0.0 } else { dot(l, &own) }).collect(), dot(&own, &own))
+            }
+        }
+    }
+
+    /// What `bends` needs if each covariance has a weight of its own. Empty
+    /// for numbers that change nothing here.
+    pub fn laid(&self, turns: &[(usize, Turn)], free: usize) -> Vec<Vec<f64>> {
+        let (p, mut out) = (self.z.rows, vec![Vec::new(); free]);
+        if let Lens::Wide { even, .. } = &self.lens {
+            for (at, turn) in turns {
+                if out[*at].is_empty() {
+                    out[*at] = vec![0.0; changes(p, self.means)];
+                }
+                changed(turn, &self.z, self.means, &mut out[*at]);
+            }
+            out.iter_mut().filter(|o| !o.is_empty()).for_each(|o| even.turn(p, self.means, o));
+        }
+        out
+    }
+
+    /// How much better the fit of one row gets with a number.
+    pub fn pull(&self, turn: &Turn) -> f64 {
+        match &self.lens {
+            Lens::Pairs { r, d, .. } => turn.shift * d[turn.mean] - turn.much * r[(turn.u, turn.v)],
+            Lens::Wide { gap, .. } => dot(&self.lay(turn), gap),
+        }
+    }
+
+    /// For all numbers that are estimated: adds the slopes and the
+    /// information, `much` of them.
+    pub fn all(&self, turns: &[(usize, Turn)], much: f64, pulls: &mut [f64], bends: &mut Mat) {
+        match &self.lens {
+            Lens::Pairs { k, .. } => {
+                for (n, (i, a)) in turns.iter().enumerate() {
+                    pulls[*i] += much * self.pull(a);
+                    for (j, b) in &turns[..n] {
+                        let bend = much * a.both(b, k);
+                        bends[(*i.max(j), *i.min(j))] += if i == j { 2.0 * bend } else { bend };
+                    }
+                    bends[(*i, *i)] += much * a.both(a, k);
+                }
+            }
+            Lens::Wide { gap, .. } => {
+                let laid = self.laid(turns, pulls.len());
+                let some: Vec<usize> = (0..laid.len()).filter(|i| !laid[*i].is_empty()).collect();
+                for (n, i) in some.iter().enumerate() {
+                    pulls[*i] += much * dot(&laid[*i], gap);
+                    some[..=n].iter().for_each(|j| bends[(*i, *j)] += much * dot(&laid[*i], &laid[*j]));
+                }
+            }
+        }
+    }
+}
+
+/// How many covariances there are, and means if they matter.
+pub(crate) fn changes(p: usize, means: bool) -> usize {
+    p * (p + 1) / 2 + if means { p } else { 0 }
+}
+
+/// A model for one or several groups of rows that share some of their numbers.
+#[derive(Clone, Copy)]
+pub(crate) struct Sides<'a> {
+    pub layouts: &'a [Layout],
+    pub knowns: &'a [Known],
+}
+
+/// What a set of numbers implies in each group.
+pub(crate) struct Whole {
+    pub states: Vec<State>,
+    /// How far off all of them are, for one row.
+    pub off: f64,
+}
+
+impl<'a> Sides<'a> {
+    pub fn free(&self) -> usize {
+        self.layouts[0].free
+    }
+
+    /// The rows of all groups, as least squares and likelihood count them.
+    pub fn counts(&self) -> f64 {
+        self.knowns.iter().map(|k| k.counts).sum()
+    }
+
+    pub fn cases(&self) -> f64 {
+        self.knowns.iter().map(|k| k.cases).sum()
+    }
+
+    pub fn each(&self) -> impl Iterator<Item = (&'a Layout, &'a Known)> + use<'a> {
+        self.layouts.iter().zip(self.knowns)
+    }
+
+    pub fn state(&self, free: &[f64]) -> Option<Whole> {
+        let states = self.each().map(|(l, k)| l.state(free, k)).collect::<Option<Vec<_>>>()?;
+        let counts = self.counts();
+        let off = states.iter().zip(self.knowns).map(|(s, k)| k.counts / counts * s.off).sum();
+        Some(Whole { states, off })
+    }
+
+    /// The slopes and the information of one row. For how sure results are,
+    /// groups count as many rows as they have.
+    pub fn slopes(&self, at: &Whole, sure: bool) -> (Vec<f64>, Mat) {
+        let free = self.free();
+        let (mut pulls, mut bends) = (vec![0.0; free], Mat::zeros(free, free));
+        let (counts, cases) = (self.counts(), self.cases());
+        for ((layout, known), state) in self.each().zip(&at.states) {
+            let part = if sure { known.cases / cases } else { known.counts / counts };
+            state.slopes(known, layout.means).all(&layout.turns(state), part, &mut pulls, &mut bends);
         }
         for i in 0..free {
             for j in 0..i {
@@ -234,10 +415,16 @@ impl Slopes {
         }
         (pulls, bends)
     }
+
+    /// The first number that is estimated at this place.
+    pub fn first(&self, free: usize) -> &'a str {
+        self.layouts.iter().flat_map(|l| &l.numbers).find(|n| n.role == Role::Free(free)).map_or("", |n| n.name.as_str())
+    }
 }
 
 pub(crate) struct Solved {
-    pub state: State,
+    pub free: Vec<f64>,
+    pub at: Whole,
     pub rounds: u32,
     /// The information of one row.
     pub bends: Mat,
@@ -254,19 +441,22 @@ pub(crate) enum Trouble {
 
 /// Goes uphill from a start until hardly anything changes any more (Fisher's
 /// scoring, with smaller steps where it gets steep).
-pub(crate) fn climb(layout: &Layout, known: &Known, start: &[f64], rounds: u32, stop: u32) -> Result<Solved, Trouble> {
-    let limit = 10f64.powi(-(stop as i32));
-    let mut at = layout.state(start, known).ok_or(Trouble::Start)?;
+pub(crate) fn climb(sides: &Sides, start: &[f64], rounds: u32, stop: u32) -> Result<Solved, Trouble> {
+    let count = sides.free();
+    let grain = sides.knowns.iter().map(|k| k.grain).fold(f64::INFINITY, f64::min);
+    let limit = 10f64.powi(-(stop as i32)) * grain;
+    let size = sides.knowns.iter().map(|k| k.size).fold(0.0, f64::max);
+    let mut free = start.to_vec();
+    let mut at = sides.state(start).ok_or(Trouble::Start)?;
     let mut damping = 0.0f64;
     for round in 1..=rounds {
-        let slopes = at.slopes(known, layout.means);
-        let (pulls, bends) = slopes.all(&layout.turns(&at), layout.free);
-        if layout.free == 0 {
-            return Ok(Solved { state: at, rounds: round, bends });
+        let (pulls, bends) = sides.slopes(&at, false);
+        if count == 0 {
+            return Ok(Solved { free, at, rounds: round, bends });
         }
-        let most = (0..layout.free).map(|i| bends[(i, i)]).fold(0.0, f64::max);
+        let most = (0..count).map(|i| bends[(i, i)]).fold(0.0, f64::max);
         loop {
-            let damped = Mat::from_fn(layout.free, layout.free, |i, j| bends[(i, j)] + if i == j { damping * bends[(i, i)].max(1e-12 * most) } else { 0.0 });
+            let damped = Mat::from_fn(count, count, |i, j| bends[(i, j)] + if i == j { damping * bends[(i, i)].max(1e-12 * most) } else { 0.0 });
             let step = Cholesky::new(&damped).map(|c| c.solve(&pulls));
             if let Some(step) = step {
                 // The change in standard errors of a single row.
@@ -274,9 +464,9 @@ pub(crate) fn climb(layout: &Layout, known: &Known, start: &[f64], rounds: u32, 
                 let gain = 2.0 * dot(&step, &pulls);
                 let mut part = 1.0;
                 let next = loop {
-                    let free: Vec<f64> = at.free.iter().zip(&step).map(|(a, s)| a + part * s).collect();
-                    if let Some(next) = layout.state(&free, known).filter(|n| n.off <= at.off - 1e-4 * part * gain + 1e-13 * (1.0 + at.off.abs() + known.log_determinant.abs())) {
-                        break Some(next);
+                    let moved: Vec<f64> = free.iter().zip(&step).map(|(a, s)| a + part * s).collect();
+                    if let Some(next) = sides.state(&moved).filter(|n| n.off <= at.off - 1e-4 * part * gain + 1e-13 * (at.off.abs() + size)) {
+                        break Some((moved, next));
                     }
                     part *= 0.5;
                     if part < 1e-3 {
@@ -284,20 +474,21 @@ pub(crate) fn climb(layout: &Layout, known: &Known, start: &[f64], rounds: u32, 
                     }
                 };
                 if let Some(next) = next {
-                    at = next;
+                    (free, at) = next;
                     damping = if part == 1.0 { damping * 0.1 } else { damping };
                     if damping < 1e-8 {
                         damping = 0.0;
                     }
                     if far < limit && part == 1.0 && damping < 1e-3 {
-                        let bends = at.slopes(known, layout.means).all(&layout.turns(&at), layout.free).1;
-                        return Ok(Solved { state: at, rounds: round, bends });
+                        let bends = sides.slopes(&at, true).1;
+                        return Ok(Solved { free, at, rounds: round, bends });
                     }
                     break;
                 }
                 // So close that only rounding is left.
                 if far < limit * 10.0 {
-                    return Ok(Solved { state: at, rounds: round, bends });
+                    let bends = sides.slopes(&at, true).1;
+                    return Ok(Solved { free, at, rounds: round, bends });
                 }
             }
             damping = (damping * 10.0).max(1e-6);
@@ -311,14 +502,14 @@ pub(crate) fn climb(layout: &Layout, known: &Known, start: &[f64], rounds: u32, 
 
 /// The numbers that the answers can't tell apart, if there are any: changing
 /// them together changes nothing that could be seen.
-pub(crate) fn unclear(layout: &Layout, bends: &Mat) -> Option<Vec<usize>> {
+pub(crate) fn unclear(bends: &Mat) -> Option<Vec<usize>> {
     let scale: Vec<f64> = (0..bends.rows).map(|i| bends[(i, i)].sqrt()).collect();
     if let Some(i) = scale.iter().position(|s| !(*s > 0.0)) {
         return Some(vec![i]);
     }
     let even = Mat::from_fn(bends.rows, bends.rows, |i, j| bends[(i, j)] / (scale[i] * scale[j]));
     let (values, vectors) = eigen(&even)?;
-    if layout.free == 0 || values[0] > 1e-9 {
+    if bends.rows == 0 || values[0] > 1e-9 {
         return None;
     }
     let most = (0..bends.rows).map(|i| vectors[(i, 0)].abs()).fold(0.0, f64::max);

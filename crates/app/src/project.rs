@@ -18,7 +18,7 @@ use std::time::SystemTime;
 use mimamsa_data::{Column, Condition, Data, Group, Matrix, Scale, Variable, store, tidy};
 use mimamsa_model::{Known, Model, trouble};
 use mimamsa_report::Report;
-use mimamsa_stats::{Bootstrap, CbSem, Pls};
+use mimamsa_stats::{Bootstrap, CbSem, Estimator, Pls};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::analysis::Analysis;
@@ -30,7 +30,7 @@ const FILE: &str = "project.json";
 /// came with 2, results with 3, constraints and results of CB-SEM with 4, and
 /// Gaussian copulas and all that builds on PLS-SEM with 5. A project without
 /// them is still written as before, so that older versions can open it.
-const FORMAT: u32 = 5;
+const FORMAT: u32 = 6;
 /// How many steps can be undone.
 const STEPS: usize = 200;
 
@@ -96,9 +96,12 @@ impl Calculation {
     pub fn rows(&self) -> Option<String> {
         let words = || self.conditions.iter().map(|c| c.in_words(None)).collect::<Vec<_>>().join(" and ");
         let of = self.which.group.clone().or_else(|| (!self.conditions.is_empty()).then(words));
-        let Some([a, b]) = self.analysis.as_ref().and_then(Analysis::groups) else { return of };
-        let both = format!("{} and {}", a.name, b.name);
-        Some(of.map_or(both.clone(), |of| format!("{both}, where {of}")))
+        let groups: Vec<&str> = self.analysis.iter().flat_map(Analysis::groups).map(|g| g.name.as_str()).collect();
+        if groups.is_empty() {
+            return of;
+        }
+        let all = mimamsa_data::listed(&groups);
+        Some(of.map_or(all.clone(), |of| format!("{all}, where {of}")))
     }
 }
 
@@ -458,8 +461,11 @@ impl Project {
         let laid_down = |m: &ModelSet| !m.model.constraints.is_empty() || !m.model.error_covariances.is_empty();
         let copula = |m: &ModelSet| m.model.paths.iter().any(|p| p.copula);
         let builds_on = |r: &ResultSet| r.how.analysis.is_some() || r.how.pls.weight.is_some();
+        // Who reads only older ones would take another estimator for maximum likelihood.
+        let estimates = |r: &ResultSet| r.how.cbsem.as_ref().is_some_and(|cb| cb.estimator != Estimator::Ml) || r.how.analysis.as_ref().is_some_and(Analysis::is_covariance_based);
         new.format = match (new.results.is_empty(), new.models.is_empty()) {
-            _ if new.results.iter().any(builds_on) || new.models.iter().any(copula) => FORMAT,
+            _ if new.results.iter().any(estimates) => FORMAT,
+            _ if new.results.iter().any(builds_on) || new.models.iter().any(copula) => 5,
             _ if new.results.iter().any(|r| r.how.cbsem.is_some()) || new.models.iter().any(laid_down) => 4,
             (false, _) => 3,
             (true, false) => 2,

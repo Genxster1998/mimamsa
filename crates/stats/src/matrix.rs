@@ -2,6 +2,8 @@
 
 use std::ops::{Index, IndexMut};
 
+use rayon::prelude::*;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mat {
     pub rows: usize,
@@ -47,6 +49,11 @@ impl Mat {
     #[inline]
     pub fn row_mut(&mut self, i: usize) -> &mut [f64] {
         &mut self.values[i * self.columns..][..self.columns]
+    }
+
+    /// All rows, to fill them at the same time.
+    pub fn each_row(&mut self) -> rayon::slice::ChunksMut<'_, f64> {
+        self.values.par_chunks_mut(self.columns.max(1))
     }
 
     /// The entries where these rows and these columns meet.

@@ -32,28 +32,32 @@ Actions checks each push to `main` too, and builds the Mac app.
   MGA), `ipma.rs`, `fimix.rs`, `pos.rs`, `tetrads.rs`, `components.rs`, `copula.rs`
   and `blindfold.rs`. No interface code.
 - `crates/stats/src/cb/`: CB-SEM. `layout.rs` turns a model into matrices of
-  numbers, `start.rs` says where to begin, `solve.rs` is maximum likelihood,
-  `fit.rs` the fit indices, `results.rs` all that is derived, `again.rs` the
-  bootstrap. It follows lavaan's conventions.
+  numbers, `start.rs` says where to begin, `solve.rs` finds the numbers closest to
+  the data, `weigh.rs` says how much each covariance counts for an estimator, and
+  `core.rs` how sure the numbers are. `fit.rs` is the fit indices, `results.rs` all
+  that is derived, `again.rs` the bootstrap. `product.rs` is about moderators,
+  `alike.rs` about what groups share, `versus.rs` about invariance and comparing
+  two models. It follows lavaan's conventions.
 - `crates/report`: results as sections of tables and charts, with SmartPLS's
   limits for colours (`Rule`). `pls.rs`, `cbsem.rs`, `predict.rs`, `groups.rs`,
-  `segments.rs` and `more.rs` write them from what `parts.rs` offers. The app,
-  Excel and HTML all show these.
+  `segments.rs`, `more.rs` and `together.rs` (several groups or models of CB-SEM)
+  write them from what `parts.rs` offers. The app, Excel and HTML all show these.
 - `crates/app`: the app. `command.rs` and `commands/` are what it can do,
   `app.rs` its state, `project.rs` projects on disk and undo, `tabs.rs` what is
   open, `board.rs` how an open model is shown, `image.rs` models as image files,
   `results.rs` calculating and which results are open, `analysis.rs` the methods
-  that build on PLS-SEM, `stages.rs` what goes from results into the data,
-  `jobs.rs` work in the background, `window.rs` its window, `control/` how AI
-  uses it.
+  that build on a model, `together.rs` those with several groups or models of
+  CB-SEM, `stages.rs` what goes from results into the data, `jobs.rs` work in the
+  background, `window.rs` its window, `control/` how AI uses it.
 - `crates/app/src/view/`: the screens. `mod.rs` arranges them, `actions.rs` lists
   the buttons of the toolbar and search, `dialogs/` are the pop-ups. `canvas.rs`
   is the model's canvas, `moves.rs` its geometry, tested on its own, and
   `results.rs` the pages of results.
 - `examples/`: a simulated survey whose right results are known, to check with.
 - `scripts/test-*` make the files and right results that tests compare with.
-  `test-pls` needs R with seminr and cSEM, `test-pls-more` also seminrExtras, and
-  `test-cbsem` R with lavaan. R may run on the Mac.
+  `test-pls` needs R with seminr and cSEM, `test-pls-more` also seminrExtras,
+  `test-cbsem` R with lavaan, and `test-cbsem-more` also semTools. R may run on
+  the Mac.
 - `refs/` (git-ignored): Mapache, GridCraft and the SmartPLS docs, to read.
 
 ## AI can do everything a person can

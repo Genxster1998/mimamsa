@@ -44,7 +44,7 @@ pub(super) fn list() -> Vec<Command> {
             "estimate_cbsem",
             "Calculate CB-SEM",
             Effect::Changes,
-            "Estimates a CB-SEM model by maximum likelihood: model fit, path coefficients, indirect and total effects, loadings, covariances, each with standard errors and p values, and also R², reliability, validity, residuals and modification indices. With `measurement_only`, it is a confirmatory factor analysis (CFA). What is laid down with `constrain_model` counts. Keeps the results in the project and opens them; `read_results` gives the numbers.",
+            "Estimates a CB-SEM model: model fit, path coefficients, indirect and total effects, loadings, covariances, each with standard errors and p values, and also R², reliability, validity, residuals and modification indices. With `measurement_only`, it is a confirmatory factor analysis (CFA). What is laid down with `constrain_model` counts. `estimator` is maximum likelihood unless you choose another: `mlr` or `mlm` if answers are far from normally distributed, which the section on normality says. A model with moderators also gives simple slopes. Keeps the results in the project and opens them; `read_results` gives the numbers.",
             |app, a: EstimateCbsem| {
                 let model = app.to_calculate(&a.model)?;
                 app.calculate(model, a.name, Calculation { cbsem: Some(a.cbsem), which: a.which, ..Calculation::default() }, results_status)
@@ -54,7 +54,7 @@ pub(super) fn list() -> Vec<Command> {
             "bootstrap_cbsem",
             "Calculate CB-SEM bootstrapping",
             Effect::Changes,
-            "Tests the results of a CB-SEM model without supposing that answers are normally distributed: estimates it again with many samples drawn from its rows. The best test for indirect effects (mediation). With `complete`, also for R², reliability, HTMT and the model fit (Bollen-Stine). Keeps the results in the project and opens them; `read_results` gives the numbers.",
+            "Tests the results of a CB-SEM model without supposing that answers are normally distributed: estimates it again with many samples drawn from its rows. The best test for indirect effects (mediation), and a good one for moderation. With `complete`, also for R², reliability, HTMT and the model fit (Bollen-Stine). Keeps the results in the project and opens them; `read_results` gives the numbers.",
             |app, a: BootstrapCbsem| {
                 let model = app.to_calculate(&a.model)?;
                 app.calculate(model, a.name, Calculation { cbsem: Some(a.cbsem), bootstrap: Some(a.bootstrap), which: a.which, ..Calculation::default() }, results_status)

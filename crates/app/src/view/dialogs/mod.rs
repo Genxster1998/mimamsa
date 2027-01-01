@@ -10,6 +10,7 @@ mod names;
 mod results;
 mod rows;
 mod settings;
+mod together;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -44,6 +45,7 @@ pub(crate) struct Drafts {
     pub models: models::Drafts,
     pub results: results::Drafts,
     analyses: HashMap<Dialog, analyses::Draft>,
+    together: HashMap<Dialog, together::Draft>,
     rows: rows::Drafts,
     derive: derive::Drafts,
 }
@@ -91,6 +93,7 @@ impl App {
             Dialog::ReverseVariables | Dialog::RecodeVariables | Dialog::CombineVariables | Dialog::MakeDummies => self.prepare_derive(dialog),
             Dialog::NewModel | Dialog::RenameModel | Dialog::ExportModel => self.prepare_model(dialog)?,
             Dialog::EstimatePls | Dialog::BootstrapPls | Dialog::EstimateCbsem | Dialog::BootstrapCbsem | Dialog::RenameResults | Dialog::ExportResults => self.prepare_results(dialog)?,
+            _ if dialog.is_together() => self.prepare_together(dialog)?,
             _ => self.prepare_analysis(dialog)?,
         }
         Ok(())
@@ -114,6 +117,7 @@ impl App {
                 Dialog::MakeTwoStages => self.two_stages_dialog(ctx),
                 Dialog::AddSegments => self.segments_dialog(ctx),
                 _ if dialog.is_analysis() => self.analysis_dialog(ctx, dialog),
+                _ if dialog.is_together() => self.together_dialog(ctx, dialog),
                 _ => self.data_dialog(ctx, dialog),
             }
         }

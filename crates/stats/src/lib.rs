@@ -24,7 +24,10 @@ mod tetrads;
 
 pub use blindfold::{Filled, blindfold};
 pub use bootstrap::{Bootstrap, Bootstrapped, Exact, Interval, Part, Tested, bootstrap};
-pub use cb::{CbEstimate, CbFit, CbSem, Change, Effects, Estimated, Layout, Mardia, Means, Number, Reason, Role, Scale, Spot, Start, bootstrap_cb, estimate_cb, factor_scores};
+pub use cb::{
+    Alike, CbEstimate, CbFit, CbFits, CbGroups, CbSem, Change, Contrast, Difference, Effects, Estimated, Estimator, Layout, Level, Mardia, Means, Number, Products, Reason, Relation, Rivals, Role,
+    Scale, Scaled, Scaling, Spot, Start, Step, Times, bootstrap_cb, compare_cb, estimate_cb, estimate_cb_groups, factor_scores, invariance,
+};
 pub use components::{Components, components};
 pub use copula::{Normality, normality};
 pub use fimix::{Criteria, Fimix, Mixture, fimix};

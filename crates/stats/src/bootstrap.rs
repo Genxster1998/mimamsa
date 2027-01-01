@@ -91,7 +91,7 @@ pub enum Part {
     Indirect,
     /// Along `Plan::chains`.
     Specific,
-    /// Three for each of `Plan::moderated`.
+    /// Three for each of `Plan::moderated`, or what `CbEstimate::slopes` has.
     Slopes,
     Loadings,
     Weights,
@@ -115,6 +115,7 @@ pub enum Part {
     TotalStandardized,
     IndirectStandardized,
     SpecificStandardized,
+    SlopesStandardized,
 }
 
 /// What the samples say about one result.

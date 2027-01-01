@@ -5,8 +5,8 @@ what SmartPLS does, PLS-SEM and CB-SEM, and then grows to cover methods from
 SPSS and Stata.
 
 It is written in Rust with [egui](https://github.com/emilk/egui). **It is young:**
-it does nearly all that SmartPLS does for PLS-SEM, and the core of CB-SEM.
-Comparing groups with CB-SEM, regressions and other methods are still missing.
+it does nearly all that SmartPLS does for PLS-SEM and CB-SEM. Regressions and
+other methods are still missing.
 [docs/plan.md](docs/plan.md) says what comes next.
 
 ## What it can do now
@@ -38,11 +38,15 @@ Comparing groups with CB-SEM, regressions and other methods are still missing.
   with repeated indicators or two stages, Gaussian copulas, tetrad analysis
   (CTA-PLS), principal components, survey weights, the sample size that paths
   need, and blindfolding.
-- **Calculate CB-SEM:** maximum likelihood for a whole model or only its
-  measurement (CFA). It gives all effects with standard errors, chi-square, CFI,
-  TLI, RMSEA, SRMR and other fit indices, modification indices, residuals,
-  reliability and validity. Numbers can be fixed or estimated as equal, errors
-  can covary, and means can be part of the model.
+- **Calculate CB-SEM** for a whole model or only its measurement (CFA). It gives
+  all effects with standard errors, chi-square, CFI, TLI, RMSEA, SRMR and other
+  fit indices, modification indices, residuals, reliability and validity. Numbers
+  can be fixed or estimated as equal, errors can covary, means can be part of the
+  model, and constructs can moderate paths.
+- **Choose how it is estimated:** ML, MLR, MLM, MLMV, MLMVS, GLS, WLS, DWLS or
+  ULS.
+- **Compare with CB-SEM:** measurement invariance step by step, also partial,
+  several groups in one model, and two models by their fit.
 - **Bootstrap both:** percentile, bias-corrected or studentized intervals, and
   the Bollen-Stine test for CB-SEM. 10,000 samples of a survey of 500 take about
   a second.
@@ -80,9 +84,10 @@ The tests compare them with R: estimates with
 [cSEM](https://github.com/FloSchuberth/cSEM). They agree to 6 decimals or more.
 Predictions, group tests, importance and performance, tetrads and other methods
 are compared with these packages too, or with their formulas worked out in R.
-CB-SEM is compared with [lavaan](https://lavaan.ugent.be), and agrees to 4
-decimals or more. Bootstrapping draws by chance, so its standard errors and intervals agree within
-what chance allows. The same seed always gives the same results.
+CB-SEM is compared with [lavaan](https://lavaan.ugent.be), and with
+[semTools](https://github.com/simsem/semTools) for moderation. It agrees to 4
+decimals or more. Bootstrapping draws by chance, so its standard errors and
+intervals agree within what chance allows. The same seed always gives the same results.
 
 ## Build it
 

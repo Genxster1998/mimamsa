@@ -3,12 +3,13 @@
 
 use mimamsa_data::Progress;
 
-use super::fit::{CbFit, Change, Implied, Mardia, judge, mardia, nothing};
+use super::core::{Core, Ground, begin, fits, list};
+use super::fit::{CbFits, Change, Mardia, mardia};
 use super::layout::{Layout, Role, Spot};
-use super::solve::{Known, Solved, State, Trouble, climb, dot, unclear};
+use super::solve::{Known, Sides, Solved, State, climb, dot};
 use super::{CbSem, Start};
 use crate::chance::normal;
-use crate::matrix::{Cholesky, Mat};
+use crate::matrix::Mat;
 use crate::pls::{alpha, ave, htmt, rho_c};
 use crate::sample::{Line, Sample};
 
@@ -49,6 +50,10 @@ pub struct CbEstimate {
     pub indirect: Effects,
     /// Along each of `Layout::chains`.
     pub specific: Vec<Estimated>,
+    /// For each of `Layout::moderated`: the effect of the product, and how
+    /// strong the path is one standard deviation below the moderator's mean,
+    /// at its mean, and one above.
+    pub slopes: Vec<[Estimated; 4]>,
     /// The explained variance of each construct. NaN if no path leads to it.
     pub r2: Vec<f64>,
     /// The same of each variable.
@@ -66,8 +71,12 @@ pub struct CbEstimate {
     pub rho_c: Vec<f64>,
     pub ave: Vec<f64>,
     pub htmt: Mat,
-    /// Of this model, and of one in which nothing goes together.
-    pub fit: [CbFit; 2],
+    /// Of this model, and of one in which nothing goes together. For several
+    /// groups, it is that of all of them.
+    pub fit: CbFits,
+    /// How many rows it is from, and what they add to chi².
+    pub cases: usize,
+    pub chi2: f64,
     /// Of the variables: in the answers, and as the model implies.
     pub observed: Mat,
     pub implied: Mat,
@@ -84,6 +93,27 @@ pub struct CbEstimate {
     pub notes: Vec<String>,
 }
 
+/// A model that was estimated in several groups at once.
+#[derive(Clone, Debug, Default)]
+pub struct CbGroups {
+    pub each: Vec<CbEstimate>,
+    pub fit: CbFits,
+    /// How each two groups differ.
+    pub contrasts: Vec<Contrast>,
+}
+
+/// By how much the results of one group are larger than those of another.
+#[derive(Clone, Debug, Default)]
+pub struct Contrast {
+    pub groups: [usize; 2],
+    /// In the order of `Layout::numbers`.
+    pub numbers: Vec<Estimated>,
+    pub total: Effects,
+    pub indirect: Effects,
+    pub specific: Vec<Estimated>,
+    pub slopes: Vec<[Estimated; 4]>,
+}
+
 /// Everything that is worked out from the numbers of a model.
 pub(crate) struct Derived {
     /// For each number.
@@ -92,19 +122,24 @@ pub(crate) struct Derived {
     pub total: Vec<f64>,
     pub indirect: Vec<f64>,
     pub specific: Vec<f64>,
+    pub slopes: Vec<f64>,
     pub total_standard: Vec<f64>,
     pub indirect_standard: Vec<f64>,
     pub specific_standard: Vec<f64>,
+    pub slopes_standard: Vec<f64>,
 }
 
 impl Derived {
     fn all(&self) -> Vec<f64> {
-        [&self.standard, &self.total, &self.indirect, &self.specific, &self.total_standard, &self.indirect_standard, &self.specific_standard].into_iter().flatten().copied().collect()
+        let raw = [&self.total, &self.indirect, &self.specific, &self.slopes];
+        let even = [&self.total_standard, &self.indirect_standard, &self.specific_standard, &self.slopes_standard];
+        std::iter::once(&self.standard).chain(raw).chain(even).flatten().copied().collect()
     }
 }
 
 impl Layout {
-    pub(crate) fn derive(&self, state: &State) -> Derived {
+    /// `off` is from `Layout::off`.
+    pub(crate) fn derive(&self, state: &State, off: &[f64]) -> Derived {
         let k = self.constructs;
         let size: Vec<f64> = (0..k).map(|c| state.between[(c, c)].sqrt()).collect();
         let pairs = || (0..k).flat_map(|from| (0..k).map(move |to| (from, to)));
@@ -112,7 +147,10 @@ impl Layout {
         let indirect = |(from, to): (usize, usize)| total((from, to)) - state.beta[(to, from)];
         let even = |(from, to): (usize, usize)| size[from] / size[to];
         let along = |way: &Vec<usize>| way.windows(2).map(|s| state.beta[(s[1], s[0])]).product::<f64>();
+        let [slopes, slopes_standard] = self.slopes(state, off);
         Derived {
+            slopes,
+            slopes_standard,
             standard: self.numbers.iter().enumerate().map(|(i, n)| if self.value(&state.free, i) == 0.0 { 0.0 } else { self.value(&state.free, i) * self.scale(n.spot, state) }).collect(),
             total: pairs().map(total).collect(),
             indirect: pairs().map(indirect).collect(),
@@ -146,121 +184,151 @@ impl Layout {
     }
 }
 
-/// The covariances of a sample as CB-SEM wants them: over all rows.
-pub(crate) fn known(sample: &Sample) -> Result<Known, String> {
-    let n = sample.cases as f64;
-    let d = &sample.deviations;
-    let covariances = Mat::from_fn(d.len(), d.len(), |i, j| sample.correlations[(i, j)] * d[i] * d[j] * (n - 1.0) / n);
-    Known::new(n, covariances, sample.means.clone()).ok_or_else(|| {
-        if sample.cases <= d.len() {
-            format!("There are only {} rows for {} indicators. CB-SEM needs many more.", sample.cases, d.len())
-        } else if sample.gaps == mimamsa_data::Gaps::Pairwise && sample.missing > 0 {
-            "With pairwise deletion, the covariances contradict each other. Choose mean replacement for missing answers.".into()
-        } else {
-            "Some indicators are made up of others, so CB-SEM can't tell them apart. Take one of them out.".into()
-        }
-    })
+/// The values of everything in `Derived`, and how each changes with the
+/// numbers that are estimated.
+struct Steep {
+    flat: Vec<f64>,
+    slopes: Mat,
 }
 
-fn list(names: &[&str]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => (*one).into(),
-        [first @ .., last] => format!("{} and {last}", first.join(", ")),
-    }
-}
-
-/// Finds the numbers, or says in words why there are none.
-pub(crate) fn solve(layout: &Layout, known: &Known, how: &CbSem) -> Result<(Solved, Vec<f64>), String> {
-    let (moments, free) = (layout.moments(), layout.free);
-    if free > moments {
-        let told = if layout.means { "variances, covariances and means" } else { "variances and covariances" };
-        return Err(format!(
-            "The model has {free} numbers to estimate, but the indicators only have {moments} {told} to estimate them from. Add indicators, take out paths or covariances, or fix some numbers."
-        ));
-    }
-    let mut last = Trouble::Start;
-    for again in [false, true] {
-        let begin = layout.begin(known, how.start, again);
-        match climb(layout, known, &begin, how.iterations, how.stop) {
-            Ok(solved) => {
-                if let Some(which) = unclear(layout, &solved.bends) {
-                    let names: Vec<&str> = which.iter().take(4).map(|i| layout.first(*i).name.as_str()).collect();
-                    return Err(if let [one] = names[..] {
-                        format!("Nothing in the data says how large this is: {one}. Fix it to a value, or change the model.")
-                    } else {
-                        format!("The data can't tell these numbers apart: {}. Fix one of them to a value, or change the model.", list(&names))
-                    });
+impl Steep {
+    fn new(layout: &Layout, known: &Known, state: &State, certain: &Mat, off: &[f64]) -> Self {
+        let flat = layout.derive(state, off).all();
+        let mut slopes = Mat::zeros(flat.len(), layout.free);
+        let mut own: Vec<usize> = layout.numbers.iter().filter_map(|n| if let Role::Free(at) = n.role { Some(at) } else { None }).collect();
+        own.sort_unstable();
+        own.dedup();
+        for at in own {
+            // Small, as standardized values change fast where a variance is close to zero.
+            let step = 1e-5 * (certain[(at, at)].sqrt()).min(1.0 + state.free[at].abs());
+            let moved = |by: f64| {
+                let mut free = state.free.clone();
+                free[at] += by * step;
+                layout.state(&free, known).map(|s| layout.derive(&s, off).all())
+            };
+            if let [Some(far), Some(up), Some(down), Some(back)] = [2.0, 1.0, -1.0, -2.0].map(moved) {
+                for i in 0..flat.len() {
+                    slopes[(i, at)] = (8.0 * (up[i] - down[i]) - (far[i] - back[i])) / (12.0 * step);
                 }
-                return Ok((solved, begin));
             }
-            Err(trouble) => last = trouble,
         }
+        Self { flat, slopes }
     }
-    Err(match last {
-        Trouble::Start => "The model implies covariances that no answers could have, so the estimation can't begin. Check the values that are fixed, or set other start values.".into(),
-        Trouble::Unsettled => format!(
-            "No solution was found within {} rounds. Constructs may have too few good indicators, or a constraint may not suit the data. A simpler model or other start values can help.",
-            how.iterations
-        ),
-    })
+}
+
+/// How sure something is that changes with the numbers like this.
+fn error(slopes: &[f64], value: f64, core: &Core) -> f64 {
+    let error = ((0..slopes.len()).map(|i| slopes[i] * dot(core.certain.row(i), slopes)).sum::<f64>().max(0.0) / core.rows).sqrt();
+    // What is the same whatever the numbers are, such as the loading of an only indicator.
+    if error < 1e-9 * (1.0 + value.abs()) { 0.0 } else { error }
+}
+
+/// What `Derived` has besides the standardized numbers.
+struct Ordered {
+    standard: Vec<(f64, f64)>,
+    total: Effects,
+    indirect: Effects,
+    specific: Vec<Estimated>,
+    slopes: Vec<[Estimated; 4]>,
+}
+
+/// Puts a list like `Derived` in order.
+fn in_order(layout: &Layout, all: &[(f64, f64)]) -> Ordered {
+    let (k, chains) = (layout.constructs, layout.chains.len());
+    let squares = k * k;
+    let first = layout.numbers.len();
+    let second = first + (all.len() - first) / 2;
+    let at = |skip: usize| Estimated { value: all[first + skip].0, error: all[first + skip].1, standard: all[second + skip].0, standard_error: all[second + skip].1 };
+    let table = |skip: usize| Effects((0..k).map(|a| (0..k).map(|b| at(skip + a * k + b)).collect()).collect());
+    Ordered {
+        standard: all[..first].to_vec(),
+        total: table(0),
+        indirect: table(squares),
+        specific: (0..chains).map(|i| at(2 * squares + i)).collect(),
+        slopes: (0..layout.moderated.len()).map(|i| [0, 1, 2, 3].map(|n| at(2 * squares + chains + 4 * i + n))).collect(),
+    }
+}
+
+fn can_estimate(layout: &Layout, samples: &[Sample]) -> Result<(), String> {
+    if layout.means && samples.iter().any(|s| !s.has_means()) {
+        return Err("The means of the indicators aren't in this matrix. Estimate the model without means.".into());
+    }
+    Ok(())
 }
 
 /// Estimates a model from a sample.
 pub fn estimate_cb(layout: &Layout, sample: &Sample, how: &CbSem, progress: &Progress) -> Result<CbEstimate, String> {
-    if layout.means && !sample.has_means() {
-        return Err("The means of the indicators aren't in this matrix. Estimate the model without means.".into());
-    }
-    let known = known(sample)?;
-    let (Solved { state, rounds, bends }, began) = solve(layout, &known, how)?;
-    progress.check()?;
-    let certain =
-        if layout.free > 0 { Cholesky::new(&bends).ok_or("The results are too uncertain to say anything about them. Change the model, or fix some numbers.")?.inverse() } else { Mat::zeros(0, 0) };
+    let one = std::slice::from_ref(layout);
+    let mut all = estimate_cb_groups(one, std::slice::from_ref(sample), how, progress)?;
+    Ok(all.each.remove(0))
+}
 
-    // How everything else changes with each number that is estimated.
-    let derived = layout.derive(&state);
-    let flat = derived.all();
-    let mut steep = Mat::zeros(flat.len(), layout.free);
-    for at in 0..layout.free {
-        // Small, as standardized values change fast where a variance is close to zero.
-        let step = 1e-5 * (certain[(at, at)].sqrt()).min(1.0 + state.free[at].abs());
-        let moved = |by: f64| {
-            let mut free = state.free.clone();
-            free[at] += by * step;
-            layout.state(&free, &known).map(|s| layout.derive(&s).all())
-        };
-        if let [Some(far), Some(up), Some(down), Some(back)] = [2.0, 1.0, -1.0, -2.0].map(moved) {
-            for i in 0..flat.len() {
-                steep[(i, at)] = (8.0 * (up[i] - down[i]) - (far[i] - back[i])) / (12.0 * step);
-            }
-        }
+/// Estimates a model in several groups of rows at once. The groups may share
+/// some of their numbers, as `Layout::alike` has it.
+pub fn estimate_cb_groups(layouts: &[Layout], samples: &[Sample], how: &CbSem, progress: &Progress) -> Result<CbGroups, String> {
+    can_estimate(&layouts[0], samples)?;
+    estimate_on(&Ground::new(layouts, samples, how.estimator, progress)?, layouts, samples, how, progress)
+}
+
+/// The same where it is already known how the answers vary.
+pub(crate) fn estimate_on(ground: &Ground, layouts: &[Layout], samples: &[Sample], how: &CbSem, progress: &Progress) -> Result<CbGroups, String> {
+    let sides = Sides { layouts, knowns: &ground.knowns };
+    let core = Core::new(&sides, &ground.varies, how, progress)?;
+    let fit = fits(&sides, &ground.varies, &core, how, progress)?;
+    let centres = layouts[0].centres(&samples.iter().zip(&ground.knowns).map(|(s, k)| (s.cases as f64, k.means.as_slice())).collect::<Vec<_>>());
+    let mut steep = Vec::new();
+    let mut each = Vec::new();
+    for (group, sample) in samples.iter().enumerate() {
+        progress.check()?;
+        let off = layouts[group].off(centres.as_ref(), &ground.knowns[group].means);
+        let own = Steep::new(&layouts[group], &ground.knowns[group], &core.at.states[group], &core.certain, &off);
+        each.push(details(&sides, &core, group, sample, how, &own, fit, progress)?);
+        steep.push(own);
     }
-    let error_of = |row: &[f64]| (0..layout.free).map(|i| row[i] * dot(certain.row(i), row)).sum::<f64>().max(0.0);
-    let errors: Vec<f64> = (0..flat.len())
+    let pairs = (0..samples.len()).flat_map(|b| (0..b).map(move |a| (a, b)));
+    let contrasts = pairs.map(|(a, b)| contrast(layouts, [a, b], [&steep[a], &steep[b]], [&each[a], &each[b]], &core)).collect();
+    Ok(CbGroups { each, fit, contrasts })
+}
+
+fn contrast(layouts: &[Layout], groups: [usize; 2], steep: [&Steep; 2], each: [&CbEstimate; 2], core: &Core) -> Contrast {
+    let layout = &layouts[groups[0]];
+    let all: Vec<(f64, f64)> = (0..steep[0].flat.len())
         .map(|i| {
-            let error = (error_of(steep.row(i)) / known.cases).sqrt();
-            // What is the same whatever the numbers are, such as the loading of an only indicator.
-            if error < 1e-9 * (1.0 + flat[i].abs()) { 0.0 } else { error }
+            let value = steep[0].flat[i] - steep[1].flat[i];
+            let slopes: Vec<f64> = steep[0].slopes.row(i).iter().zip(steep[1].slopes.row(i)).map(|(a, b)| a - b).collect();
+            (value, error(&slopes, steep[0].flat[i], core))
         })
         .collect();
+    let Ordered { standard, total, indirect, specific, slopes } = in_order(layout, &all);
+    let place = |group: usize, i: usize| if let Role::Free(at) = layouts[group].numbers[i].role { Some(at) } else { None };
+    let numbers = (0..layout.numbers.len()).map(|i| {
+        let value = each[0].numbers[i].value - each[1].numbers[i].value;
+        let c = |a: Option<usize>, b: Option<usize>| a.zip(b).map_or(0.0, |(a, b)| core.certain[(a, b)]);
+        let (a, b) = (place(groups[0], i), place(groups[1], i));
+        // What is the same in both groups can't differ.
+        let error = if a == b { 0.0 } else { ((c(a, a) + c(b, b) - 2.0 * c(a, b)).max(0.0) / core.rows).sqrt() };
+        Estimated { value, error, standard: standard[i].0, standard_error: standard[i].1 }
+    });
+    Contrast { groups, numbers: numbers.collect(), total, indirect, specific, slopes }
+}
+
+/// All that there is to say about one of the groups.
+#[allow(clippy::too_many_arguments)]
+fn details(sides: &Sides, core: &Core, group: usize, sample: &Sample, how: &CbSem, steep: &Steep, fit: CbFits, progress: &Progress) -> Result<CbEstimate, String> {
+    let (layout, known, state) = (&sides.layouts[group], &sides.knowns[group], &core.at.states[group]);
+    let all: Vec<(f64, f64)> = steep.flat.iter().enumerate().map(|(i, v)| (*v, error(steep.slopes.row(i), *v, core))).collect();
+    let Ordered { standard, total, indirect, specific, slopes } = in_order(layout, &all);
     let numbers: Vec<Estimated> = (0..layout.numbers.len())
         .map(|i| {
-            let error = if let Role::Free(at) = layout.numbers[i].role { (certain[(at, at)] / known.cases).sqrt() } else { 0.0 };
-            Estimated { value: layout.value(&state.free, i), error, standard: derived.standard[i], standard_error: errors[i] }
+            let error = if let Role::Free(at) = layout.numbers[i].role { (core.certain[(at, at)] / core.rows).sqrt() } else { 0.0 };
+            Estimated { value: layout.value(&state.free, i), error, standard: standard[i].0, standard_error: standard[i].1 }
         })
         .collect();
     let k = layout.constructs;
-    // The places of the lists in `flat`.
-    let (squares, chains) = (k * k, layout.chains.len());
-    let first = layout.numbers.len();
-    let second = first + 2 * squares + chains;
-    let at = |raw: usize, even: usize| Estimated { value: flat[raw], error: errors[raw], standard: flat[even], standard_error: errors[even] };
-    let table = |skip: usize| Effects((0..k).map(|a| (0..k).map(|b| at(first + skip + a * k + b, second + skip + a * k + b)).collect()).collect());
-
     let pick = |m: &Mat| m.pick(&(0..k).collect::<Vec<_>>(), &(0..k).collect::<Vec<_>>());
     let covariances = pick(&state.between);
     let root: Vec<f64> = (0..k).map(|c| covariances[(c, c)].sqrt()).collect();
-    let loadings = layout.loadings(&derived.standard);
+    let loadings = layout.loadings(&standard.iter().map(|s| s.0).collect::<Vec<_>>());
     let measured = |c: usize| layout.reflective[c] && !layout.items[c].is_empty();
     let over = |of: &dyn Fn(usize) -> f64| (0..k).map(|c| if measured(c) { of(c) } else { f64::NAN }).collect::<Vec<_>>();
     let raw = |c: usize| {
@@ -268,27 +336,16 @@ pub fn estimate_cb(layout: &Layout, sample: &Sample, how: &CbSem, progress: &Pro
         let (n, own, all) = (block.rows as f64, (0..block.rows).map(|i| block[(i, i)]).sum::<f64>(), (0..block.rows).map(|i| block.row(i).iter().sum::<f64>()).sum::<f64>());
         if block.rows < 2 { 1.0 } else { n / (n - 1.0) * (1.0 - own / all) }
     };
-
-    let null = nothing(&known);
-    let apart = Mat::from_fn(layout.variables.len(), layout.variables.len(), |i, j| if i == j { known.covariances[(i, i)] } else { 0.0 });
-    let moments = layout.moments() as f64;
-    let means = |m: &'_ [f64]| layout.means.then(|| m.to_vec());
-    let (own, same) = (means(&state.implied_means), means(&known.means));
-    let trouble = "The fit can't be worked out, as the implied covariances contradict each other.";
-    let fit = judge(&known, &Implied { covariances: &state.implied, means: own.as_deref(), parameters: layout.free as f64, moments }, null).ok_or(trouble)?;
-    let nothing = judge(&known, &Implied { covariances: &apart, means: same.as_deref(), parameters: moments - null[1], moments }, null).ok_or(trouble)?;
-    progress.check()?;
-
-    let slopes = state.slopes(&known, layout.means);
     let scoring = Mat::from_fn(k, layout.variables.len(), |c, v| state.with[(v, c)]).times(&state.inverse());
     let mut out = CbEstimate {
-        rounds,
-        began: (0..layout.numbers.len()).map(|i| layout.value(&began, i)).collect(),
-        total: table(0),
-        indirect: table(squares),
-        specific: (0..chains).map(|i| at(first + 2 * squares + i, second + 2 * squares + i)).collect(),
-        r2: layout.r2(&state),
-        item_r2: layout.all_r2(&state),
+        rounds: core.rounds,
+        began: (0..layout.numbers.len()).map(|i| layout.value(&core.began, i)).collect(),
+        total,
+        indirect,
+        specific,
+        slopes,
+        r2: layout.r2(state),
+        item_r2: layout.all_r2(state),
         correlations: Mat::from_fn(k, k, |a, b| if a == b { 1.0 } else { covariances[(a, b)] / (root[a] * root[b]) }),
         covariances,
         means: state.centres[..k].to_vec(),
@@ -298,9 +355,11 @@ pub fn estimate_cb(layout: &Layout, sample: &Sample, how: &CbSem, progress: &Pro
         ave: over(&|c| ave(&loadings[c])),
         loadings,
         htmt: htmt(&layout.items, &layout.reflective, &sample.correlations),
-        fit: [fit, nothing],
-        residuals: layout.residuals(&known, &state, &certain),
-        changes: layout.changes(&known, &state, &slopes, &certain, how.changes_from),
+        fit,
+        cases: sample.cases,
+        chi2: known.counts * state.off,
+        residuals: layout.residuals(sides, core, group),
+        changes: layout.changes(sides, core, group, how.changes_from),
         mardia: mardia(sample, progress)?,
         scoring,
         observed: known.covariances.clone(),
@@ -310,12 +369,13 @@ pub fn estimate_cb(layout: &Layout, sample: &Sample, how: &CbSem, progress: &Pro
         implied: state.implied.clone(),
         numbers,
     };
-    out.notes = notes(layout, sample, &out);
+    out.notes = notes(sides, group, sample, &out);
     Ok(out)
 }
 
 /// What a person should know before they trust these results.
-fn notes(layout: &Layout, sample: &Sample, e: &CbEstimate) -> Vec<String> {
+fn notes(sides: &Sides, group: usize, sample: &Sample, e: &CbEstimate) -> Vec<String> {
+    let layout = &sides.layouts[group];
     let mut all = Vec::new();
     let below = |variance: bool| {
         let of = |(n, v): (&super::Number, &Estimated)| match n.spot {
@@ -341,8 +401,8 @@ fn notes(layout: &Layout, sample: &Sample, e: &CbEstimate) -> Vec<String> {
     if !sample.has_rows() && sample.deviations.iter().all(|d| *d == 1.0) {
         all.push("This is a correlation matrix. Standardized results and the fit are right, but standard errors and unstandardized results are for standardized indicators.".into());
     }
-    if (sample.cases as f64) < 5.0 * layout.free as f64 {
-        all.push(format!("There are only {:.1} rows for each number that was estimated. With fewer than 5, results can be far off.", sample.cases as f64 / layout.free as f64));
+    if group == 0 && sides.cases() < 5.0 * layout.free as f64 {
+        all.push(format!("There are only {:.1} rows for each number that was estimated. With fewer than 5, results can be far off.", sides.cases() / layout.free as f64));
     }
     all
 }
@@ -362,7 +422,8 @@ pub fn factor_scores(layout: &Layout, sample: &Sample, estimate: &CbEstimate) ->
 }
 
 /// Begins where another sample ended.
-pub(crate) fn solve_from(layout: &Layout, known: &Known, how: &CbSem, from: &[f64]) -> Option<Solved> {
+pub(crate) fn solve_from(sides: &Sides, how: &CbSem, from: &[f64]) -> Option<Solved> {
     let rounds = how.iterations.min(200);
-    climb(layout, known, from, rounds, how.stop.min(5)).ok().or_else(|| climb(layout, known, &layout.begin(known, Start::Data, true), rounds, how.stop.min(5)).ok())
+    let stop = how.stop.min(5);
+    climb(sides, from, rounds, stop).ok().or_else(|| climb(sides, &begin(sides, Start::Data, true), rounds, stop).ok())
 }

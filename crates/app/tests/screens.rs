@@ -250,6 +250,60 @@ const SCREENS: &[Screen] = &[
         theory(h);
         run(h, "open_dialog", json!({ "dialog": "bootstrap_cbsem" }));
     }),
+    ("calculate a moderated cb-sem", |h| {
+        theory(h);
+        run(h, "add_moderators", json!({ "moderations": [{ "from": "SAT", "to": "LOY", "moderators": ["SWITCH"] }] }));
+        run(h, "open_dialog", json!({ "dialog": "estimate_cbsem" }));
+    }),
+    ("results of a moderated cb-sem", |h| {
+        theory(h);
+        run(h, "add_moderators", json!({ "moderations": [{ "from": "SAT", "to": "LOY", "moderators": ["SWITCH"] }] }));
+        run(h, "estimate_cbsem", json!({ "estimator": "mlr" }));
+    }),
+    ("model fit of another estimator", |h| {
+        theory(h);
+        run(h, "estimate_cbsem", json!({ "estimator": "mlmv" }));
+        run(h, "open_results", json!({ "section": "Model fit" }));
+    }),
+    ("steps of invariance", |h| {
+        invariant(h);
+        run(h, "open_results", json!({ "section": "Measurement invariance" }));
+    }),
+    ("what differs between groups", |h| {
+        invariant(h);
+        run(h, "open_results", json!({ "section": "What differs" }));
+    }),
+    ("cb-sem in two groups", |h| {
+        theory(h);
+        let two = two_groups_of(h, "Theory");
+        run(h, "compare_cbsem_groups", json!({ "groups": two, "level": "weak" }));
+    }),
+    ("paths in two groups", |h| {
+        theory(h);
+        let two = two_groups_of(h, "Theory");
+        run(h, "compare_cbsem_groups", json!({ "groups": two, "level": "weak" }));
+        run(h, "open_results", json!({ "section": "Path coefficients" }));
+    }),
+    ("fit of two models", |h| {
+        two_theories(h);
+        run(h, "compare_cbsem_models", json!({ "model": "Theory", "with": "Simpler" }));
+        run(h, "open_results", json!({ "section": "Which model fits better" }));
+    }),
+    ("test invariance", |h| {
+        theory(h);
+        two_groups_of(h, "Theory");
+        run(h, "open_dialog", json!({ "dialog": "test_invariance" }));
+    }),
+    ("compare groups with cb-sem", |h| {
+        theory(h);
+        two_groups_of(h, "Theory");
+        run(h, "open_dialog", json!({ "dialog": "compare_cbsem_groups" }));
+    }),
+    ("compare models with cb-sem", |h| {
+        two_theories(h);
+        run(h, "open_dialog", json!({ "dialog": "compare_cbsem_models" }));
+        press(h, "More settings");
+    }),
     ("calculate", |h| of_model(h, "estimate_pls")),
     ("calculate bootstrapping", |h| of_model(h, "bootstrap_pls")),
     ("calculate a model to fix", |h| {
@@ -547,10 +601,27 @@ fn two_models(h: &mut Headless) {
     run(h, "delete_from_model", json!({ "parts": { "paths": [{ "from": "TRUST", "to": "LOY" }] } }));
 }
 
-/// Two groups of which nobody is in both.
+/// The covariance-based model, and one with a path less.
+fn two_theories(h: &mut Headless) {
+    theory(h);
+    run(h, "copy_model", json!({ "name": "Simpler" }));
+    run(h, "delete_from_model", json!({ "parts": { "paths": [{ "from": "TRUST", "to": "LOY" }] } }));
+}
+
+fn invariant(h: &mut Headless) {
+    theory(h);
+    let two = two_groups_of(h, "Theory");
+    run(h, "test_invariance", json!({ "groups": two, "measurement_only": true }));
+}
+
 fn two_groups(h: &mut Headless) -> Vec<String> {
+    two_groups_of(h, "Loyalty")
+}
+
+/// Two groups of which nobody is in both, with this model in front.
+fn two_groups_of(h: &mut Headless, model: &str) -> Vec<String> {
     run(h, "make_groups", json!({ "data": "Simulated survey", "variables": ["customer"] }));
-    run(h, "open_model", json!({ "model": "Loyalty" }));
+    run(h, "open_model", json!({ "model": model }));
     groups(h).into_iter().filter(|g| g.starts_with("customer")).collect()
 }
 

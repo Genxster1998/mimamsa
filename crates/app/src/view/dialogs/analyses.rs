@@ -2,7 +2,7 @@
 //! constructs of higher order, and for segments.
 
 use mimamsa_data::{Gaps, count, grouped};
-use mimamsa_model::{Kind, Measurement};
+use mimamsa_model::Measurement;
 use mimamsa_stats::{Bootstrap, Fimix, Permutation, Pls, Pos, Predict, Units};
 use mimamsa_ui::{self as ui, Status, space};
 use serde_json::{Value, json};
@@ -54,7 +54,7 @@ pub(crate) struct Draft {
 }
 
 /// The window for results of this kind.
-fn window_of(analysis: &Analysis) -> Dialog {
+pub(super) fn window_of(analysis: &Analysis) -> Dialog {
     match analysis {
         Analysis::Predict(_) => Dialog::PredictPls,
         Analysis::Compare { .. } => Dialog::CompareModels,
@@ -66,6 +66,9 @@ fn window_of(analysis: &Analysis) -> Dialog {
         Analysis::Tetrads => Dialog::TestTetrads,
         Analysis::Components { .. } => Dialog::FindComponents,
         Analysis::Blindfold { .. } => Dialog::BlindfoldPls,
+        Analysis::Groups { .. } => Dialog::CompareCbsemGroups,
+        Analysis::Invariance { .. } => Dialog::TestInvariance,
+        Analysis::Fit { .. } => Dialog::CompareCbsemModels,
     }
 }
 
@@ -165,7 +168,8 @@ impl App {
             Some(Analysis::Pos(p)) => (seed, d.depth, d.pos) = (p.seed, p.depth.map_or_else(String::new, |n| n.to_string()), p),
             Some(Analysis::Components { keep }) => d.keep = keep,
             Some(Analysis::Blindfold { distance }) => d.distance = distance,
-            Some(Analysis::Tetrads) | None => {}
+            // Those of CB-SEM have windows of their own.
+            Some(Analysis::Tetrads | Analysis::Groups { .. } | Analysis::Invariance { .. } | Analysis::Fit { .. }) | None => {}
         }
         // What is gone can't be chosen any more.
         for (i, name) in d.groups.iter_mut().enumerate() {
@@ -224,26 +228,11 @@ impl App {
         let explained: Vec<String> = set.model.constructs.iter().map(|c| c.name.clone()).filter(|c| set.model.paths.iter().any(|p| p.to == *c)).collect();
         match dialog {
             Dialog::PredictPls | Dialog::CompareModels => {
-                let mut lacks = None;
-                if dialog == Dialog::CompareModels {
-                    let others: Vec<String> =
-                        self.project.iter().flat_map(|p| &p.document.models).filter(|m| m.id != set.id && m.data == set.data && m.model.kind == Kind::PlsSem).map(|m| m.name.clone()).collect();
-                    if !others.contains(&d.with) {
-                        d.with = others.first().cloned().unwrap_or_default();
-                    }
-                    if others.is_empty() {
-                        ui::notice_small(ui, Status::Info, "There is no other PLS-SEM model of this data yet. Copy this model, and change the copy.");
-                        ui.add_space(space::S);
-                        if ui.button(ui::icons::with(actions::COPY_MODEL.icon, actions::COPY_MODEL.title)).clicked() {
-                            self.ask("copy_model", json!({ "model": set.name }));
-                        }
-                        lacks = Some("Another model is needed.".into());
-                    } else {
-                        ui::setting_row(ui, "Compare with", Some("A model of the same data. Both need a construct that paths lead to, measured in the same way."), |ui| {
-                            one_of(ui, "Compare with", &mut d.with, &others)
-                        });
-                    }
-                }
+                let lacks = if dialog == Dialog::CompareModels {
+                    self.rival(ui, set, &mut d.with, "A model of the same data. Both need a construct that paths lead to, measured in the same way.")
+                } else {
+                    None
+                };
                 ui::setting_row(ui, "Folds", Some("Into how many parts the rows are split. Each part is predicted by a model of all others."), |ui| {
                     ui.add(ui::Number::new(&mut d.predict.folds).range(2..=1000).width(ui::width::NUM_MD).name("Folds"));
                 });
@@ -351,20 +340,49 @@ impl App {
         }
     }
 
+    /// Chooses another model to compare with. Says what is still missing.
+    pub(super) fn rival(&mut self, ui: &mut egui::Ui, set: &ModelSet, with: &mut String, about: &str) -> Option<String> {
+        let kind = set.model.kind;
+        let others: Vec<String> = self.project.iter().flat_map(|p| &p.document.models).filter(|m| m.id != set.id && m.data == set.data && m.model.kind == kind).map(|m| m.name.clone()).collect();
+        if !others.contains(with) {
+            *with = others.first().cloned().unwrap_or_default();
+        }
+        if !others.is_empty() {
+            ui::setting_row(ui, "Compare with", Some(about), |ui| one_of(ui, "Compare with", with, &others));
+            return None;
+        }
+        ui::notice_small(ui, Status::Info, &format!("There is no other {} model of this data yet. Copy this model, and change the copy.", kind.name()));
+        ui.add_space(space::S);
+        if ui.button(ui::icons::with(actions::COPY_MODEL.icon, actions::COPY_MODEL.title)).clicked() {
+            self.ask("copy_model", json!({ "model": set.name }));
+        }
+        Some("Another model is needed.".into())
+    }
+
+    /// The names of the groups in the model's data, if they can be compared.
+    /// Otherwise says what is missing.
+    pub(super) fn groups_to_compare(&mut self, ui: &mut egui::Ui, set: &ModelSet) -> Result<Vec<String>, String> {
+        let data = set.data.and_then(|id| self.set(id).ok()).filter(|d| !d.is_matrix());
+        let Some(data) = data else { return Err("A matrix has no groups of people.".into()) };
+        let names: Vec<String> = data.groups().iter().map(|g| g.name.clone()).collect();
+        if names.len() > 1 {
+            return Ok(names);
+        }
+        ui::notice_small(ui, Status::Info, "The data needs at least two groups. Make them from the answers to a variable, such as the region.");
+        ui.add_space(space::S);
+        if ui.button(ui::icons::with("users", "Open the groups")).clicked() {
+            let data = data.name.clone();
+            self.ask("open_data", json!({ "data": data, "page": "groups" }));
+        }
+        Err("Two groups are needed.".into())
+    }
+
     /// Chooses two groups of the model's data.
     fn two_groups(&mut self, ui: &mut egui::Ui, set: &ModelSet, d: &mut Draft) -> Option<String> {
-        let data = set.data.and_then(|id| self.set(id).ok()).filter(|d| !d.is_matrix());
-        let Some(data) = data else { return Some("A matrix has no groups of people.".into()) };
-        let names: Vec<String> = data.groups().iter().map(|g| g.name.clone()).collect();
-        if names.len() < 2 {
-            ui::notice_small(ui, Status::Info, "The data needs at least two groups. Make them from the answers to a variable, such as the region.");
-            ui.add_space(space::S);
-            if ui.button(ui::icons::with("users", "Open the groups")).clicked() {
-                let data = data.name.clone();
-                self.ask("open_data", json!({ "data": data, "page": "groups" }));
-            }
-            return Some("Two groups are needed.".into());
-        }
+        let names = match self.groups_to_compare(ui, set) {
+            Ok(names) => names,
+            Err(lacks) => return Some(lacks),
+        };
         for (i, (name, about)) in [("First group", None), ("Second group", Some("Nobody may be in both."))].into_iter().enumerate() {
             ui::setting_row(ui, name, about, |ui| one_of(ui, name, &mut d.groups[i], &names));
         }

@@ -14,6 +14,7 @@ mod parts;
 mod pls;
 mod predict;
 mod segments;
+mod together;
 
 use mimamsa_data::Rows;
 use mimamsa_model::{Model, Numbers, Point};
@@ -30,6 +31,7 @@ pub use parts::About;
 pub use pls::{bootstrap_report, pls_report, rows_for};
 pub use predict::{predict_report, versus_report};
 pub use segments::{fimix_report, pos_report};
+pub use together::{cb_groups_report, fit_report, invariance_report};
 
 /// Later versions that write reports older ones can't read count this up.
 pub const FORMAT: u32 = 2;

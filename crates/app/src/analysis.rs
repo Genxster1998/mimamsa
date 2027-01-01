@@ -1,21 +1,24 @@
-//! What can be worked out from a PLS-SEM model beyond its own results, such as
-//! predictions or segments: how each method is set up, and how it runs.
+//! What can be worked out from a model beyond its own results, such as
+//! predictions or segments: how each method is set up, and how those that
+//! build on PLS-SEM run. Those of CB-SEM do so in `together.rs`.
 
 use std::hash::{BuildHasher, Hasher};
 use std::sync::Arc;
 
-use mimamsa_data::{Condition, Data, Group, Progress, Rows, count, describe_all, matching};
-use mimamsa_model::{Kind, Model};
+use mimamsa_data::{Condition, Data, Group, Progress, Rows, describe_all};
+use mimamsa_model::{Kind, Model, Param};
 use mimamsa_report::{About, Report, blindfold_report, components_report, fimix_report, ipma_report, multigroup_report, permutation_report, pos_report, predict_report, tetrads_report, versus_report};
 use mimamsa_stats::{
-    Bootstrap, Estimate, Fimix, Mat, Permutation, Plan, Pls, Pos, Predict, Sample, Units, blindfold, components, estimate, fimix, ipma, multigroup, permute, pos, predict, predict_both, tetrads,
+    Alike, Bootstrap, Estimate, Fimix, Mat, Permutation, Plan, Pls, Pos, Predict, Sample, Units, blindfold, components, estimate, fimix, ipma, multigroup, permute, pos, predict, predict_both, tetrads,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::project::{Calculation, MATRIX};
 use crate::results::{Source, sampled};
+use crate::together::apart;
 
-/// A method that builds on a PLS-SEM model, with its settings.
+/// A method that builds on a model, with its settings. The last ones are for
+/// CB-SEM, and all others for PLS-SEM.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Analysis {
@@ -56,6 +59,26 @@ pub enum Analysis {
     Blindfold {
         distance: u32,
     },
+    /// Two or more groups in one model, which share some of its numbers.
+    Groups {
+        groups: Vec<Group>,
+        #[serde(default)]
+        alike: Alike,
+    },
+    /// Whether groups measure constructs in the same way, step by step.
+    Invariance {
+        groups: Vec<Group>,
+        /// Goes on to error variances.
+        #[serde(default)]
+        strict: bool,
+        /// Numbers that differ all the same.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        except: Vec<Param>,
+    },
+    /// Which of two models fits better. The other one is known by its name.
+    Fit {
+        with: String,
+    },
 }
 
 impl Analysis {
@@ -72,29 +95,39 @@ impl Analysis {
             Self::Tetrads => "Tetrad analysis",
             Self::Components { .. } => "Principal components",
             Self::Blindfold { .. } => "Blindfolding",
+            Self::Groups { .. } => "Multigroup CB-SEM",
+            Self::Invariance { .. } => "Measurement invariance",
+            Self::Fit { .. } => "Comparison of fit",
         }
     }
 
-    pub fn groups(&self) -> Option<&[Group; 2]> {
+    /// The groups that it compares, if it does.
+    pub fn groups(&self) -> &[Group] {
         match self {
-            Self::Permutation { groups, .. } | Self::Multigroup { groups } => Some(groups),
-            _ => None,
+            Self::Permutation { groups, .. } | Self::Multigroup { groups } => groups,
+            Self::Groups { groups, .. } | Self::Invariance { groups, .. } => groups,
+            _ => &[],
         }
     }
 
     /// The name of the other model that it needs.
     pub fn other(&self) -> Option<&str> {
-        if let Self::Compare { with, .. } = self { Some(with) } else { None }
+        if let Self::Compare { with, .. } | Self::Fit { with } = self { Some(with) } else { None }
     }
 
     /// Whether it is over soon, however many rows there are.
     pub fn is_short(&self) -> bool {
-        matches!(self, Self::Importance { .. } | Self::Components { .. } | Self::Blindfold { .. })
+        matches!(self, Self::Importance { .. } | Self::Components { .. } | Self::Blindfold { .. }) || self.is_covariance_based()
+    }
+
+    /// Whether it builds on CB-SEM.
+    pub fn is_covariance_based(&self) -> bool {
+        matches!(self, Self::Groups { .. } | Self::Invariance { .. } | Self::Fit { .. })
     }
 
     /// Whether it makes sense for models of this kind.
     pub fn fits(&self, kind: Kind) -> bool {
-        kind == Kind::PlsSem || matches!(self, Self::Components { .. })
+        matches!(self, Self::Components { .. }) || self.is_covariance_based() == (kind == Kind::CbSem)
     }
 
     /// Whether it can use consistent PLS-SEM, and scores in other units.
@@ -110,6 +143,7 @@ impl Analysis {
         };
         let predict = |p: &Predict| within("The number of folds", p.folds, 2, 1000).and_then(|()| within("The number of repetitions", p.repeats, 1, 100));
         match self {
+            Self::Groups { groups, .. } | Self::Invariance { groups, .. } if groups.len() < 2 => Err("Choose two or more groups.".into()),
             Self::Predict(p) | Self::Compare { predict: p, .. } => predict(p),
             Self::Permutation { settings, .. } => within("The number of permutations", settings.samples, 100, 100_000).and_then(|()| level(settings.level)),
             Self::Importance { range: Some([low, high]), .. } if !(low.is_finite() && high.is_finite() && low < high) => Err("The highest possible answer has to be above the lowest one.".into()),
@@ -160,20 +194,10 @@ struct Two {
 
 impl Two {
     fn new(data: &Data, groups: &[Group; 2], conditions: &[Condition], progress: &Progress) -> Result<Self, String> {
-        let rows = |group: &Group| -> Result<Vec<u32>, String> {
-            let all: Vec<Condition> = conditions.iter().chain(&group.conditions).cloned().collect();
-            let rows = matching(data, &all, progress)?;
-            if rows.is_empty() { Err(format!("No row is in {}.", group.name)) } else { Ok((0..rows.len()).map(|i| rows.at(i) as u32).collect()) }
-        };
-        let each = [rows(&groups[0])?, rows(&groups[1])?];
-        let mut both: Vec<u32> = each.concat();
+        let [a, b] = apart(data, groups, conditions, progress)?.try_into().map_err(|_| "Two groups are needed.")?;
+        let mut both = [a.as_slice(), &b].concat();
         both.sort_unstable();
-        let all = both.len();
-        both.dedup();
-        if both.len() < all {
-            return Err(format!("{} in both {} and {}. Choose groups that don't overlap.", count(all - both.len(), "row is", "rows are"), groups[0].name, groups[1].name));
-        }
-        Ok(Self { both: Rows::These(Arc::new(both)), each })
+        Ok(Self { both: Rows::These(Arc::new(both)), each: [a, b] })
     }
 
     fn sample(&self, which: Option<usize>, data: &Data, variables: &[String], how: &Pls, progress: &Progress) -> Result<Sample, String> {
@@ -208,7 +232,7 @@ pub(crate) fn work_out(about: &About, model: &Model, method: &Method, source: &S
     let (plan, pls) = (&method.plans[0], &how.pls);
     let seed = |given: Option<u64>| given.unwrap_or_else(any_seed);
     let bootstrap = || how.bootstrap.clone().unwrap_or_default();
-    if let Some(groups) = analysis.groups() {
+    if let Analysis::Permutation { groups, .. } | Analysis::Multigroup { groups } = analysis {
         let Source::Rows(data) = source else { return Err(MATRIX.into()) };
         let two = Two::new(data, groups, &how.conditions, progress)?;
         let names = [groups[0].name.clone(), groups[1].name.clone()];
@@ -283,6 +307,6 @@ pub(crate) fn work_out(about: &About, model: &Model, method: &Method, source: &S
             let found = blindfold(plan, &sample, &plain, *distance as usize, progress)?;
             blindfold_report(about, model, plan, &sample, &plain, *distance, &whole(plan)?, &found)
         }
-        Analysis::Permutation { .. } | Analysis::Multigroup { .. } => return Err("Two groups are needed.".into()),
+        _ => return Err("There is nothing to work out.".into()),
     })
 }

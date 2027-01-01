@@ -17,6 +17,7 @@ use crate::project::{Calculation, Kept, MATRIX, ModelSet, NO_RESULT, ResultSet};
 use crate::settings::View;
 use crate::stages::add_variables;
 use crate::tabs::{Page, Which};
+use crate::together::{self, Together};
 
 /// What the model with its results is called among the sections.
 pub const MODEL: &str = "Model";
@@ -67,12 +68,15 @@ enum Task {
     CbSem(Layout),
     /// What builds on a PLS-SEM model.
     More(Method),
+    /// What builds on a CB-SEM model.
+    Together(Together),
 }
 
 impl Task {
     /// `other` is the model that this one is compared with.
     fn new(model: &Model, other: Option<&Model>, how: &Calculation) -> Result<Self, String> {
         match (&how.cbsem, &how.analysis) {
+            (cb, Some(analysis)) if analysis.is_covariance_based() => Together::new(model, other, &cb.clone().unwrap_or_default(), analysis).map(Self::Together),
             (_, Some(_)) => Method::new(model, other).map(Self::More),
             (Some(cb), _) => Layout::new(model, cb).map(Self::CbSem),
             (None, _) => Plan::new(model).map(Self::Pls),
@@ -84,15 +88,23 @@ impl Task {
             Self::Pls(plan) => &plan.variables,
             Self::CbSem(layout) => &layout.variables,
             Self::More(method) => &method.variables,
+            Self::Together(together) => together.variables(),
         }
+    }
+
+    /// The answers that it is made from.
+    fn sample(&self, source: &Source, how: &Calculation, progress: &Progress) -> Result<Sample, String> {
+        if let Self::CbSem(layout) = self { sampled_cb(layout, source, how, progress) } else { sampled(self.variables(), source, how, progress) }
     }
 
     /// Those that get scores.
     fn constructs(&self) -> &[String] {
         match self {
             Self::Pls(plan) => &plan.names,
-            Self::CbSem(layout) => &layout.names[..layout.constructs],
+            // Products come after the constructs of the model itself.
+            Self::CbSem(layout) => &layout.names[..(0..layout.constructs).take_while(|c| !layout.is_product(*c)).count()],
             Self::More(method) => &method.plans[0].names,
+            Self::Together(_) => &[],
         }
     }
 }
@@ -279,7 +291,7 @@ impl App {
             return Err(format!("{name} can't be compared with itself. Choose another model."));
         }
         if other.model.kind != set.model.kind || other.data != set.data {
-            return Err(format!("{} and {name} can only be compared if both are PLS-SEM models of the same data.", set.name));
+            return Err(format!("{} and {name} can only be compared if both are {} models of the same data.", set.name, set.model.kind.name()));
         }
         self.complete(&other)?;
         Ok(other.model)
@@ -356,15 +368,29 @@ pub(crate) fn sampled(variables: &[String], source: &Source, how: &Calculation, 
     }
 }
 
-fn work_out(about: &About, model: &Model, task: &Task, source: &Source, how: &Calculation, progress: &Progress) -> Result<Report, String> {
-    if let (Task::More(method), Some(analysis)) = (task, &how.analysis) {
-        return analysis::work_out(about, model, method, source, how, analysis, progress);
+/// The same for a CB-SEM model, with the products that its moderators need.
+pub(crate) fn sampled_cb(layout: &Layout, source: &Source, how: &Calculation, progress: &Progress) -> Result<Sample, String> {
+    let Source::Rows(data) = source else { return sampled(&layout.variables, source, how, progress) };
+    if layout.times.is_empty() {
+        return sampled(&layout.variables, source, how, progress);
     }
-    let sample = sampled(task.variables(), source, how, progress)?;
+    let missing = how.cbsem.as_ref().map(|cb| cb.missing).unwrap_or_default();
+    let rows = matching(data, &how.conditions, progress)?;
+    let data = layout.data(data, std::slice::from_ref(&rows), missing, progress)?;
+    Sample::new(&data, &rows, &layout.variables, missing, progress)
+}
+
+fn work_out(about: &About, model: &Model, task: &Task, source: &Source, how: &Calculation, progress: &Progress) -> Result<Report, String> {
+    match (task, &how.analysis) {
+        (Task::More(method), Some(analysis)) => return analysis::work_out(about, model, method, source, how, analysis, progress),
+        (Task::Together(together), Some(analysis)) => return together::work_out(about, model, together, source, how, analysis, progress),
+        _ => {}
+    }
+    let sample = task.sample(source, how, progress)?;
     progress.check()?;
     let drawn = how.bootstrap.as_ref().map(|settings| (settings, settings.seed.unwrap_or_else(any_seed)));
     Ok(match task {
-        Task::More(_) => return Err("There is nothing to work out.".into()),
+        Task::More(_) | Task::Together(_) => return Err("There is nothing to work out.".into()),
         Task::Pls(plan) => {
             let found = estimate(plan, &sample, &how.pls)?;
             match drawn {
@@ -391,9 +417,9 @@ fn work_out(about: &About, model: &Model, task: &Task, source: &Source, how: &Ca
 
 /// The scores as new variables. Rows that weren't used have none.
 fn scored(data: &Arc<Data>, task: &Task, set: &ResultSet, progress: &Progress) -> Result<(Vec<Variable>, Vec<Column>), String> {
-    let sample = sampled(task.variables(), &Source::Rows(data.clone()), &set.how, progress)?;
+    let sample = task.sample(&Source::Rows(data.clone()), &set.how, progress)?;
     let all_scores = match task {
-        Task::More(_) => return Err("These results have no scores.".into()),
+        Task::More(_) | Task::Together(_) => return Err("These results have no scores.".into()),
         Task::Pls(plan) => scores(plan, &sample, set.how.pls.units, &estimate(plan, &sample, &set.how.pls)?)?,
         Task::CbSem(layout) => factor_scores(layout, &sample, &estimate_cb(layout, &sample, &set.how.cbsem.clone().unwrap_or_default(), progress)?)?,
     };

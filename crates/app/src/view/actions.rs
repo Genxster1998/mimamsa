@@ -35,6 +35,8 @@ pub(crate) enum Needs {
     Calculated,
     /// The same with a model for PLS-SEM.
     PlsSem,
+    /// The same with a model for CB-SEM.
+    Invariance,
     /// The same with a construct that stands for others.
     Higher,
     /// A model for PLS-SEM that is in front.
@@ -193,12 +195,32 @@ pub(crate) const BOOTSTRAP: Action = Action {
 const METHOD: Action = Action { needs: Needs::PlsSem, ..PLAIN };
 pub(crate) const PREDICT: Action =
     Action { icon: "telescope", title: "PLSpredict and CVPAT", also: "out-of-sample prediction predictive power q2 folds cross-validation", runs: |_| dialog("predict_pls"), ..METHOD };
-pub(crate) const COMPARE_MODELS: Action =
-    Action { icon: "scale", title: "Compare with another model", also: "model comparison selection bic aic akaike cvpat better", runs: |_| dialog("compare_models"), ..METHOD };
+pub(crate) const COMPARE_MODELS: Action = Action {
+    icon: "scale",
+    title: "Compare with another model",
+    also: "model comparison selection bic aic akaike cvpat better fit chi-square difference test nested",
+    needs: Needs::Calculated,
+    runs: |app| dialog(if covariance_based(app) { "compare_cbsem_models" } else { "compare_models" }),
+    ..PLAIN
+};
 pub(crate) const PERMUTE: Action =
     Action { icon: "shuffle", title: "Permutation test and MICOM", also: "compare groups measurement invariance difference", runs: |_| dialog("permute_groups"), ..METHOD };
-pub(crate) const MULTIGROUP: Action =
-    Action { icon: "git-compare", title: "Multigroup analysis (MGA)", also: "compare groups difference henseler parametric welch", runs: |_| dialog("compare_groups"), ..METHOD };
+pub(crate) const INVARIANCE: Action = Action {
+    icon: "ruler",
+    title: "Measurement invariance",
+    also: "compare groups configural weak metric strong scalar strict partial equal loadings intercepts",
+    needs: Needs::Invariance,
+    runs: |_| dialog("test_invariance"),
+    ..PLAIN
+};
+pub(crate) const MULTIGROUP: Action = Action {
+    icon: "git-compare",
+    title: "Multigroup analysis (MGA)",
+    also: "compare groups difference henseler parametric welch cb-sem",
+    needs: Needs::Calculated,
+    runs: |app| dialog(if covariance_based(app) { "compare_cbsem_groups" } else { "compare_groups" }),
+    ..PLAIN
+};
 pub(crate) const IMPORTANCE: Action = Action { icon: "map", title: "Importance-performance map", also: "ipma priorities improve", runs: |_| dialog("map_importance"), ..METHOD };
 pub(crate) const FIMIX: Action =
     Action { icon: "chart-pie", title: "Segments with FIMIX-PLS", also: "finite mixture unobserved heterogeneity clusters latent classes", runs: |_| dialog("fimix_segments"), ..METHOD };
@@ -225,7 +247,7 @@ pub(crate) const MORE: Action = Action {
     icon: "flask-conical",
     title: "More calculations",
     needs: Needs::Calculated,
-    opens: &[&[&PREDICT, &COMPARE_MODELS], &[&PERMUTE, &MULTIGROUP], &[&IMPORTANCE], &[&FIMIX, &POS], &[&TETRADS, &COMPONENTS, &BLINDFOLD], &[&TWO_STAGES]],
+    opens: &[&[&PREDICT, &COMPARE_MODELS], &[&PERMUTE, &INVARIANCE, &MULTIGROUP], &[&IMPORTANCE], &[&FIMIX, &POS], &[&TETRADS, &COMPONENTS, &BLINDFOLD], &[&TWO_STAGES]],
     ..PLAIN
 };
 
@@ -235,9 +257,10 @@ pub(crate) fn made_by(how: &Calculation) -> &'static Action {
         None if how.bootstrap.is_some() => &BOOTSTRAP,
         None => &ESTIMATE,
         Some(Analysis::Predict(_)) => &PREDICT,
-        Some(Analysis::Compare { .. }) => &COMPARE_MODELS,
+        Some(Analysis::Compare { .. } | Analysis::Fit { .. }) => &COMPARE_MODELS,
         Some(Analysis::Permutation { .. }) => &PERMUTE,
-        Some(Analysis::Multigroup { .. }) => &MULTIGROUP,
+        Some(Analysis::Multigroup { .. } | Analysis::Groups { .. }) => &MULTIGROUP,
+        Some(Analysis::Invariance { .. }) => &INVARIANCE,
         Some(Analysis::Importance { .. }) => &IMPORTANCE,
         Some(Analysis::Fimix(_)) => &FIMIX,
         Some(Analysis::Pos(_)) => &POS,
@@ -314,6 +337,7 @@ pub(crate) const ALL: &[&Action] = &[
     &PREDICT,
     &COMPARE_MODELS,
     &PERMUTE,
+    &INVARIANCE,
     &MULTIGROUP,
     &IMPORTANCE,
     &FIMIX,
@@ -467,8 +491,9 @@ impl App {
             Needs::Tab if self.front.is_none() => Some("Open some data or a model first."),
             Needs::Results | Needs::Segments if self.binder().is_none() => Some("Open some results first."),
             Needs::Segments if !segments() => Some("These results have no segments. FIMIX-PLS and PLS-POS look for them."),
-            Needs::PlsSem | Needs::Higher if calculated().is_none() => Some("Open a model first."),
+            Needs::PlsSem | Needs::Higher | Needs::Invariance if calculated().is_none() => Some("Open a model first."),
             Needs::PlsSem | Needs::Higher if !calculated().is_some_and(pls) => Some("This is only for PLS-SEM models."),
+            Needs::Invariance if calculated().is_some_and(pls) => Some("This is only for CB-SEM models. For PLS-SEM models, the permutation test says it."),
             Needs::Higher if calculated().is_some_and(|m| m.higher().is_empty()) => Some("The model has no higher-order construct."),
             Needs::Calculated if self.to_calculate(&None).is_err() => Some("Open a model first."),
             Needs::Model | Needs::Constructs | Needs::Several | Needs::Picked | Needs::CbSem | Needs::PlsModel if model.is_none() => Some("Open a model first."),

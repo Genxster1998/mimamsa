@@ -154,10 +154,12 @@ fn a_covariance_based_model_is_made_in_one_go() {
     let changed = run.ask("change_model", json!({ "kind": "pls_sem" }));
     assert_eq!((&changed["constraints"], &changed["error_covariances"]), (&json!([]), &json!([])));
     assert!(run.fails("constrain_model", json!({ "constraints": [{ "of": sat1, "fixed": 1 }] })).contains("Only CB-SEM"));
-    // What it can't calculate yet is said.
+    // What it can't calculate is said.
     run.ask("undo", json!({}));
     let model = run.ask("add_moderators", json!({ "moderations": [{ "from": "QUAL", "to": "SAT", "moderators": ["PRICE"] }] }));
-    assert!(model["problems"].to_string().contains("moderators"), "{}", model["problems"]);
+    assert!(!model["problems"].to_string().contains("×"), "{}", model["problems"]);
+    let model = run.ask("change_constructs", json!({ "changes": [{ "constructs": ["PRICE"], "measurement": "formative" }] }));
+    assert!(model["problems"].to_string().contains("PRICE is formative, so QUAL × PRICE"), "{}", model["problems"]);
 }
 
 #[test]

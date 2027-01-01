@@ -4,10 +4,10 @@ use std::collections::HashMap;
 
 use mimamsa_data::{grouped, short};
 use mimamsa_model::{Covariance, ErrorCovariance, Model, Param};
-use mimamsa_stats::{Bootstrap, Bootstrapped, CbEstimate, CbFit, CbSem, Change, Estimated, Layout, Part, Reason, Role, Sample, Tested};
+use mimamsa_stats::{Bootstrap, Bootstrapped, CbEstimate, CbFit, CbFits, CbSem, Change, Estimated, Estimator, Layout, Part, Reason, Role, Sample, Tested};
 
 use crate::parts::{About, DETAILS, Judged, LARGE, QUALITY, RESULTS, bars, details, drawing, indicators, mark, missing, power_of_ten, row, section, table};
-use crate::{Cell, Column, FORMAT, Mark, Marks, Report, Row, Rule, Section, Table};
+use crate::{Cell, Chart, Column, FORMAT, Mark, Marks, Report, Row, Rule, Section, Table};
 
 /// 95% of all normally distributed numbers are this many deviations around their mean.
 const WIDE: f64 = 1.959_963_984_540_054;
@@ -17,16 +17,16 @@ const ARCS: usize = 15;
 const CHANGES: usize = 50;
 
 /// Everything that tables are made from.
-struct Made<'a> {
-    layout: &'a Layout,
-    model: &'a Model,
+pub(crate) struct Made<'a> {
+    pub layout: &'a Layout,
+    pub model: &'a Model,
     /// The place of each number among `Layout::numbers`.
     at: HashMap<Param, usize>,
 }
 
 /// Kinds of numbers that have a table of their own.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Path,
     Loading,
     Weight,
@@ -41,7 +41,7 @@ enum Kind {
     Intercept,
 }
 
-const KINDS: [(Kind, &str, &str, &str); 10] = [
+pub(crate) const KINDS: [(Kind, &str, &str, &str); 10] = [
     (Kind::Path, "Path coefficients", "path coefficients", "Path"),
     (Kind::Loading, "Outer loadings", "outer loadings", "Indicator"),
     (Kind::Weight, "Weights of formative indicators", "weights of formative indicators", "Indicator"),
@@ -55,7 +55,7 @@ const KINDS: [(Kind, &str, &str, &str); 10] = [
 ];
 
 impl<'a> Made<'a> {
-    fn new(layout: &'a Layout, model: &'a Model) -> Self {
+    pub fn new(layout: &'a Layout, model: &'a Model) -> Self {
         Self { layout, model, at: layout.numbers.iter().enumerate().map(|(i, n)| (n.of.sorted(), i)).collect() }
     }
 
@@ -78,7 +78,7 @@ impl<'a> Made<'a> {
     }
 
     /// The numbers of a kind, with a name that suits a table of them alone.
-    fn of(&self, kind: Kind) -> Vec<(String, usize)> {
+    pub fn of(&self, kind: Kind) -> Vec<(String, usize)> {
         let name = |n: &mimamsa_stats::Number| match &n.of {
             Param::Variance { construct } if self.model.is_explained(construct) => format!("{construct} (unexplained)"),
             Param::Variance { construct } | Param::Mean { construct } => construct.clone(),
@@ -88,16 +88,32 @@ impl<'a> Made<'a> {
         self.layout.numbers.iter().enumerate().filter(|(_, n)| self.kind(&n.of) == kind).map(|(i, n)| (name(n), i)).collect()
     }
 
-    fn arrow(&self, from: usize, to: usize) -> String {
+    pub fn arrow(&self, from: usize, to: usize) -> String {
         format!("{} → {}", self.layout.names[from], self.layout.names[to])
     }
 
-    fn chain(&self, at: usize) -> String {
+    pub fn chain(&self, at: usize) -> String {
         self.layout.chains[at].iter().map(|c| self.layout.names[*c].as_str()).collect::<Vec<_>>().join(" → ")
     }
 
+    /// A path whose strength depends on a construct.
+    pub fn slope(&self, at: usize) -> String {
+        let m = &self.layout.moderated[at];
+        if m.from == m.moderator { self.arrow(m.from, m.to) } else { format!("{}, moderated by {}", self.arrow(m.from, m.to), self.layout.names[m.moderator]) }
+    }
+
+    /// What `CbEstimate::slopes` has, one after the other.
+    pub fn slopes(&self) -> Vec<String> {
+        let each = |i: usize| {
+            let m = &self.layout.moderated[i];
+            let path = self.slope(i);
+            [self.arrow(m.product, m.to), format!("{path}, at −1 SD"), format!("{path}, at the mean"), format!("{path}, at +1 SD")]
+        };
+        (0..self.layout.moderated.len()).flat_map(each).collect()
+    }
+
     /// From where effects lead to where, in one or several steps.
-    fn reached(&self, only_indirect: bool) -> Vec<(usize, usize)> {
+    pub fn reached(&self, only_indirect: bool) -> Vec<(usize, usize)> {
         let (k, before) = (self.layout.constructs, &self.layout.before);
         let mut reach = vec![vec![false; k]; k];
         before.iter().enumerate().for_each(|(to, all)| all.iter().for_each(|from| reach[*from][to] = true));
@@ -114,10 +130,14 @@ impl<'a> Made<'a> {
 
     /// The model as it was calculated: with the covariances of constructs that
     /// are implied, and without paths that were left out.
-    fn drawn(&self) -> Option<Model> {
+    pub fn drawn(&self) -> Option<Model> {
         let mut m = self.model.clone();
+        if self.layout.moderated.is_empty() {
+            m.moderations.clear();
+        }
         m.paths.retain(|p| self.at.contains_key(&Param::Path { from: p.from.clone(), to: p.to.clone() }));
-        let known = |name: &String| self.layout.names[..self.layout.constructs].contains(name);
+        // Products aren't drawn as constructs.
+        let known = |name: &String| self.model.construct(name).is_some();
         let implied: Vec<Covariance> = self
             .layout
             .numbers
@@ -135,7 +155,7 @@ impl<'a> Made<'a> {
 
     /// What stands on the picture of the model: for each choice, a name and how
     /// to get a number, and maybe one in brackets.
-    fn marks(&self, m: &Model, constructs: Vec<Mark>, kinds: &[(&str, Of, Option<Of>)], between: usize) -> Marks {
+    pub fn marks(&self, m: &Model, constructs: Vec<Mark>, kinds: &[(&str, Of, Option<Of>)], between: usize) -> Marks {
         let of = |which: Of, of: Param| self.at.get(&of.sorted()).map(|i| which(*i)).filter(|v| v.is_finite());
         let one = |name: &str, value: Of, beside: Option<Of>, all: &[Param]| Mark {
             name: name.into(),
@@ -143,7 +163,8 @@ impl<'a> Made<'a> {
             beside: beside.map(|b| all.iter().map(|p| of(b, p.clone())).collect()),
         };
         let items = |of: &dyn Fn(&String, &String) -> Param| m.constructs.iter().flat_map(|c| c.indicators.iter().map(|i| of(&c.name, &i.name)).collect::<Vec<_>>()).collect::<Vec<_>>();
-        let paths: Vec<Param> = m.paths.iter().map(|p| Param::Path { from: p.from.clone(), to: p.to.clone() }).collect();
+        let products = self.layout.moderated.iter().map(|m| (self.layout.names[m.product].clone(), self.layout.names[m.to].clone()));
+        let paths: Vec<Param> = m.paths.iter().map(|p| (p.from.clone(), p.to.clone())).chain(products).map(|(from, to)| Param::Path { from, to }).collect();
         let arcs: Vec<Param> = m.covariances.iter().map(|c| Param::Covariance { a: c.a.clone(), b: c.b.clone() }).collect();
         let bows: Vec<Param> = m.error_covariances.iter().map(|c: &ErrorCovariance| Param::ErrorCovariance { a: c.a.clone(), b: c.b.clone() }).collect();
         let rests: Vec<Param> = m.constructs.iter().map(|c| Param::Variance { construct: c.name.clone() }).collect();
@@ -175,7 +196,7 @@ impl<'a> Made<'a> {
 }
 
 /// Gives something about the number at this place.
-type Of<'a> = &'a dyn Fn(usize) -> f64;
+pub(crate) type Of<'a> = &'a dyn Fn(usize) -> f64;
 
 /// Numbers with what can be said about them. The second table is about the
 /// standardized ones.
@@ -212,7 +233,7 @@ pub fn cbsem_report(about: &About, model: &Model, layout: &Layout, sample: &Samp
     let k = layout.constructs;
     let names = &layout.names[..k];
     let everyone: Vec<usize> = (0..k).collect();
-    let factors: Vec<usize> = (0..k).filter(|c| layout.reflective[*c] && !layout.items[*c].is_empty()).collect();
+    let factors: Vec<usize> = (0..k).filter(|c| layout.reflective[*c] && !layout.items[*c].is_empty() && !layout.is_product(*c)).collect();
     let explained: Vec<usize> = (0..k).filter(|c| layout.is_explained(*c)).collect();
     let mut sections = Vec::new();
     let of_kind = |kind: Kind| m.of(kind).into_iter().map(|(name, i)| (name, e.numbers[i])).collect::<Vec<_>>();
@@ -258,6 +279,7 @@ pub fn cbsem_report(about: &About, model: &Model, layout: &Layout, sample: &Samp
         s.charts.push(bars("Standardized total effects", standard(&all), None));
         sections.push(s);
     }
+    sections.extend(slopes(&m, e));
 
     let mut s = section(
         RESULTS,
@@ -302,37 +324,8 @@ pub fn cbsem_report(about: &About, model: &Model, layout: &Layout, sample: &Samp
     s.tables.iter_mut().filter(|t| t.of.is_empty()).for_each(|t| t.of = "Construct".into());
     sections.push(s);
 
-    let fit = &e.fit;
-    let mut s = section(
-        QUALITY,
-        "Model fit",
-        "How close the covariances that the model implies are to those in the data. The chi-square test asks whether the model fits exactly, which large samples nearly always deny. The other measures say how closely it fits. In the null model, nothing goes together.",
-    );
-    let each =
-        |name: &str, of: fn(&CbFit) -> f64, limit: &str| Row { name: name.into(), cells: vec![Cell::number(of(&fit[0])), Cell::number(of(&fit[1])), Cell::text(limit).filter(|_| !limit.is_empty())] };
-    let rows = vec![
-        each("Chi-square", |f| f.chi2, ""),
-        each("P value of chi-square", |f| f.p, "0.05 or more"),
-        each("Chi-square/df", |f| f.chi2 / f.freedom, "3 or less"),
-        each("RMSEA", |f| f.rmsea, "0.06 or less"),
-        each("RMSEA, lower end of 90%", |f| f.rmsea_range[0], ""),
-        each("RMSEA, upper end of 90%", |f| f.rmsea_range[1], "0.08 or less"),
-        each("P value of a close fit", |f| f.close, "0.05 or more"),
-        each("SRMR", |f| f.srmr, "0.08 or less"),
-        each("CFI", |f| f.cfi, "0.95 or more"),
-        each("TLI", |f| f.tli, "0.95 or more"),
-        each("NFI", |f| f.nfi, "0.90 or more"),
-        each("GFI", |f| f.gfi, "0.90 or more"),
-        each("AGFI", |f| f.agfi, "0.90 or more"),
-        each("PGFI", |f| f.pgfi, ""),
-        each("Log-likelihood", |f| f.log_likelihood, ""),
-        each("AIC", |f| f.aic, ""),
-        each("BIC", |f| f.bic, ""),
-        each("Sample-size adjusted BIC", |f| f.abic, ""),
-    ];
-    s.tables.push(table("Model fit", "Measure", vec![Column::new("Estimated model"), Column::new("Null model"), Column::new("A good fit")], rows));
-    let size = vec![row("Numbers that are estimated", fit.map(|f| f.parameters)), row("Degrees of freedom", fit.map(|f| f.freedom)), row("Rows", [sample.cases as f64; 2])];
-    s.tables.push(table("Size", "Count", vec![Column::whole("Estimated model"), Column::whole("Null model")], size));
+    let mut s = fitted(&e.fit, how.estimator);
+    s.tables.push(size(&e.fit, sample.cases));
     sections.push(s);
 
     let mut s = section(QUALITY, "R-square", "How much of a construct's variance the constructs that lead to it explain, and how much of an indicator's variance its constructs explain.");
@@ -381,7 +374,7 @@ pub fn cbsem_report(about: &About, model: &Model, layout: &Layout, sample: &Samp
         let mut s = section(
             QUALITY,
             "Normality",
-            "Whether the answers are normally distributed together (Mardia's test). Maximum likelihood supposes it. If they are far from it, such as with a z value above 5 for the kurtosis, chi-square is too large and standard errors are too small. Bootstrapping doesn't need it.",
+            "Whether the answers are normally distributed together (Mardia's test). Maximum likelihood and generalized least squares suppose it. If answers are far from it, such as with a z value above 5 for the kurtosis, chi-square is too large and standard errors are too small. Robust estimators such as MLM and MLR, and bootstrapping, don't need it.",
         );
         let columns = ["Value", "Test statistic", "Degrees of freedom", "P values"].map(Column::new).to_vec();
         let rows = vec![row("Skewness", [t.skewness, t.skewness_chi2, t.skewness_freedom, t.skewness_p]), row("Kurtosis", [t.kurtosis, t.kurtosis_z, f64::NAN, t.kurtosis_p])];
@@ -397,8 +390,8 @@ pub fn cbsem_report(about: &About, model: &Model, layout: &Layout, sample: &Samp
     sections.extend(covariances(&m, e));
 
     let mut notes = e.notes.clone();
-    if e.mardia.is_some_and(|t| t.kurtosis_z > 5.0) {
-        notes.push("The answers are far from normally distributed, so chi-square is likely too large and standard errors too small. Bootstrapping gives better ones.".into());
+    if matches!(how.estimator, Estimator::Ml | Estimator::Gls) && e.mardia.is_some_and(|t| t.kurtosis_z > 5.0) {
+        notes.push("The answers are far from normally distributed, so chi-square is likely too large and standard errors too small. A robust estimator such as MLM or MLR gives better ones, and so does bootstrapping.".into());
     }
     notes.extend(more(layout, sample));
 
@@ -437,10 +430,10 @@ fn more(layout: &Layout, sample: &Sample) -> Vec<String> {
     many.into_iter().chain(missing(sample)).collect()
 }
 
-fn settings(layout: &Layout, how: &CbSem) -> Vec<(&'static str, String)> {
+pub(crate) fn settings(layout: &Layout, how: &CbSem) -> Vec<(&'static str, String)> {
     let yes = |on: bool| if on { "Yes" } else { "No" }.to_string();
-    vec![
-        ("Estimator", "Maximum likelihood".into()),
+    let mut all = vec![
+        ("Estimator", how.estimator.name().into()),
         ("Model", if how.measurement_only { "Only how constructs are measured" } else { "The whole model" }.into()),
         ("Scale of constructs", how.scale.name().into()),
         ("Exogenous constructs covary", yes(how.correlate_exogenous || how.measurement_only)),
@@ -450,7 +443,132 @@ fn settings(layout: &Layout, how: &CbSem) -> Vec<(&'static str, String)> {
         ("Most rounds", grouped(how.iterations as usize)),
         ("Stop criterion", power_of_ten(how.stop)),
         ("Numbers that are estimated", grouped(layout.free)),
-    ]
+    ];
+    if !layout.times.is_empty() {
+        all.extend([
+            ("Products of indicators", how.products.name().into()),
+            ("Which are multiplied", if how.matched_products { "Matched pairs" } else { "Each with each" }.into()),
+            ("Errors of products covary", yes(how.correlate_products)),
+        ]);
+    }
+    all
+}
+
+/// How well a model fits.
+pub(crate) fn fitted(fit: &CbFits, estimator: Estimator) -> Section {
+    let mut s = section(
+        QUALITY,
+        "Model fit",
+        "How close the covariances that the model implies are to those in the data. The chi-square test asks whether the model fits exactly, which large samples nearly always deny. The other measures say how closely it fits. In the null model, nothing goes together.",
+    );
+    let columns = || vec![Column::new("Estimated model"), Column::new("Null model"), Column::new("A good fit")];
+    let line = |name: &str, values: [f64; 2], limit: &str| Row { name: name.into(), cells: vec![Cell::number(values[0]), Cell::number(values[1]), Cell::text(limit).filter(|_| !limit.is_empty())] };
+    let told = |rows: Vec<Row>| rows.into_iter().filter(|r| r.cells[..2].iter().any(Option::is_some)).collect::<Vec<_>>();
+    if let Some(scaled) = &fit.scaled {
+        s.about += &format!(" {} scales chi-square by how the answers are distributed. Report the scaled fit", estimator.short());
+        s.about += if scaled.robust.is_some() { ", and the robust RMSEA, CFI and TLI." } else { "." };
+        let each = |name: &str, of: fn(&CbFit) -> f64, limit: &str| line(name, [of(&scaled.fit[0]), of(&scaled.fit[1])], limit);
+        let mut rows = vec![
+            each("Chi-square", |f| f.chi2, ""),
+            line("Scaling factor", [0, 1].map(|i| scaled.scaling[i].factor), ""),
+            line("Shift", [0, 1].map(|i| Some(scaled.scaling[i].shift).filter(|s| *s != 0.0).unwrap_or(f64::NAN)), ""),
+            each("Degrees of freedom", |f| f.freedom, ""),
+            each("P value of chi-square", |f| f.p, "0.05 or more"),
+            each("Chi-square/df", |f| f.chi2 / f.freedom, "3 or less"),
+            each("RMSEA", |f| f.rmsea, "0.06 or less"),
+            each("RMSEA, lower end of 90%", |f| f.rmsea_range[0], ""),
+            each("RMSEA, upper end of 90%", |f| f.rmsea_range[1], "0.08 or less"),
+            each("P value of a close fit", |f| f.close, "0.05 or more"),
+            each("CFI", |f| f.cfi, "0.95 or more"),
+            each("TLI", |f| f.tli, "0.95 or more"),
+            each("NFI", |f| f.nfi, "0.90 or more"),
+        ];
+        if let Some(robust) = &scaled.robust {
+            let of = |name: &str, value: f64, limit: &str| line(name, [value, f64::NAN], limit);
+            rows.extend([
+                of("Robust RMSEA", robust.rmsea, "0.06 or less"),
+                of("Robust RMSEA, lower end of 90%", robust.rmsea_range[0], ""),
+                of("Robust RMSEA, upper end of 90%", robust.rmsea_range[1], "0.08 or less"),
+                of("Robust P value of a close fit", robust.close, "0.05 or more"),
+                of("Robust CFI", robust.cfi, "0.95 or more"),
+                of("Robust TLI", robust.tli, "0.95 or more"),
+            ]);
+        }
+        s.tables.push(table("Model fit, scaled", "Measure", columns(), told(rows)));
+    }
+    let each = |name: &str, of: fn(&CbFit) -> f64, limit: &str| line(name, [of(&fit[0]), of(&fit[1])], limit);
+    let rows = vec![
+        each("Chi-square", |f| f.chi2, ""),
+        each("P value of chi-square", |f| f.p, "0.05 or more"),
+        each("Chi-square/df", |f| f.chi2 / f.freedom, "3 or less"),
+        each("RMSEA", |f| f.rmsea, "0.06 or less"),
+        each("RMSEA, lower end of 90%", |f| f.rmsea_range[0], ""),
+        each("RMSEA, upper end of 90%", |f| f.rmsea_range[1], "0.08 or less"),
+        each("P value of a close fit", |f| f.close, "0.05 or more"),
+        each("SRMR", |f| f.srmr, "0.08 or less"),
+        each("CFI", |f| f.cfi, "0.95 or more"),
+        each("TLI", |f| f.tli, "0.95 or more"),
+        each("NFI", |f| f.nfi, "0.90 or more"),
+        each("GFI", |f| f.gfi, "0.90 or more"),
+        each("AGFI", |f| f.agfi, "0.90 or more"),
+        each("PGFI", |f| f.pgfi, ""),
+        each("Log-likelihood", |f| f.log_likelihood, ""),
+        each("AIC", |f| f.aic, ""),
+        each("BIC", |f| f.bic, ""),
+        each("Sample-size adjusted BIC", |f| f.abic, ""),
+    ];
+    s.tables.push(table("Model fit", "Measure", columns(), told(rows)));
+    s
+}
+
+pub(crate) fn size(fit: &CbFits, cases: usize) -> Table {
+    let rows = vec![row("Numbers that are estimated", fit.plain.map(|f| f.parameters)), row("Degrees of freedom", fit.plain.map(|f| f.freedom)), row("Rows", [cases as f64; 2])];
+    table("Size", "Count", vec![Column::whole("Estimated model"), Column::whole("Null model")], rows)
+}
+
+const SLOPES: &str = "How strong a path is while its moderator is one standard deviation below its mean, at its mean, and one above. Lines that aren't parallel show moderation. For a quadratic effect, it is how steep the curve is at these values of the construct itself.";
+
+fn slopes(m: &Made, e: &CbEstimate) -> Option<Section> {
+    let layout = m.layout;
+    if layout.moderated.is_empty() {
+        return None;
+    }
+    let mut s = section(RESULTS, "Simple slopes", SLOPES);
+    let all: Vec<(String, Estimated)> = m.slopes().into_iter().zip(e.slopes.iter().flatten().copied()).collect();
+    let pick = |wanted: fn(usize) -> bool| all.iter().enumerate().filter(|(i, _)| wanted(i % 4)).map(|(_, r)| r.clone()).collect::<Vec<_>>();
+    s.tables.extend(estimates("Interaction effects", "interaction effects", "Effect", &pick(|i| i == 0), None));
+    s.about += " Interaction effects say how much the path changes when the moderator goes up by one. Standardized, that is one standard deviation.";
+    s.tables.extend(estimates("Conditional direct effects", "conditional direct effects", "Path", &pick(|i| i > 0), None));
+    // Ways that hold a moderated path, with the path as it is at each value.
+    let path = |from: usize, to: usize| m.at.get(&Param::Path { from: layout.names[from].clone(), to: layout.names[to].clone() }).map_or(f64::NAN, |i| e.numbers[*i].standard);
+    let moderated = || layout.moderated.iter().zip(&e.slopes).filter(|(one, _)| one.from != one.moderator);
+    let mut rows = Vec::new();
+    for (one, slopes) in moderated() {
+        for (at, effect) in e.specific.iter().enumerate() {
+            let direct = path(one.from, one.to);
+            if layout.chains[at].windows(2).any(|w| w == [one.from, one.to]) && direct != 0.0 {
+                rows.push(row(format!("{}, moderated by {}", m.chain(at), layout.names[one.moderator]), [1, 2, 3].map(|i| effect.standard / direct * slopes[i].standard)));
+            }
+        }
+    }
+    if !rows.is_empty() {
+        s.tables.push(table("Standardized conditional indirect effects", "Way", ["At −1 SD", "At the mean", "At +1 SD"].map(Column::new).to_vec(), rows));
+    }
+    for (i, (one, slopes)) in layout.moderated.iter().zip(&e.slopes).enumerate().filter(|(_, (one, _))| one.from != one.moderator) {
+        let also = path(one.moderator, one.to);
+        // All others are at their means.
+        let lines = [0, 1, 2].map(|at| [-1.0, 1.0].map(|x| [x, x * slopes[at + 1].standard + (at as f64 - 1.0) * also]));
+        if lines.as_flattened().as_flattened().iter().all(|v| v.is_finite()) {
+            s.charts.push(Chart::Slopes {
+                title: m.slope(i),
+                across: format!("{}, in standard deviations", layout.names[one.from]),
+                up: format!("{}, in standard deviations", layout.names[one.to]),
+                names: ["−1 SD", "at the mean", "+1 SD"].map(|level| format!("{} {level}", layout.names[one.moderator])),
+                lines,
+            });
+        }
+    }
+    Some(s)
 }
 
 /// Whether a change belongs to a table.
@@ -594,6 +712,15 @@ pub fn cb_bootstrap_report(about: &About, model: &Model, layout: &Layout, sample
         both(&mut s, "specific indirect effects", "Way", &judged.named(Part::SpecificStandardized, &ways), &judged.named(Part::Specific, &ways));
         both(&mut s, "total indirect effects", "From and to", &places(Part::IndirectStandardized, &over), &places(Part::Indirect, &over));
         sections.insert(1, s);
+    }
+    if !layout.moderated.is_empty() {
+        let mut s = section(RESULTS, "Simple slopes", SLOPES);
+        let names = m.slopes();
+        for (lower, of, wanted) in [("interaction effects", "Effect", (|i| i % 4 == 0) as fn(usize) -> bool), ("conditional direct effects", "Path", |i| i % 4 > 0)] {
+            let pick = |part: Part| names.iter().cloned().zip(b.part(part).unwrap_or_default()).enumerate().filter(|(i, _)| wanted(*i)).map(|(_, r)| r).collect::<Vec<_>>();
+            both(&mut s, lower, of, &pick(Part::SlopesStandardized), &pick(Part::Slopes));
+        }
+        sections.push(s);
     }
 
     if set.complete {

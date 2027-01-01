@@ -63,6 +63,9 @@ pub enum Dialog {
     TestTetrads,
     FindComponents,
     BlindfoldPls,
+    TestInvariance,
+    CompareCbsemGroups,
+    CompareCbsemModels,
     AddHigherOrder,
     MakeTwoStages,
     AddSegments,
@@ -75,6 +78,7 @@ impl Dialog {
     pub(crate) fn calculates(self) -> &'static [Kind] {
         match self {
             Self::EstimateCbsem | Self::BootstrapCbsem => &[Kind::CbSem],
+            other if other.is_together() => &[Kind::CbSem],
             Self::FindComponents => &[Kind::PlsSem, Kind::CbSem],
             Self::EstimatePls | Self::BootstrapPls => &[Kind::PlsSem],
             other if other.is_analysis() => &[Kind::PlsSem],
@@ -97,6 +101,11 @@ impl Dialog {
                 | Self::FindComponents
                 | Self::BlindfoldPls
         )
+    }
+
+    /// Whether it is for a method that builds on CB-SEM.
+    pub(crate) fn is_together(self) -> bool {
+        matches!(self, Self::TestInvariance | Self::CompareCbsemGroups | Self::CompareCbsemModels)
     }
 
     /// Whether it is about rows of answers, which have to be open then.

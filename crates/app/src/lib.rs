@@ -14,6 +14,7 @@ pub mod results;
 pub mod settings;
 mod stages;
 pub mod tabs;
+mod together;
 mod view;
 mod when;
 pub mod window;

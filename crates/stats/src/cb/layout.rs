@@ -5,7 +5,10 @@ use std::collections::{HashMap, HashSet};
 
 use mimamsa_model::{Constraint, Measurement, Model, Param};
 
+use super::alike::Loose;
+use super::product::{Expanded, Products, Times, expand};
 use super::{CbSem, Means, Scale};
+use crate::plan::Moderated;
 
 /// Where a number stands. Latent variables are the constructs and, after them,
 /// the indicators that lead to a construct or covary with one that does.
@@ -70,6 +73,11 @@ pub struct Layout {
     pub chains: Vec<Vec<usize>>,
     /// There are more ways than `CHAINS`, so some are left out.
     pub more_chains: bool,
+    /// Variables that have to be made from others, by `Layout::data`.
+    pub times: Vec<Times>,
+    /// How they are made.
+    pub multiplied: Products,
+    pub moderated: Vec<Moderated>,
 }
 
 /// More indirect ways than this are of no use to anyone.
@@ -127,12 +135,17 @@ impl Maker<'_> {
 
 impl Layout {
     pub fn new(model: &Model, how: &CbSem) -> Result<Self, String> {
+        Self::loose(model, how, Loose::default())
+    }
+
+    /// The same where some of what gives constructs their scale and place
+    /// comes from elsewhere.
+    pub(crate) fn loose(model: &Model, how: &CbSem, loose: Loose) -> Result<Self, String> {
+        let Expanded { model: whole, times, moderated } = expand(model, how)?;
+        let model = &whole;
         let constructs = model.constructs.len();
         if constructs == 0 {
             return Err("The model is empty.".into());
-        }
-        if !model.moderations.is_empty() {
-            return Err("CB-SEM models can't be calculated with moderators and quadratic effects yet. Delete them, or make a copy of the model for PLS-SEM.".into());
         }
         let (mut variables, mut known, mut items) = (Vec::new(), HashMap::new(), Vec::with_capacity(constructs));
         for c in &model.constructs {
@@ -275,7 +288,9 @@ impl Layout {
         }
 
         for c in 0..constructs {
-            make.put(variance(c), Spot::Psi(c, c), if unit[c] { Some(1.0) } else { (!reflective[c]).then_some(0.0) });
+            // Loadings that are known from another group give a scale as well.
+            let known = loose.variances && reflective[c] && !make.rule(&variance(c)).is_some_and(|r| r.fixed.is_some());
+            make.put(variance(c), Spot::Psi(c, c), if unit[c] { (!known).then_some(1.0) } else { (!reflective[c]).then_some(0.0) });
         }
         for (v, as_construct) in lifted.iter().enumerate() {
             // An only indicator can't be told apart from its error.
@@ -285,7 +300,8 @@ impl Layout {
         if how.means != Means::None {
             let (of_constructs, of_items) = (matches!(how.means, Means::Constructs | Means::Both), how.means != Means::Constructs);
             for c in 0..constructs {
-                make.put(Param::Mean { construct: names[c].clone() }, Spot::Alpha(c), (!of_constructs || !reflective[c]).then_some(0.0));
+                let free = of_constructs || loose.means && !items[c].is_empty();
+                make.put(Param::Mean { construct: names[c].clone() }, Spot::Alpha(c), (!free || !reflective[c]).then_some(0.0));
             }
             for v in 0..variables.len() {
                 let free = of_items || causes.contains(&v);
@@ -295,7 +311,23 @@ impl Layout {
 
         let mut numbers = make.numbers;
         let free = count_free(&mut numbers);
-        let mut out = Self { names, constructs, variables, items, reflective, lifted, numbers, free, means: how.means != Means::None, before, chains: Vec::new(), more_chains: false };
+        let mut out = Self {
+            names,
+            constructs,
+            variables,
+            items,
+            reflective,
+            lifted,
+            numbers,
+            free,
+            means: how.means != Means::None,
+            before,
+            chains: Vec::new(),
+            more_chains: false,
+            times,
+            multiplied: how.products,
+            moderated,
+        };
         out.find_chains();
         Ok(out)
     }
@@ -304,11 +336,6 @@ impl Layout {
     pub fn moments(&self) -> usize {
         let p = self.variables.len();
         p * (p + 1) / 2 + if self.means { p } else { 0 }
-    }
-
-    /// The first number that is estimated at this place.
-    pub(crate) fn first(&self, free: usize) -> &Number {
-        self.numbers.iter().find(|n| n.role == Role::Free(free)).expect("every place has a number")
     }
 
     /// Whether paths lead to this construct.

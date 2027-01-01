@@ -54,7 +54,7 @@ pub(super) fn results_icon(set: &ResultSet) -> &'static str {
 fn next(how: &Calculation) -> &'static [&'static Action] {
     match &how.analysis {
         Some(Analysis::Fimix(_) | Analysis::Pos(_)) => &[&ADD_SEGMENTS],
-        Some(Analysis::Permutation { .. }) => &[&MULTIGROUP],
+        Some(Analysis::Permutation { .. } | Analysis::Invariance { .. }) => &[&MULTIGROUP],
         Some(_) => &[],
         None if how.cbsem.is_some() && how.bootstrap.is_none() => &[&BOOTSTRAP],
         None if how.cbsem.is_some() => &[],
@@ -364,8 +364,9 @@ fn page_name(section: &str, table: &str) -> String {
         Some("") => "Table".into(),
         // "R-square: intervals" below "R-square" are its intervals.
         Some(rest) if rest.starts_with(": ") => {
-            let rest = &rest[2..];
-            rest[..1].to_uppercase() + &rest[1..]
+            // It may begin with the name of a group, in any language.
+            let mut rest = rest[2..].chars();
+            rest.next().into_iter().flat_map(char::to_uppercase).chain(rest).collect()
         }
         _ => table.into(),
     }
@@ -467,6 +468,7 @@ mod tests {
     fn pages_dont_repeat_their_section() {
         assert_eq!(page_name("R-square", "R-square"), "Table");
         assert_eq!(page_name("R-square", "R-square: intervals corrected for bias"), "Intervals corrected for bias");
+        assert_eq!(page_name("R-square", "R-square: ältere less जवान"), "Ältere less जवान");
         assert_eq!(page_name("Path coefficients", "Standardized path coefficients"), "Standardized");
         assert_eq!(page_name("Path coefficients", "Unstandardized path coefficients: intervals corrected for bias"), "Unstandardized: intervals corrected for bias");
         assert_eq!(page_name("Covariances", "Standardized covariances of errors"), "Standardized covariances of errors");
