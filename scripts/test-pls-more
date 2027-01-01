@@ -1,0 +1,126 @@
+#!/usr/bin/env Rscript
+# Writes what R says about the methods that build on PLS-SEM, for the tests in
+# crates/stats to compare with: predictions, groups, importance and performance,
+# segments, tetrads, components, copulas, blindfolding and higher-order
+# constructs. Takes some minutes.
+#
+# Needs R with seminr, cSEM, jsonlite and seminrExtras, which may be in refs/r/lib.
+here <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))))
+.libPaths(c(file.path(here, "..", "refs", "r", "lib"), .libPaths()))
+suppressPackageStartupMessages({ library(seminr); library(seminrExtras); library(jsonlite) })
+raw <- read.csv(file.path(here, "..", "examples", "simulated-survey.csv"))
+into <- file.path(here, "..", "crates", "stats", "tests", "right")
+
+sizes <- c(QUAL = 4, PRICE = 3, TRUST = 3, SAT = 3, SWITCH = 3, LOY = 4)
+items <- lapply(names(sizes), function(n) paste0(n, seq_len(sizes[[n]]))); names(items) <- names(sizes)
+all_items <- unlist(items, use.names = FALSE)
+fill <- function(d) as.data.frame(lapply(d, function(x) replace(x, is.na(x), mean(x, na.rm = TRUE))))
+filled <- fill(raw[all_items])
+sm <- relationships(paths("QUAL", c("TRUST", "SAT")), paths("PRICE", "SAT"), paths("TRUST", c("SAT", "LOY")), paths("SAT", "LOY"), paths("SWITCH", "LOY"))
+mm <- do.call(constructs, lapply(names(items), function(n) composite(n, items[[n]])))
+endo <- c("TRUST", "SAT", "LOY"); before <- list(TRUST = "QUAL", SAT = c("QUAL", "PRICE", "TRUST"), LOY = c("SAT", "TRUST", "SWITCH"))
+
+table <- function(m) { m <- unclass(as.matrix(m)); class(m) <- NULL; lapply(split(m, row(m)), function(r) as.list(setNames(ifelse(is.finite(r), r, NA), colnames(m)))) |> setNames(rownames(m)) }
+quiet <- function(x) { sink(nullfile()); on.exit(sink()); suppressWarnings(suppressMessages(x)) }
+pls <- function(data, m = mm, s = sm) quiet(estimate_pls(data, m, s, inner_weights = path_weighting, maxIt = 3000, stopCriterion = 10))
+whole <- pls(filled)
+Y <- as.data.frame(unclass(whole$construct_scores)[, names(items)])
+
+# Each row is predicted by the model of all others, so chance has no part in it.
+predicted <- function() {
+  goal <- unlist(items[endo], use.names = FALSE); from <- unlist(items[c("QUAL", "PRICE", "SWITCH")], use.names = FALSE)
+  out <- list(pls = NULL, lm = NULL, ia = NULL, scores = NULL, actual = NULL)
+  for (i in seq_len(nrow(filled))) {
+    train <- filled[-i, ]; test <- filled[c(i, i), ] # seminr can't predict a single row
+    m <- pls(train); p <- quiet(predict(m, testData = test, technique = predict_EA)); first <- function(m, which) unlist(as.data.frame(unclass(m))[1, which])
+    out$pls <- rbind(out$pls, first(p$predicted_items, goal)); out$scores <- rbind(out$scores, first(p$predicted_composite_scores, endo)); out$actual <- rbind(out$actual, sapply(endo, function(n) sum((unlist(test[1, items[[n]]]) - colMeans(train[items[[n]]])) / apply(train[items[[n]]], 2, sd) * m$outer_weights[items[[n]], n])))
+    l <- lm(as.matrix(train[goal]) ~ ., train[from]); out$lm <- rbind(out$lm, predict(l, test[from])[1, ])
+    out$ia <- rbind(out$ia, colMeans(train[goal]))
+  }
+  X <- as.matrix(filled[goal]); e <- lapply(out[c("pls", "lm", "ia")], function(p) X - p)
+  numbers <- function(e) list(rmse = as.list(setNames(sqrt(colMeans(e^2)), goal)), mae = as.list(setNames(colMeans(abs(e)), goal)))
+  loss <- lapply(e, function(e) { l <- sapply(endo, function(n) rowMeans(e[, match(items[[n]], goal)]^2)); cbind(l, Overall = rowMeans(l)) })
+  against <- function(b) lapply(setNames(colnames(loss$pls), colnames(loss$pls)), function(n) { t <- t.test(loss$pls[, n], loss[[b]][, n], paired = TRUE); list(loss = mean(loss$pls[, n]), other = mean(loss[[b]][, n]), t = unname(t$statistic), p = t$p.value) })
+  lv <- out$actual - out$scores
+  c(lapply(e, numbers), list(q2 = as.list(setNames(1 - colSums(e$pls^2) / colSums(e$ia^2), goal)), constructs = lapply(setNames(endo, endo), function(n) list(rmse = sqrt(mean(lv[, n]^2)), mae = mean(abs(lv[, n])), q2 = 1 - sum(lv[, n]^2) / sum(out$actual[, n]^2))),
+    cvpat = list(lm = against("lm"), ia = against("ia"))))
+}
+
+# New and returning customers, in rows without blanks.
+groups <- function() {
+  full <- na.omit(raw[c("customer", all_items)])
+  full[all_items] <- scale(full[all_items])
+  lines <- c(vapply(names(items), function(n) paste(n, "<~", paste(items[[n]], collapse = " + ")), ""), "TRUST ~ QUAL", "SAT ~ QUAL + PRICE + TRUST", "LOY ~ SAT + TRUST + SWITCH")
+  parts <- list(A = full[full$customer == 1, all_items], B = full[full$customer == 2, all_items])
+  modes <- as.list(rep("modeA", length(items))); names(modes) <- names(items)
+  two <- quiet(cSEM::csem(parts, paste(lines, collapse = "\n"), .disattenuate = FALSE, .PLS_modes = modes, .PLS_weight_scheme_inner = "path", .tolerance = 1e-10))
+  micom <- quiet(cSEM::testMICOM(two, .R = 1999, .seed = 1, .verbose = FALSE))
+  one <- function(x) as.list(x[[1]])
+  tests <- quiet(cSEM::testMGD(two, .approach_mgd = c("Chin", "Keil", "Nitzl", "Henseler"), .R_permutation = 1999, .R_bootstrap = 1999, .parameters_to_compare = "TRUST ~ QUAL\nSAT ~ QUAL + PRICE + TRUST\nLOY ~ SAT + TRUST + SWITCH", .seed = 1, .verbose = FALSE))
+  list(cases = lapply(parts, nrow), paths = lapply(two, function(g) table(t(g$Estimates$Path_estimates))),
+    micom = list(correlation = one(micom$Step2$Test_statistic), correlation_p = one(micom$Step2$P_value$none), mean = as.list(micom$Step3$Mean$Test_statistic[[1]]), mean_p = one(micom$Step3$Mean$P_value$none),
+      variance = as.list(micom$Step3$Var$Test_statistic[[1]]), variance_p = one(micom$Step3$Var$P_value$none)),
+    permutation_p = one(tests$Chin$P_value$none), keil_t = one(tests$Keil$Test_statistic), keil_p = one(tests$Keil$P_value$none), nitzl_t = one(tests$Nitzl$Test_statistic), nitzl_p = one(tests$Nitzl$P_value$none),
+    nitzl_df = tryCatch(one(tests$Nitzl$Degrees_of_freedom), error = function(e) NULL), henseler_p = one(tests$Henseler$P_value$none))
+}
+
+segments <- function(k) {
+  f <- quiet(assess_fimix(whole, K = k, nstart = 60, max_iter = 20000, stop_criterion = 1e-10, seed = 1))
+  order <- order(-f$segment_proportions)
+  list(lnL = f$log_likelihood, parameters = f$n_parameters, criteria = as.list(f$info_criteria), shares = unname(f$segment_proportions[order]),
+    segments = lapply(order, function(s) list(paths = table(f$segment_paths[[s]]), intercepts = as.list(f$segment_intercepts[[s]]), variances = as.list(f$segment_variances[, s]))))
+}
+
+tetrads <- function(of) { f <- quiet(assess_cta(whole, constructs = of, nboot = 5000, seed = 1, correction = "none", borrow = FALSE)); d <- f$tetrad_details[[of]]; list(value = d$Estimate, deviation = d$Boot_SD) }
+
+importance <- function(target) {
+  low <- 1; high <- 7
+  rescaled <- (filled - low) / (high - low) * 100
+  score <- sapply(names(items), function(n) { w <- whole$outer_weights[items[[n]], n] / apply(rescaled[items[[n]]], 2, sd); as.matrix(rescaled[items[[n]]]) %*% (w / sum(w)) })
+  paths <- whole$path_coef[names(items), names(items)]; s <- apply(score, 2, sd)
+  raw_paths <- paths * outer(s, s, function(a, b) b / a)
+  total <- solve(diag(length(s)) - raw_paths) - diag(length(s)); dimnames(total) <- dimnames(raw_paths)
+  ipma <- quiet(assess_ipma(whole, target = target, scale_min = low, scale_max = high))
+  list(importance = as.list(total[, target]), performance = as.list(colMeans(score)), seminr = as.list(setNames(ipma$results$Performance, ipma$results$Construct)))
+}
+
+components <- function() { e <- eigen(cor(filled)); k <- sum(e$values > 1); l <- e$vectors[, seq_len(k)] %*% diag(sqrt(e$values[seq_len(k)])); l <- l %*% diag(ifelse(colSums(l) < 0, -1, 1)); rownames(l) <- all_items; colnames(l) <- paste0("PC", seq_len(k)); list(values = e$values, loadings = table(l)) }
+
+# Copula terms with the adjusted distribution function of Liengaard et al. (2025).
+copula <- function(x) { n <- length(x); qnorm(1 / (2 * n) + (n - 1) / n * ecdf(x)(x)) }
+corrected <- function(to, of) {
+  from <- before[[to]]; C <- sapply(from, function(n) copula(Y[[n]])); term <- C %*% solve(cov(C))[, match(of, from), drop = FALSE]; colnames(term) <- paste0("GC_", of)
+  r <- lm(Y[[to]] ~ ., cbind(Y[from], term)); c(as.list(coef(r)), r2 = summary(r)$r.squared)
+}
+# How far a construct is from being normally distributed (Cramér-von Mises).
+normality <- function(x) { x <- sort(x); n <- length(x); p <- pnorm((x - mean(x)) / sd(x)); W <- 1 / (12 * n) + sum((p - (2 * seq_len(n) - 1) / (2 * n))^2); WW <- (1 + 0.5 / n) * W
+  list(w = W, p = if (WW < 0.0275) 1 - exp(-13.953 + 775.5 * WW - 12542.61 * WW^2) else if (WW < 0.051) 1 - exp(-5.903 + 179.546 * WW - 1515.29 * WW^2) else if (WW < 0.092) exp(0.886 - 31.62 * WW + 10.897 * WW^2) else if (WW < 1.1) exp(1.111 - 34.242 * WW + 12.832 * WW^2) else 7.37e-10) }
+
+# Every seventh answer to a construct's questions is left out, row by row, and
+# predicted from what the model says without it.
+blindfold <- function(D = 7) {
+  n <- nrow(filled); Z <- as.data.frame(scale(filled) * sqrt(n / (n - 1)))
+  lapply(setNames(endo, endo), function(c) {
+    block <- items[[c]]; k <- length(block); place <- matrix(seq_len(n * k) - 1, n, k, byrow = TRUE); red <- com <- 0
+    for (d in seq_len(D) - 1) {
+      out <- place %% D == d; X <- as.matrix(Z[block]); X[out] <- NA; centre <- colMeans(X, na.rm = TRUE); for (j in seq_len(k)) X[is.na(X[, j]), j] <- centre[j]
+      data <- Z; data[block] <- X; m <- pls(data); S <- m$construct_scores; l <- m$outer_loadings[block, c]; s <- apply(X, 2, sd)
+      back <- function(score) sweep(sweep(outer(score, l), 2, s, `*`), 2, colMeans(X), `+`)
+      red <- red + sum(((as.matrix(Z[block]) - back(as.vector(S[, before[[c]], drop = FALSE] %*% m$path_coef[before[[c]], c])))[out])^2)
+      com <- com + sum(((as.matrix(Z[block]) - back(S[, c]))[out])^2)
+    }
+    list(sso = n * k, sse_redundancy = red, sse_communality = com, redundancy = 1 - red / (n * k), communality = 1 - com / (n * k))
+  })
+}
+
+# QUAL and PRICE as the two sides of a construct called VALUE.
+higher <- function(weights) {
+  m <- do.call(constructs, c(lapply(names(items), function(n) composite(n, items[[n]])), list(higher_composite("VALUE", c("QUAL", "PRICE"), method = two_stage, weights = weights))))
+  s <- relationships(paths("VALUE", c("TRUST", "SAT")), paths("TRUST", c("SAT", "LOY")), paths("SAT", "LOY"), paths("SWITCH", "LOY"))
+  h <- pls(filled, m, s); list(paths = table(h$path_coef), r2 = table(h$rSquared), loadings = as.list(h$outer_loadings[c("QUAL", "PRICE"), "VALUE"]), weights = as.list(h$outer_weights[c("QUAL", "PRICE"), "VALUE"]))
+}
+
+all <- list(predict = predicted(), groups = groups(), fimix = list(two = segments(2), three = segments(3)), tetrads = list(QUAL = tetrads("QUAL"), LOY = tetrads("LOY")), ipma = importance("LOY"), components = components(),
+  copulas = list(one = corrected("LOY", "SAT"), two = corrected("LOY", c("SAT", "TRUST")), alone = corrected("TRUST", "QUAL"), normality = lapply(Y, normality)), blindfold = blindfold(),
+  higher = list(a = higher(correlation_weights), b = higher(regression_weights)), akaike = as.list(compute_itcriteria_weights(c(-10.2, -14.9, -13.3))))
+write(toJSON(all, digits = 12, auto_unbox = TRUE, na = "null"), file.path(into, "more.json"))

@@ -7,10 +7,15 @@
 mod cbsem;
 mod chart;
 mod excel;
+mod groups;
 mod html;
+mod more;
 mod parts;
 mod pls;
+mod predict;
+mod segments;
 
+use mimamsa_data::Rows;
 use mimamsa_model::{Model, Numbers, Point};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -18,12 +23,16 @@ use serde::{Deserialize, Serialize};
 pub use cbsem::{cb_bootstrap_report, cbsem_report};
 pub use chart::{Chart, Drawn, Spot};
 pub use excel::{excel, sheet_names};
+pub use groups::{multigroup_report, permutation_report};
 pub use html::html;
+pub use more::{blindfold_report, components_report, ipma_report, tetrads_report};
 pub use parts::About;
-pub use pls::{bootstrap_report, pls_report};
+pub use pls::{bootstrap_report, pls_report, rows_for};
+pub use predict::{predict_report, versus_report};
+pub use segments::{fimix_report, pos_report};
 
 /// Later versions that write reports older ones can't read count this up.
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -44,6 +53,39 @@ pub struct Report {
     pub drawn: Option<Model>,
     pub marks: Marks,
     pub sections: Vec<Section>,
+    /// Who belongs to which segment, where segments were looked for.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub segments: Vec<Segmented>,
+}
+
+/// The segments of all rows, for one number of segments.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Segmented {
+    /// How many segments there are.
+    pub count: usize,
+    /// A letter for each row of the data: 1 for the first segment and so on up
+    /// to 9, and then a, b, c. A dot stands for a row that wasn't used. Rows at
+    /// the end that weren't used may be left out.
+    pub of: String,
+}
+
+impl Segmented {
+    /// From the segments of the rows that are used, counted from 0.
+    pub(crate) fn new(count: usize, rows: Option<&Rows>, segments: &[u8]) -> Self {
+        let mut of = Vec::with_capacity(segments.len());
+        for (place, segment) in segments.iter().enumerate() {
+            of.resize(rows.map_or(place, |r| r.at(place)), '.');
+            of.push(char::from_digit(u32::from(*segment) + 1, 36).unwrap_or('.'));
+        }
+        Self { count, of: of.into_iter().collect() }
+    }
+
+    /// The number of each row's segment, from 1. NaN for rows that weren't used.
+    pub fn numbers(&self, rows: usize) -> Vec<f64> {
+        let mut all: Vec<f64> = self.of.chars().map(|c| c.to_digit(36).map_or(f64::NAN, f64::from)).collect();
+        all.resize(rows, f64::NAN);
+        all
+    }
 }
 
 /// What can be written on the picture of the model.
@@ -162,6 +204,10 @@ pub enum Rule {
     Vif,
     /// How far a covariance is from what the model implies, in standard errors.
     Residual,
+    /// Where more than nothing is good, such as Q² of predictions.
+    Above,
+    /// Where less than nothing is good, such as how much larger errors are than those of a benchmark.
+    Below,
     /// A p value at this significance level.
     P(f64),
 }
@@ -183,6 +229,8 @@ impl Rule {
             Self::Htmt => (value <= 0.85, value > 0.9),
             Self::Vif => (value <= 3.0, value > 5.0),
             Self::Residual => (false, value.abs() > 2.58),
+            Self::Above => (value > 0.0, value <= 0.0),
+            Self::Below => (value < 0.0, value >= 0.0),
             Self::P(level) => (value <= level, value > level),
         };
         if good { Some(Tint::Good) } else { bad.then_some(Tint::Bad) }
@@ -197,6 +245,8 @@ impl Rule {
             Self::Htmt => "Green up to 0.85, red above 0.90".into(),
             Self::Vif => "Green up to 3, red above 5".into(),
             Self::Residual => "Red beyond 2.58 in either direction".into(),
+            Self::Above => "Green above 0, red below".into(),
+            Self::Below => "Green below 0, red above".into(),
             Self::P(level) => format!("Green up to {}, red above", mimamsa_data::short(level)),
         }
     }
@@ -209,7 +259,7 @@ impl Rule {
             Self::F2 => Some(0.15),
             Self::Htmt => Some(0.85),
             Self::Vif => Some(3.0),
-            Self::Residual | Self::P(_) => None,
+            Self::Above | Self::Below | Self::Residual | Self::P(_) => None,
         }
     }
 }
@@ -364,6 +414,16 @@ mod tests {
         let column = Column::whole("Rows");
         assert_eq!(column.show(&Cell::number(12345.0), 3), "12,345");
         assert_eq!((column.show(&Cell::number(f64::NAN), 3), column.show(&Cell::text("Path"), 3)), (String::new(), "Path".into()));
+    }
+
+    #[test]
+    fn segments_come_back_row_by_row() {
+        let rows = Rows::These(std::sync::Arc::new(vec![1, 2, 5]));
+        let s = Segmented::new(10, Some(&rows), &[0, 9, 1]);
+        assert_eq!(s.of, ".1a..2");
+        let numbers = s.numbers(7);
+        assert_eq!((numbers[1], numbers[2], numbers[5]), (1.0, 10.0, 2.0));
+        assert!(numbers.len() == 7 && [0, 3, 4, 6].iter().all(|i| numbers[*i].is_nan()));
     }
 
     #[test]

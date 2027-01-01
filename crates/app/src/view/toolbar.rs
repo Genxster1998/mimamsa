@@ -72,6 +72,12 @@ impl App {
     /// A button for an action.
     pub(super) fn tool(&mut self, ui: &mut egui::Ui, action: &'static Action) -> egui::Response {
         let lacks = self.lacks(action);
+        if !action.opens.is_empty() {
+            let button = egui::Button::new(egui::RichText::new(ui::icons::icon(action.icon)).size(ui::size::ICON)).frame_when_inactive(false).min_size(egui::Vec2::splat(BTN_TOOLBAR));
+            let menu = ui.add_enabled_ui(lacks.is_none(), |ui| ui::menu_with(ui, button, false, |ui| self.groups_of(ui, action.opens)).response).inner;
+            ui::names::name(&menu, action.title);
+            return menu.on_hover_text(action.tip(None)).on_disabled_hover_text(action.tip(lacks));
+        }
         let r = ui::toolbar_item(ui, lacks.is_none(), action.icon, action.title, &action.tip(lacks), action.is_on(self));
         if r.clicked() {
             self.press(action);

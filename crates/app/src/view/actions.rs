@@ -2,10 +2,13 @@
 //! one of the app's commands.
 
 use egui::{Key, KeyboardShortcut, Modifiers};
+use mimamsa_model::{Kind, Model};
 use serde_json::{Value, json};
 
+use crate::analysis::Analysis;
 use crate::app::{App, Front};
 use crate::board::Tool;
+use crate::project::Calculation;
 use crate::settings::View;
 use crate::tabs::Page;
 
@@ -30,7 +33,15 @@ pub(crate) enum Needs {
     CbSem,
     /// A model, or results of one.
     Calculated,
+    /// The same with a model for PLS-SEM.
+    PlsSem,
+    /// The same with a construct that stands for others.
+    Higher,
+    /// A model for PLS-SEM that is in front.
+    PlsModel,
     Results,
+    /// Results with segments.
+    Segments,
     Undo,
     Redo,
 }
@@ -46,9 +57,11 @@ pub(crate) struct Action {
     runs: fn(&App) -> (&'static str, Value),
     /// Whether it is switched on, for what can be switched.
     on: Option<fn(&App) -> bool>,
+    /// It is a menu of these instead.
+    pub opens: &'static [&'static [&'static Action]],
 }
 
-const PLAIN: Action = Action { icon: "", title: "", also: "", keys: "", needs: Needs::Nothing, runs: |_| ("app_status", json!({})), on: None };
+const PLAIN: Action = Action { icon: "", title: "", also: "", keys: "", needs: Needs::Nothing, runs: |_| ("app_status", json!({})), on: None, opens: &[] };
 
 pub(crate) const NEW_PROJECT: Action = Action { icon: "folder-plus", title: "New project", also: "create make", keys: "Cmd+N", runs: |_| dialog("new_project"), ..PLAIN };
 pub(crate) const IMPORT: Action = Action { icon: "file-down", title: "Import data", also: "open file csv excel spss stata matrix load", keys: "Cmd+O", runs: |_| dialog("import_data"), ..PLAIN };
@@ -64,6 +77,7 @@ pub(crate) const FILTER: Action = Action {
     needs: Needs::Answers,
     runs: |_| dialog("filter_rows"),
     on: Some(|app| app.tab().is_some_and(|t| !t.filter.is_empty())),
+    ..PLAIN
 };
 pub(crate) const SORT: Action =
     Action { icon: "arrow-down-up", title: "Sort rows", also: "order", needs: Needs::Answers, runs: |_| dialog("sort_rows"), on: Some(|app| app.tab().is_some_and(|t| !t.sort.is_empty())), ..PLAIN };
@@ -115,7 +129,7 @@ pub(crate) const FROM_NAMES: Action = Action {
     ..PLAIN
 };
 const TOOL_SELECT: Action =
-    Action { icon: "mouse-pointer-2", title: "Select and move", also: "tool pointer", keys: "V", needs: Needs::Model, runs: |_| tool("select"), on: Some(|app| uses(app, Tool::Select)) };
+    Action { icon: "mouse-pointer-2", title: "Select and move", also: "tool pointer", keys: "V", needs: Needs::Model, runs: |_| tool("select"), on: Some(|app| uses(app, Tool::Select)), ..PLAIN };
 pub(crate) const TOOL_CONSTRUCT: Action = Action {
     icon: "circle-plus",
     title: "Draw a construct",
@@ -124,6 +138,7 @@ pub(crate) const TOOL_CONSTRUCT: Action = Action {
     needs: Needs::Model,
     runs: |_| tool("construct"),
     on: Some(|app| uses(app, Tool::Construct)),
+    ..PLAIN
 };
 const TOOL_CONNECT: Action = Action {
     icon: "move-up-right",
@@ -133,11 +148,12 @@ const TOOL_CONNECT: Action = Action {
     needs: Needs::Model,
     runs: |_| tool("connect"),
     on: Some(|app| uses(app, Tool::Connect)),
+    ..PLAIN
 };
 const TOOL_COVARY: Action =
     Action { icon: "spline", title: "Draw covariances", also: "tool correlation", needs: Needs::CbSem, runs: |_| tool("covary"), on: Some(|app| uses(app, Tool::Covary)), ..PLAIN };
 const TOOL_NOTE: Action =
-    Action { icon: "sticky-note", title: "Write a note", also: "tool comment text", keys: "N", needs: Needs::Model, runs: |_| tool("note"), on: Some(|app| uses(app, Tool::Note)) };
+    Action { icon: "sticky-note", title: "Write a note", also: "tool comment text", keys: "N", needs: Needs::Model, runs: |_| tool("note"), on: Some(|app| uses(app, Tool::Note)), ..PLAIN };
 pub(crate) const ARRANGE: Action = Action { icon: "network", title: "Arrange automatically", also: "layout tidy align", needs: Needs::Constructs, runs: |_| ("arrange_model", json!({})), ..PLAIN };
 const ALIGN: Action = Action { also: "align line up constructs", needs: Needs::Several, ..PLAIN };
 const LEFTS: Action = Action { icon: "align-start-vertical", title: "Align left edges", runs: |app| align(app, "left"), ..ALIGN };
@@ -174,6 +190,62 @@ pub(crate) const BOOTSTRAP: Action = Action {
     runs: |app| dialog(if covariance_based(app) { "bootstrap_cbsem" } else { "bootstrap_pls" }),
     ..PLAIN
 };
+const METHOD: Action = Action { needs: Needs::PlsSem, ..PLAIN };
+pub(crate) const PREDICT: Action =
+    Action { icon: "telescope", title: "PLSpredict and CVPAT", also: "out-of-sample prediction predictive power q2 folds cross-validation", runs: |_| dialog("predict_pls"), ..METHOD };
+pub(crate) const COMPARE_MODELS: Action =
+    Action { icon: "scale", title: "Compare with another model", also: "model comparison selection bic aic akaike cvpat better", runs: |_| dialog("compare_models"), ..METHOD };
+pub(crate) const PERMUTE: Action =
+    Action { icon: "shuffle", title: "Permutation test and MICOM", also: "compare groups measurement invariance difference", runs: |_| dialog("permute_groups"), ..METHOD };
+pub(crate) const MULTIGROUP: Action =
+    Action { icon: "git-compare", title: "Multigroup analysis (MGA)", also: "compare groups difference henseler parametric welch", runs: |_| dialog("compare_groups"), ..METHOD };
+pub(crate) const IMPORTANCE: Action = Action { icon: "map", title: "Importance-performance map", also: "ipma priorities improve", runs: |_| dialog("map_importance"), ..METHOD };
+pub(crate) const FIMIX: Action =
+    Action { icon: "chart-pie", title: "Segments with FIMIX-PLS", also: "finite mixture unobserved heterogeneity clusters latent classes", runs: |_| dialog("fimix_segments"), ..METHOD };
+pub(crate) const POS: Action =
+    Action { icon: "group", title: "Segments with PLS-POS", also: "prediction-oriented segmentation unobserved heterogeneity clusters", runs: |_| dialog("pos_segments"), ..METHOD };
+pub(crate) const TETRADS: Action =
+    Action { icon: "scan-search", title: "Tetrad analysis (CTA-PLS)", also: "confirmatory reflective formative measurement", runs: |_| dialog("test_tetrads"), ..METHOD };
+pub(crate) const COMPONENTS: Action =
+    Action { icon: "boxes", title: "Principal components (PCA)", also: "factor analysis eigenvalues scree plot dimensions", needs: Needs::Calculated, runs: |_| dialog("find_components"), ..PLAIN };
+pub(crate) const BLINDFOLD: Action = Action { icon: "eye-off", title: "Blindfolding", also: "q2 stone geisser redundancy omission distance", runs: |_| dialog("blindfold_pls"), ..METHOD };
+pub(crate) const HIGHER_ORDER: Action = Action {
+    icon: "layers-2",
+    title: "Add a higher-order construct",
+    also: "second order hierarchical component hoc repeated indicators",
+    needs: Needs::PlsModel,
+    runs: |_| dialog("add_higher_order"),
+    ..PLAIN
+};
+pub(crate) const TWO_STAGES: Action =
+    Action { icon: "list-ordered", title: "Make two stages", also: "higher order two-stage disjoint embedded", needs: Needs::Higher, runs: |_| dialog("make_two_stages"), ..PLAIN };
+pub(crate) const ADD_SEGMENTS: Action =
+    Action { icon: "users-round", title: "Add segments to the data", also: "groups membership fimix pos save", needs: Needs::Segments, runs: |_| dialog("add_segments"), ..PLAIN };
+pub(crate) const MORE: Action = Action {
+    icon: "flask-conical",
+    title: "More calculations",
+    needs: Needs::Calculated,
+    opens: &[&[&PREDICT, &COMPARE_MODELS], &[&PERMUTE, &MULTIGROUP], &[&IMPORTANCE], &[&FIMIX, &POS], &[&TETRADS, &COMPONENTS, &BLINDFOLD], &[&TWO_STAGES]],
+    ..PLAIN
+};
+
+/// What made these results, to do it again.
+pub(crate) fn made_by(how: &Calculation) -> &'static Action {
+    match &how.analysis {
+        None if how.bootstrap.is_some() => &BOOTSTRAP,
+        None => &ESTIMATE,
+        Some(Analysis::Predict(_)) => &PREDICT,
+        Some(Analysis::Compare { .. }) => &COMPARE_MODELS,
+        Some(Analysis::Permutation { .. }) => &PERMUTE,
+        Some(Analysis::Multigroup { .. }) => &MULTIGROUP,
+        Some(Analysis::Importance { .. }) => &IMPORTANCE,
+        Some(Analysis::Fimix(_)) => &FIMIX,
+        Some(Analysis::Pos(_)) => &POS,
+        Some(Analysis::Tetrads) => &TETRADS,
+        Some(Analysis::Components { .. }) => &COMPONENTS,
+        Some(Analysis::Blindfold { .. }) => &BLINDFOLD,
+    }
+}
 pub(crate) const EXPORT_RESULTS: Action =
     Action { icon: "file-up", title: "Export results", also: "save report excel html picture tables", needs: Needs::Results, runs: |_| dialog("export_results"), ..PLAIN };
 pub(crate) const RENAME_RESULTS: Action = Action { icon: "pencil", title: "Rename results", needs: Needs::Results, runs: |_| dialog("rename_results"), ..PLAIN };
@@ -199,6 +271,7 @@ pub(crate) const RIGHT: Action = Action {
     needs: Needs::Tab,
     runs: |app| ("show_sidebars", json!({ "right": !app.sides()[1] })),
     on: Some(|app| app.sides()[1]),
+    ..PLAIN
 };
 pub(crate) const PROJECTS: Action =
     Action { icon: "folder", title: "Projects", also: "show view", keys: "Cmd+1", runs: |app| view(app, View::Projects), on: Some(|app| shows(app, View::Projects)), ..PLAIN };
@@ -212,18 +285,24 @@ pub(crate) const ABOUT: Action = Action { icon: "info", title: "About Mimamsa", 
 
 /// Whether what would be calculated now is a CB-SEM model.
 fn covariance_based(app: &App) -> bool {
-    app.to_calculate(&None).and_then(|id| app.model(id)).is_ok_and(|m| m.model.kind == mimamsa_model::Kind::CbSem)
+    app.to_calculate(&None).and_then(|id| app.model(id)).is_ok_and(|m| m.model.kind == Kind::CbSem)
 }
 
 /// The toolbar, in groups.
 pub(crate) const TOOLBAR: &[&[&Action]] = &[&[&NEW_PROJECT, &IMPORT, &EXPORT], &[&UNDO, &REDO], &[&FILTER, &SORT, &MAKE_GROUPS, &LABELS], &[&REVERSE, &RECODE, &COMBINE, &DUMMIES], &[&CORRELATIONS]];
 
 /// The same while a model is in front.
-pub(crate) const MODEL_TOOLBAR: &[&[&Action]] =
-    &[&[&NEW_MODEL, &IMPORT, &EXPORT_MODEL], &[&UNDO, &REDO], &[&ESTIMATE, &BOOTSTRAP], &[&TOOL_SELECT, &TOOL_CONSTRUCT, &TOOL_CONNECT, &TOOL_COVARY, &TOOL_NOTE], &[&ARRANGE], ALIGNMENTS];
+pub(crate) const MODEL_TOOLBAR: &[&[&Action]] = &[
+    &[&NEW_MODEL, &IMPORT, &EXPORT_MODEL],
+    &[&UNDO, &REDO],
+    &[&ESTIMATE, &BOOTSTRAP, &MORE],
+    &[&TOOL_SELECT, &TOOL_CONSTRUCT, &TOOL_CONNECT, &TOOL_COVARY, &TOOL_NOTE],
+    &[&HIGHER_ORDER, &ARRANGE],
+    ALIGNMENTS,
+];
 
 /// While results are in front.
-pub(crate) const RESULTS_TOOLBAR: &[&[&Action]] = &[&[&NEW_MODEL, &IMPORT, &EXPORT_RESULTS], &[&UNDO, &REDO], &[&ESTIMATE, &BOOTSTRAP], &[&ADD_SCORES]];
+pub(crate) const RESULTS_TOOLBAR: &[&[&Action]] = &[&[&NEW_MODEL, &IMPORT, &EXPORT_RESULTS], &[&UNDO, &REDO], &[&ESTIMATE, &BOOTSTRAP, &MORE], &[&ADD_SCORES, &ADD_SEGMENTS]];
 pub(crate) const ALIGNMENTS: &[&Action] = &[&LEFTS, &CENTERS, &RIGHTS, &TOPS, &MIDDLES, &BOTTOMS, &ACROSS, &DOWN];
 
 /// Everything that can be searched for, the most usual first.
@@ -232,6 +311,16 @@ pub(crate) const ALL: &[&Action] = &[
     &NEW_MODEL,
     &ESTIMATE,
     &BOOTSTRAP,
+    &PREDICT,
+    &COMPARE_MODELS,
+    &PERMUTE,
+    &MULTIGROUP,
+    &IMPORTANCE,
+    &FIMIX,
+    &POS,
+    &TETRADS,
+    &COMPONENTS,
+    &BLINDFOLD,
     &EXPORT,
     &EXPORT_MODEL,
     &EXPORT_RESULTS,
@@ -243,6 +332,8 @@ pub(crate) const ALL: &[&Action] = &[
     &TOOL_COVARY,
     &TOOL_NOTE,
     &FROM_NAMES,
+    &HIGHER_ORDER,
+    &TWO_STAGES,
     &ARRANGE,
     &UNDO,
     &REDO,
@@ -275,6 +366,7 @@ pub(crate) const ALL: &[&Action] = &[
     &COPY_MODEL,
     &RENAME_RESULTS,
     &ADD_SCORES,
+    &ADD_SEGMENTS,
     &CLOSE_TAB,
     &RENAME_PROJECT,
     &CLOSE_PROJECT,
@@ -364,19 +456,27 @@ impl App {
         let steps = || self.project.as_ref().map(|p| p.steps()).unwrap_or_default();
         let matrix = || self.tab().and_then(|t| self.set(t.data).ok()).is_some_and(|d| d.is_matrix());
         let model = self.board().and_then(|b| self.model(b.model).ok()).map(|m| &m.model);
+        let calculated = || self.to_calculate(&None).and_then(|id| self.model(id)).ok().map(|m| &m.model);
+        let pls = |m: &Model| m.kind == Kind::PlsSem;
+        let segments = || self.binder().and_then(|b| self.result(b.result).ok()).is_some_and(|r| matches!(r.how.analysis, Some(Analysis::Fimix(_) | Analysis::Pos(_))));
         match action.needs {
             Needs::Undo if steps().0.is_none() => Some("There is nothing to undo."),
             Needs::Redo if steps().1.is_none() => Some("There is nothing to redo."),
             Needs::Project if self.project.is_none() => Some("Open a project first."),
             Needs::Data | Needs::Answers if self.tab().is_none() => Some("Open some data first."),
             Needs::Tab if self.front.is_none() => Some("Open some data or a model first."),
-            Needs::Results if self.binder().is_none() => Some("Open some results first."),
+            Needs::Results | Needs::Segments if self.binder().is_none() => Some("Open some results first."),
+            Needs::Segments if !segments() => Some("These results have no segments. FIMIX-PLS and PLS-POS look for them."),
+            Needs::PlsSem | Needs::Higher if calculated().is_none() => Some("Open a model first."),
+            Needs::PlsSem | Needs::Higher if !calculated().is_some_and(pls) => Some("This is only for PLS-SEM models."),
+            Needs::Higher if calculated().is_some_and(|m| m.higher().is_empty()) => Some("The model has no higher-order construct."),
             Needs::Calculated if self.to_calculate(&None).is_err() => Some("Open a model first."),
-            Needs::Model | Needs::Constructs | Needs::Several | Needs::Picked | Needs::CbSem if model.is_none() => Some("Open a model first."),
-            Needs::Constructs if model.is_some_and(|m| m.constructs.is_empty()) => Some("The model has no constructs yet."),
+            Needs::Model | Needs::Constructs | Needs::Several | Needs::Picked | Needs::CbSem | Needs::PlsModel if model.is_none() => Some("Open a model first."),
+            Needs::PlsModel if !model.is_some_and(pls) => Some("This is only for PLS-SEM models."),
+            Needs::Constructs | Needs::PlsModel if model.is_some_and(|m| m.constructs.is_empty()) => Some("The model has no constructs yet."),
             Needs::Several if self.board().is_some_and(|b| b.picked.constructs.len() < 2) => Some("Select two or more constructs first."),
             Needs::Picked if self.board().is_some_and(|b| b.picked.is_empty()) => Some("Select something in the model first."),
-            Needs::CbSem if model.is_some_and(|m| m.kind != mimamsa_model::Kind::CbSem) => Some("Only CB-SEM models have covariances."),
+            Needs::CbSem if model.is_some_and(|m| m.kind != Kind::CbSem) => Some("Only CB-SEM models have covariances."),
             Needs::Answers if matrix() => Some("This data is a matrix without rows of answers."),
             _ => None,
         }
@@ -412,10 +512,25 @@ impl App {
         }
     }
 
+    /// A menu with lines between its groups.
+    pub(super) fn groups_of(&mut self, ui: &mut egui::Ui, groups: &[&[&'static Action]]) {
+        for (i, group) in groups.iter().enumerate() {
+            if i > 0 {
+                ui.separator();
+            }
+            self.menu(ui, group);
+        }
+    }
+
     /// What the page that is open can do, for menus.
     pub(super) fn menu(&mut self, ui: &mut egui::Ui, actions: &[&'static Action]) {
         for action in actions {
             let lacks = self.lacks(action);
+            if !action.opens.is_empty() {
+                let button = egui::Button::new(mimamsa_ui::icons::with(action.icon, action.title));
+                ui.add_enabled_ui(lacks.is_none(), |ui| mimamsa_ui::menu_with(ui, button, false, |ui| self.groups_of(ui, action.opens)));
+                continue;
+            }
             let keys = if action.keys.is_empty() { String::new() } else { mimamsa_ui::icons::shortcut(action.keys) };
             let button = egui::Button::new(mimamsa_ui::icons::with(action.icon, action.title)).shortcut_text(keys);
             let r = ui.add_enabled(lacks.is_none(), button);
@@ -445,7 +560,8 @@ mod tests {
                 assert!(keys.insert(action.keys), "{} is there twice", action.keys);
             }
         }
-        for action in TOOLBAR.iter().chain(MODEL_TOOLBAR).chain(RESULTS_TOOLBAR).copied().flatten() {
+        let menus = MORE.opens.iter().copied().flatten();
+        for action in TOOLBAR.iter().chain(MODEL_TOOLBAR).chain(RESULTS_TOOLBAR).copied().flatten().filter(|a| a.opens.is_empty()).chain(menus) {
             assert!(ALL.iter().any(|a| a.title == action.title), "{} can't be searched for", action.title);
         }
         assert!(FILTER.is_called(&["cases"]) && FILTER.is_called(&["filter", "ro"]) && !FILTER.is_called(&["export"]));

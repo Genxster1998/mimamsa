@@ -195,7 +195,18 @@ impl Model {
         if self.path(from, to).is_some() {
             return Err(format!("There is already a path from {from} to {to}."));
         }
-        self.paths.push(Path { from: from.into(), to: to.into(), bends: Vec::new() });
+        self.paths.push(Path { from: from.into(), to: to.into(), ..Path::default() });
+        Ok(())
+    }
+
+    /// Corrects a path for causes that both constructs share and the model
+    /// doesn't have, or leaves it as it is.
+    pub fn set_copula(&mut self, from: &str, to: &str, on: bool) -> Result<(), String> {
+        let path = self.paths.iter_mut().find(|p| p.from == from && p.to == to).ok_or_else(|| format!("There is no path from {from} to {to}."))?;
+        if path.copula == on {
+            return Err(format!("The path from {from} to {to} {} a Gaussian copula.", if on { "already has" } else { "doesn't have" }));
+        }
+        path.copula = on;
         Ok(())
     }
 
@@ -312,8 +323,12 @@ impl Model {
     /// Makes it a model for another method. Says what had to go for that.
     pub fn set_kind(&mut self, kind: Kind) -> Option<String> {
         self.kind = kind;
+        if kind == Kind::CbSem {
+            let n = self.paths.iter_mut().map(|p| std::mem::take(&mut p.copula)).filter(|had| *had).count();
+            return (n > 0).then(|| format!("{} {} removed, as CB-SEM has none.", mimamsa_data::count(n, "Gaussian copula", "Gaussian copulas"), if n == 1 { "was" } else { "were" }));
+        }
         let n = [self.covariances.len() + self.error_covariances.len(), self.constraints.len()];
-        if kind == Kind::CbSem || n == [0, 0] {
+        if n == [0, 0] {
             return None;
         }
         self.covariances.clear();

@@ -208,6 +208,23 @@ impl Random {
         out
     }
 
+    /// A number from 0 to below 1.
+    pub fn part(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// A whole number below `n`, each as likely as any other.
+    pub fn below(&mut self, n: usize) -> usize {
+        ((u128::from(self.next()) * n as u128) >> 64) as usize
+    }
+
+    /// Puts things in an order that is as likely as any other.
+    pub fn shuffle<T>(&mut self, all: &mut [T]) {
+        for i in (1..all.len()).rev() {
+            all.swap(i, self.below(i + 1));
+        }
+    }
+
     /// Draws as many rows as there are, each as likely as any other every
     /// time, and says how often each of them came.
     pub fn draw(&mut self, rows: usize, counts: &mut Vec<u8>) {
@@ -256,6 +273,22 @@ mod tests {
         near(chi2_far(85.3, 24.0, 60.5), 0.540754044954);
         near(chi2_far(10.0, 5.0, 0.0), 1.0 - chi2_above(10.0, 5.0));
         assert!(chi2_far(85.3, 24.0, 5000.0) < 1e-100);
+    }
+
+    #[test]
+    fn shuffling_is_fair() {
+        let mut first = [0usize; 4];
+        for stream in 0..8000 {
+            let mut all = [0, 1, 2, 3];
+            Random::new(5, stream).shuffle(&mut all);
+            first[all[0]] += 1;
+            all.sort_unstable();
+            assert_eq!(all, [0, 1, 2, 3]);
+        }
+        assert!(first.iter().all(|n| n.abs_diff(2000) < 200), "{first:?}");
+        let mut r = Random::new(1, 1);
+        let mean = (0..10_000).map(|_| r.part()).sum::<f64>() / 10_000.0;
+        assert!((mean - 0.5).abs() < 0.01);
     }
 
     #[test]

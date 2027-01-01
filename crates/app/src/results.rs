@@ -1,20 +1,21 @@
 //! Results: calculating them, and how those that are open are looked at.
 
-use std::hash::{BuildHasher, Hasher};
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use mimamsa_data::{Column, Condition, Data, Matrix, Progress, Rows, Scale, Variable, matching};
 use mimamsa_model::{Kind, Model, Point};
 use mimamsa_report::{About, Chosen, Report, bootstrap_report, cb_bootstrap_report, cbsem_report, pls_report};
-use mimamsa_stats::{Layout, Plan, Sample, bootstrap, bootstrap_cb, estimate, estimate_cb, factor_scores, fit, scores};
+use mimamsa_stats::{Layout, Plan, Sample, Units, bootstrap, bootstrap_cb, estimate, estimate_cb, factor_scores, fit, scores};
 use mimamsa_ui::GridState;
 use serde::Serialize;
 
+use crate::analysis::{self, Analysis, Method, any_seed};
 use crate::app::{App, Front};
 use crate::jobs::Later;
-use crate::project::{Calculation, Kept, MATRIX, NO_RESULT, ResultSet};
+use crate::project::{Calculation, Kept, MATRIX, ModelSet, NO_RESULT, ResultSet};
 use crate::settings::View;
+use crate::stages::add_variables;
 use crate::tabs::{Page, Which};
 
 /// What the model with its results is called among the sections.
@@ -55,7 +56,7 @@ impl Binder {
 }
 
 /// What a model is calculated from.
-enum Source {
+pub(crate) enum Source {
     Rows(Arc<Data>),
     Matrix(Arc<Matrix>),
 }
@@ -64,13 +65,17 @@ enum Source {
 enum Task {
     Pls(Plan),
     CbSem(Layout),
+    /// What builds on a PLS-SEM model.
+    More(Method),
 }
 
 impl Task {
-    fn new(model: &Model, how: &Calculation) -> Result<Self, String> {
-        match &how.cbsem {
-            Some(cb) => Layout::new(model, cb).map(Self::CbSem),
-            None => Plan::new(model).map(Self::Pls),
+    /// `other` is the model that this one is compared with.
+    fn new(model: &Model, other: Option<&Model>, how: &Calculation) -> Result<Self, String> {
+        match (&how.cbsem, &how.analysis) {
+            (_, Some(_)) => Method::new(model, other).map(Self::More),
+            (Some(cb), _) => Layout::new(model, cb).map(Self::CbSem),
+            (None, _) => Plan::new(model).map(Self::Pls),
         }
     }
 
@@ -78,6 +83,7 @@ impl Task {
         match self {
             Self::Pls(plan) => &plan.variables,
             Self::CbSem(layout) => &layout.variables,
+            Self::More(method) => &method.variables,
         }
     }
 
@@ -86,6 +92,7 @@ impl Task {
         match self {
             Self::Pls(plan) => &plan.names,
             Self::CbSem(layout) => &layout.names[..layout.constructs],
+            Self::More(method) => &method.plans[0].names,
         }
     }
 }
@@ -93,6 +100,9 @@ impl Task {
 /// Work on a whole number of cells, or as much as there can be.
 fn cells(rows: usize, how: &Calculation, variables: usize) -> usize {
     let once = rows.saturating_mul(variables);
+    if let Some(analysis) = &how.analysis {
+        return if analysis.is_short() { once.saturating_mul(20) } else { usize::MAX };
+    }
     let Some(b) = &how.bootstrap else { return once };
     let times = if b.interval == mimamsa_stats::Interval::Studentized { 50 } else { 1 };
     once.max((rows.max(200) * variables).saturating_mul(b.samples as usize * times) / 100)
@@ -160,8 +170,15 @@ impl App {
         let method = self.result(id)?.method.clone();
         let before = self.binder().filter(|s| self.result(s.result).is_ok_and(|r| r.method == method)).map(|s| (s.section, s.page, s.chosen));
         let new = !self.binders.iter().any(|s| s.result == id);
-        let sections = self.report_of(id)?.sections.len();
+        let report = self.report_of(id)?;
+        let sections = report.sections.len();
+        // The methods that build on PLS-SEM have a finding of their own, which the
+        // model doesn't show. A map is there to be looked at.
+        let first = self.result(id)?.how.analysis.as_ref().map(|a| if matches!(a, Analysis::Importance { .. }) { report.sections.first().map_or(0, |s| s.tables.len()) } else { 0 });
         let binder = self.binder_for(id)?;
+        if let Some(page) = first.filter(|_| new) {
+            (binder.section, binder.page) = (Some(0), page);
+        }
         if let Some((section, page, chosen)) = before.filter(|(section, ..)| new && section.is_none_or(|s| s < sections)) {
             (binder.section, binder.page, binder.chosen) = (section, page, chosen);
         }
@@ -177,16 +194,17 @@ impl App {
     pub(crate) fn calculate<O: Serialize + 'static>(&mut self, model: u64, name: Option<String>, mut how: Calculation, done: fn(&mut App, u64) -> Result<O, String>) -> Result<Later<O>, String> {
         let set = self.model(model)?.clone();
         match (set.model.kind, &how.cbsem) {
+            _ if how.analysis.as_ref().is_some_and(|a| a.fits(set.model.kind)) => {}
             (Kind::CbSem, None) => return Err(format!("{} is a CB-SEM model. Calculate it with CB-SEM, or make a copy of it for PLS-SEM.", set.name)),
             (Kind::PlsSem, Some(_)) => return Err(format!("{} is a PLS-SEM model. Calculate it with PLS-SEM, or make a copy of it for CB-SEM.", set.name)),
             _ => {}
         }
-        let problems = self.project_mut()?.check(&set).problems;
-        if !problems.is_empty() {
-            let all: Vec<&str> = problems.iter().map(|p| p.text.as_str()).take(6).collect();
-            return Err(format!("{} can't be calculated yet. {}", set.name, all.join(" ")));
-        }
+        self.complete(&set)?;
         in_range(&how)?;
+        let other = match how.analysis.as_ref().and_then(|a| a.other()) {
+            Some(name) => Some(self.other_model(&set, name)?),
+            None => None,
+        };
         let data = set.data.ok_or("The model has no data. Choose the data it is for first.")?;
         let source = if self.set(data)?.is_matrix() {
             if how.which != Which::default() {
@@ -205,12 +223,17 @@ impl App {
             _ => None,
         };
         let about = About { model_name: set.name.clone(), data_name: self.set(data)?.name.clone(), group };
-        let task = Task::new(&set.model, &how)?;
+        let task = Task::new(&set.model, other.as_ref(), &how)?;
         let rows = if let Source::Rows(data) = &source { data.rows } else { 0 };
         let size = cells(rows, &how, task.variables().len());
         let project = self.project_mut()?;
         let (files, folder) = (project.files(), project.folder().to_path_buf());
-        let title = format!("{} of {}", if how.bootstrap.is_some() { "Bootstrapping" } else { set.model.kind.name() }, set.name);
+        let method = match &how.analysis {
+            Some(analysis) => analysis.title(),
+            None if how.bootstrap.is_some() => "Bootstrapping",
+            None => set.model.kind.name(),
+        };
+        let title = format!("{method} of {}", set.name);
         let asked = name.filter(|n| !n.trim().is_empty());
         if let Some(name) = &asked {
             project.document.new_result_name(Some(name), "")?;
@@ -239,12 +262,37 @@ impl App {
         })
     }
 
+    /// Whether a model is ready to be calculated, or else what it lacks.
+    pub(crate) fn complete(&mut self, set: &ModelSet) -> Result<(), String> {
+        let problems = self.project_mut()?.check(set).problems;
+        if problems.is_empty() {
+            return Ok(());
+        }
+        let all: Vec<&str> = problems.iter().map(|p| p.text.as_str()).take(6).collect();
+        Err(format!("{} can't be calculated yet. {}", set.name, all.join(" ")))
+    }
+
+    /// Another model that this one can be compared with.
+    fn other_model(&mut self, set: &ModelSet, name: &str) -> Result<Model, String> {
+        let other = self.project_mut()?.document.find_model(name)?.clone();
+        if other.id == set.id {
+            return Err(format!("{name} can't be compared with itself. Choose another model."));
+        }
+        if other.model.kind != set.model.kind || other.data != set.data {
+            return Err(format!("{} and {name} can only be compared if both are PLS-SEM models of the same data.", set.name));
+        }
+        self.complete(&other)?;
+        Ok(other.model)
+    }
+
     /// Adds the scores of the constructs to the data that results are of, as new variables.
     pub(crate) fn add_scores<O: Serialize + 'static>(&mut self, result: u64, done: fn(Vec<Variable>) -> O) -> Result<Later<O>, String> {
         let set = self.result(result)?.clone();
         let data = self.answers(set.data).map_err(|e| if self.set(set.data).is_ok() { e } else { "The data of these results isn't in the project any more.".into() })?;
         let model = self.report_of(result)?.model.clone();
-        let task = Task::new(&model, &set.how)?;
+        // Scores are those of the model itself, whatever was worked out from it.
+        let set = ResultSet { how: Calculation { analysis: None, ..set.how }, ..set };
+        let task = Task::new(&model, None, &set.how)?;
         let project = self.project_mut()?;
         let (files, folder) = (project.files(), project.folder().to_path_buf());
         let cells = data.rows * task.variables().len() * 2;
@@ -254,14 +302,7 @@ impl App {
         };
         let id = self.result(result)?.data;
         self.start("Adding scores to the data", cells, work, move |app, kept: Vec<Kept>| {
-            let first = app.project_in(&folder)?.change("Add scores of constructs", |d| {
-                let (variables, _) = d.answers_mut(id)?;
-                if let Some(taken) = kept.iter().find(|k| variables.iter().any(|v| v.variable.name == k.variable.name)) {
-                    return Err(format!("There is already a variable called {}.", taken.variable.name));
-                }
-                variables.extend(kept.iter().cloned());
-                Ok(variables.len() - kept.len())
-            })?;
+            let first = app.project_in(&folder)?.change("Add scores of constructs", |d| add_variables(d.answers_mut(id)?.0, &kept))?;
             app.show_data(id, Some(Page::Variables))?;
             app.show_new(id, first, &kept)?;
             Ok(done(kept.into_iter().map(|k| k.variable).collect()))
@@ -284,6 +325,12 @@ fn in_range(how: &Calculation) -> Result<(), String> {
             return Err("Modification indices can only be listed from zero or more.".into());
         }
     }
+    if let Some(analysis) = &how.analysis {
+        analysis.in_range()?;
+        if !analysis.is_flexible() && (how.pls.consistent || how.pls.units != Units::Standardized) {
+            return Err(format!("{} always works with standardized scores of the usual PLS-SEM. Leave `consistent` and `units` out.", analysis.title()));
+        }
+    }
     match &how.bootstrap {
         Some(b) if !(100..=100_000).contains(&b.samples) => Err("Draw between 100 and 100,000 samples.".into()),
         Some(b) if !(0.001..=0.5).contains(&b.level) => Err("The significance level has to be between 0.001 and 0.5.".into()),
@@ -297,21 +344,27 @@ fn in_words(conditions: &[Condition], data: &Data) -> String {
 }
 
 /// The answers that a calculation is made from.
-fn sampled(task: &Task, source: &Source, how: &Calculation, progress: &Progress) -> Result<Sample, String> {
-    let missing = how.cbsem.as_ref().map_or(how.pls.missing, |cb| cb.missing);
+pub(crate) fn sampled(variables: &[String], source: &Source, how: &Calculation, progress: &Progress) -> Result<Sample, String> {
+    let (missing, weight) = match &how.cbsem {
+        Some(cb) => (cb.missing, None),
+        None => (how.pls.missing, how.pls.weight.as_deref()),
+    };
     match source {
-        Source::Rows(data) => Sample::new(data, &matching(data, &how.conditions, progress)?, task.variables(), missing, progress),
-        Source::Matrix(matrix) => Sample::of_matrix(matrix, task.variables()),
+        Source::Rows(data) => Sample::weighted(data, &matching(data, &how.conditions, progress)?, variables, missing, weight, progress),
+        Source::Matrix(_) if weight.is_some() => Err("A matrix has no rows that could be weighted. Take the weighting variable out of the settings.".into()),
+        Source::Matrix(matrix) => Sample::of_matrix(matrix, variables),
     }
 }
 
 fn work_out(about: &About, model: &Model, task: &Task, source: &Source, how: &Calculation, progress: &Progress) -> Result<Report, String> {
-    let sample = sampled(task, source, how, progress)?;
+    if let (Task::More(method), Some(analysis)) = (task, &how.analysis) {
+        return analysis::work_out(about, model, method, source, how, analysis, progress);
+    }
+    let sample = sampled(task.variables(), source, how, progress)?;
     progress.check()?;
-    // Short enough to be copied by hand.
-    let seed = || std::hash::RandomState::new().build_hasher().finish() % 1_000_000_000;
-    let drawn = how.bootstrap.as_ref().map(|settings| (settings, settings.seed.unwrap_or_else(seed)));
+    let drawn = how.bootstrap.as_ref().map(|settings| (settings, settings.seed.unwrap_or_else(any_seed)));
     Ok(match task {
+        Task::More(_) => return Err("There is nothing to work out.".into()),
         Task::Pls(plan) => {
             let found = estimate(plan, &sample, &how.pls)?;
             match drawn {
@@ -338,16 +391,21 @@ fn work_out(about: &About, model: &Model, task: &Task, source: &Source, how: &Ca
 
 /// The scores as new variables. Rows that weren't used have none.
 fn scored(data: &Arc<Data>, task: &Task, set: &ResultSet, progress: &Progress) -> Result<(Vec<Variable>, Vec<Column>), String> {
-    let sample = sampled(task, &Source::Rows(data.clone()), &set.how, progress)?;
+    let sample = sampled(task.variables(), &Source::Rows(data.clone()), &set.how, progress)?;
     let all_scores = match task {
+        Task::More(_) => return Err("These results have no scores.".into()),
         Task::Pls(plan) => scores(plan, &sample, set.how.pls.units, &estimate(plan, &sample, &set.how.pls)?)?,
         Task::CbSem(layout) => factor_scores(layout, &sample, &estimate_cb(layout, &sample, &set.how.cbsem.clone().unwrap_or_default(), progress)?)?,
     };
-    let used: &Rows = sample.used().ok_or(MATRIX)?;
+    as_variables(data, sample.used().ok_or(MATRIX)?, task.constructs().iter().zip(all_scores), &format!("From {}", set.name), progress)
+}
+
+/// Scores of some constructs as new variables, with names that aren't taken.
+pub(crate) fn as_variables<'a>(data: &Data, used: &Rows, scores: impl Iterator<Item = (&'a String, Vec<f64>)>, made: &str, progress: &Progress) -> Result<(Vec<Variable>, Vec<Column>), String> {
     let mut names: Vec<String> = data.variables.iter().map(|v| v.name.clone()).collect();
     let mut new = Vec::new();
     let mut columns = Vec::new();
-    for (construct, values) in task.constructs().iter().zip(all_scores) {
+    for (construct, values) in scores {
         progress.check()?;
         let mut all = vec![f64::NAN; data.rows];
         values.iter().enumerate().for_each(|(place, v)| all[used.at(place)] = *v);
@@ -355,7 +413,7 @@ fn scored(data: &Arc<Data>, task: &Task, set: &ResultSet, progress: &Progress) -
         let score = format!("{construct} score");
         let name = [construct.clone(), score.clone()].into_iter().chain((2..).map(|n| format!("{score} {n}"))).find(free).unwrap_or(score);
         names.push(name.clone());
-        new.push(Variable { label: format!("Score of {construct}"), scale: Scale::Metric, made: format!("From {}", set.name), ..Variable::new(name) });
+        new.push(Variable { label: format!("Score of {construct}"), scale: Scale::Metric, made: made.into(), ..Variable::new(name) });
         columns.push(Column::from_numbers(&all));
     }
     Ok((new, columns))

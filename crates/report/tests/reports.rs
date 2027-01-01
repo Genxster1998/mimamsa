@@ -1,30 +1,18 @@
 //! Whole reports of the simulated survey, and the files made from them.
 
+mod common;
+
 use std::io::Cursor;
-use std::path::Path;
 
 use calamine::{Data as Value, Reader, Xlsx, open_workbook_from_rs};
-use mimamsa_data::{Contents, Options, Progress, Rows, read};
+use common::{dot, model, survey, table, value, whole};
+use mimamsa_data::{Progress, Rows};
 use mimamsa_model::{Kind, Measurement, Model};
-use mimamsa_report::{About, Cell, Chart, Chosen, Report, Table, bootstrap_report, cb_bootstrap_report, cbsem_report, excel, html, pls_report, sheet_names};
+use mimamsa_report::{About, Cell, Chart, Chosen, Report, bootstrap_report, cb_bootstrap_report, cbsem_report, excel, html, pls_report, sheet_names};
 use mimamsa_stats::{Bootstrap, CbSem, Layout, Means, Plan, Pls, Sample, Units, bootstrap, bootstrap_cb, estimate, estimate_cb, fit};
 
-fn model() -> Model {
-    let mut m = Model::new(Kind::PlsSem);
-    for (name, n) in [("QUAL", 4), ("PRICE", 3), ("TRUST", 3), ("SAT", 3), ("SWITCH", 3), ("LOY", 4)] {
-        m.add_construct(Some(name), &(1..=n).map(|i| format!("{name}{i}")).collect::<Vec<_>>(), None).unwrap();
-    }
-    for (from, to) in [("QUAL", "TRUST"), ("QUAL", "SAT"), ("PRICE", "SAT"), ("TRUST", "SAT"), ("SAT", "LOY"), ("TRUST", "LOY"), ("SWITCH", "LOY")] {
-        m.connect(from, to).unwrap();
-    }
-    m.constructs[1].measurement = Measurement::Formative;
-    m.arrange();
-    m
-}
-
 fn reports(m: &Model, how: &Pls, complete: bool) -> (Report, Report) {
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/simulated-survey.csv");
-    let Ok(Contents::Rows(data, _)) = read(&file, &Options::default(), &Progress::default()) else { panic!("the survey can't be read") };
+    let data = survey();
     let plan = Plan::new(m).unwrap();
     let sample = Sample::new(&data, &Rows::All(data.rows), &plan.variables, how.missing, &Progress::default()).unwrap();
     let e = estimate(&plan, &sample, how).unwrap();
@@ -36,8 +24,7 @@ fn reports(m: &Model, how: &Pls, complete: bool) -> (Report, Report) {
 }
 
 fn cb_reports(m: &Model, how: &CbSem, complete: bool) -> (Report, Report) {
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/simulated-survey.csv");
-    let Ok(Contents::Rows(data, _)) = read(&file, &Options::default(), &Progress::default()) else { panic!("the survey can't be read") };
+    let data = survey();
     let layout = Layout::new(m, how).unwrap();
     let sample = Sample::new(&data, &Rows::All(data.rows), &layout.variables, how.missing, &Progress::default()).unwrap();
     let e = estimate_cb(&layout, &sample, how, &Progress::default()).unwrap();
@@ -54,34 +41,6 @@ fn cb_model(formative: bool) -> Model {
         m.constructs[1].measurement = Measurement::Reflective;
     }
     m
-}
-
-fn table<'a>(r: &'a Report, section: &str, title: &str) -> &'a Table {
-    r.section(section).unwrap().tables.iter().find(|t| t.title == title).unwrap_or_else(|| panic!("{section} has no {title}"))
-}
-
-fn value(t: &Table, row: &str, column: &str) -> f64 {
-    let at = t.columns.iter().position(|c| c.title == column).unwrap_or_else(|| panic!("no column {column}"));
-    match t.rows.iter().find(|r| r.name == row).unwrap_or_else(|| panic!("no row {row} in {}", t.title)).cells[at] {
-        Some(Cell::Number(v)) => v,
-        ref other => panic!("{row}, {column} is {other:?}"),
-    }
-}
-
-fn whole(r: &Report) {
-    let mut titles: Vec<&str> = r.sections.iter().map(|s| s.title.as_str()).collect();
-    for s in &r.sections {
-        assert!(!s.tables.is_empty() && s.about.ends_with('.'), "{}", s.title);
-        for t in &s.tables {
-            assert!(!t.rows.is_empty() && t.rows.iter().all(|r| r.cells.len() == t.columns.len()), "{} in {}", t.title, s.title);
-        }
-    }
-    titles.sort_unstable();
-    titles.dedup();
-    assert_eq!(titles.len(), r.sections.len(), "every section has its own title");
-    let text = serde_json::to_string(r).unwrap();
-    assert!(!text.contains("null,\"beside"), "{text}");
-    assert_eq!(&serde_json::from_str::<Report>(&text).unwrap(), r, "a saved report comes back as it was");
 }
 
 #[test]
@@ -197,14 +156,6 @@ fn formative_constructs_have_weights() {
     assert!(cb.section("Reliability and validity").unwrap().tables[0].rows.iter().all(|r| r.name != "PRICE"));
     let page = html(&cb, Chosen::FIRST, 3, "Made with Mimamsa", "Mimamsa (2026).");
     assert!(!page.contains("NaN") && !page.contains(">inf"));
-}
-
-/// The smallest PNG there is.
-fn dot(_: &str, _: f32) -> Result<Vec<u8>, String> {
-    Ok(vec![
-        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89, 0, 0, 0, 13, 0x49, 0x44, 0x41, 0x54, 0x78,
-        0xda, 0x63, 0x64, 0x60, 0xf8, 0x5f, 0x0f, 0, 0x02, 0x87, 0x01, 0x80, 0xeb, 0x47, 0xba, 0x92, 0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
-    ])
 }
 
 #[test]

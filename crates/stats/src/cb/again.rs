@@ -109,5 +109,6 @@ pub fn bootstrap_cb(layout: &Layout, sample: &Sample, how: &CbSem, settings: &Bo
     let exact = if run.turn.is_some() { vec![estimate.fit[0].chi2] } else { Vec::new() };
     let (mut out, exact) = repeat(&run, sample.cases, &original, &exact, settings, seed, progress)?;
     out.chi2 = exact.into_iter().next();
+    out.draws = Vec::new();
     Ok(out)
 }

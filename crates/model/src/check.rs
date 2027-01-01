@@ -78,6 +78,9 @@ impl Model {
         } else if !data.rows && !self.moderations.is_empty() {
             all.push(general("Moderators and quadratic effects need rows of answers. This data is a matrix."));
         }
+        if pls && !data.rows && self.paths.iter().any(|p| p.copula) {
+            all.push(general("Gaussian copulas need rows of answers. This data is a matrix."));
+        }
         all
     }
 

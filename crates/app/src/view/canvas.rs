@@ -9,7 +9,7 @@ use mimamsa_model::{Ink, Kind, Measurement, Model, Parts, Place, Places, Point, 
 use mimamsa_ui::{self as ui, space};
 use serde_json::{Value as Json, json};
 
-use super::actions::{ARRANGE, EXPORT_MODEL, FROM_NAMES, IMPORT, TOOL_CONSTRUCT};
+use super::actions::{ARRANGE, EXPORT_MODEL, FROM_NAMES, HIGHER_ORDER, IMPORT, TOOL_CONSTRUCT};
 use super::dialogs::take_keyboard;
 use super::moves::{Hit, View, apart, bent, equal, hit, inside, line_up, lined_up, middle, moved, placement, segment};
 use crate::app::App;
@@ -789,6 +789,9 @@ impl Canvas<'_> {
                 if item(ui, if folded { "eye" } else { "eye-off" }, if folded { "Show indicators" } else { "Hide indicators" }) {
                     self.ask("change_constructs", change(json!({ "constructs": picked.constructs, "show_indicators": folded })));
                 }
+                if self.model.kind == Kind::PlsSem && some.len() > 1 && item(ui, HIGHER_ORDER.icon, HIGHER_ORDER.title) {
+                    self.ask("open_dialog", json!({ "dialog": "add_higher_order" }));
+                }
                 ui.menu_button(ui::icons::with("move", "Indicators stand"), |ui| {
                     for side in mimamsa_model::Side::ALL {
                         if ui.button(side.name()).clicked() {
@@ -814,6 +817,12 @@ impl Canvas<'_> {
                 });
                 if item(ui, "superscript", "Add a quadratic effect") {
                     self.ask("add_moderators", json!({ "moderations": [{ "from": path.from, "to": path.to, "moderators": [path.from] }] }));
+                }
+                if self.model.kind == Kind::PlsSem {
+                    let on = self.model.path(&path.from, &path.to).is_some_and(|p| p.copula);
+                    if item(ui, "chart-spline", if on { "Take the Gaussian copula away" } else { "Add a Gaussian copula" }) {
+                        self.ask("set_copulas", json!({ "paths": [path], "on": !on }));
+                    }
                 }
                 if bent && item(ui, "minus", "Make straight") {
                     self.ask("place_in_model", json!({ "paths": [{ "from": path.from, "to": path.to, "bends": [] }] }));
@@ -994,6 +1003,8 @@ fn ink(ui: &egui::Ui, of: Ink) -> Color32 {
         Ink::Label => [0xa4, 0xa9, 0xb4],
         Ink::Grid => [0x3a, 0x3c, 0x42],
         Ink::Bar => [0x33, 0x8c, 0xed],
+        Ink::Second => [0xea, 0x7a, 0x3c],
+        Ink::Third => [0xde, 0xba, 0xd2],
         Ink::Mark => [0xdc, 0xde, 0xe2],
         Ink::Low => [0x45, 0x70, 0xad],
         Ink::Middle => [0x5a, 0x98, 0xe6],

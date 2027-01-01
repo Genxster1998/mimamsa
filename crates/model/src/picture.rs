@@ -30,6 +30,9 @@ pub enum Ink {
     Label,
     Grid,
     Bar,
+    /// The bars of a second and a third group beside those of the first.
+    Second,
+    Third,
     /// A line in a chart that says where something is.
     Mark,
     /// Three lines in a chart, from low to high.
@@ -267,7 +270,14 @@ impl Model {
         // a number with something beside it. There it stands in two lines.
         let narrow = |c: usize, i: usize, arm: &[Point; 2]| (places.constructs[c].boxes[i].centre().x - arm[1].x).abs() < 0.5;
         let arms = arms.map(|(c, i, arm)| (arm.to_vec(), numbers.arms.get(c).and_then(|a| a.get(i)), narrow(c, i, arm)));
-        let paths = places.paths.iter().enumerate().map(|(i, line)| (line.clone(), numbers.paths.get(i), false));
+        // Copulas have no place of their own, only their sign.
+        let signed = |(i, p): (usize, &crate::Path)| match (numbers.paths.get(i).map_or("", String::as_str), p.copula) {
+            (number, false) => number.to_string(),
+            ("", true) => "GC".into(),
+            (number, true) => format!("{number} GC"),
+        };
+        let signed: Vec<String> = self.paths.iter().enumerate().map(signed).collect();
+        let paths = places.paths.iter().zip(&signed).map(|(line, text)| (line.clone(), Some(text), false));
         let others = places.moderations.iter().enumerate().map(|(i, (_, line))| (line.clone(), numbers.moderations.get(i), false));
         let bows = places.covariances.iter().zip(numbers.covariances.iter().map(Some).chain(std::iter::repeat(None)));
         let bows = bows.chain(places.error_covariances.iter().zip(numbers.error_covariances.iter().map(Some).chain(std::iter::repeat(None))));
@@ -387,6 +397,9 @@ pub fn light(ink: Ink) -> [u8; 3] {
         Ink::Label => [0x5b, 0x61, 0x6e],
         Ink::Grid => [0xe3, 0xe5, 0xea],
         Ink::Bar => [0x2a, 0x78, 0xd6],
+        // Chosen so that people who are colour-blind can tell them apart as well.
+        Ink::Second => [0xe0, 0x6a, 0x2b],
+        Ink::Third => [0x7e, 0x1b, 0x3c],
         Ink::Mark => [0x2a, 0x2e, 0x37],
         Ink::Low => [0x55, 0x98, 0xe7],
         Ink::Middle => [0x1f, 0x62, 0xb8],

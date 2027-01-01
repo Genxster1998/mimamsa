@@ -1,5 +1,6 @@
 //! The list of commands.
 
+mod analyses;
 mod data;
 mod groups;
 mod models;
@@ -108,6 +109,7 @@ pub(crate) fn list() -> Vec<Command> {
     all.extend(groups::list());
     all.extend(models::list());
     all.extend(results::list());
+    all.extend(analyses::list());
     all.push(Command::new("quit", "Quit", Effect::Loses, "Closes the app. Only use it when the person asks, or to close a window you opened yourself.", |app, _: Nothing| {
         app.quit();
         status(app)

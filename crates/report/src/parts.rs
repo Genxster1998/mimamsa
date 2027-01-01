@@ -1,9 +1,10 @@
 //! What the reports of all methods are put together from.
 
 use mimamsa_data::{Gaps, count, grouped, short};
-use mimamsa_stats::{Bootstrap, Bootstrapped, Part, Sample, Tested};
+use mimamsa_model::Model;
+use mimamsa_stats::{Bootstrap, Bootstrapped, Part, Pls, Sample, Tested, Units};
 
-use crate::{Cell, Chart, Column, Mark, Row, Rule, Section, Table};
+use crate::{Cell, Chart, Column, FORMAT, Mark, Marks, Report, Row, Rule, Section, Table};
 
 /// What a report says about where its numbers come from.
 #[derive(Clone, Debug, Default)]
@@ -62,12 +63,17 @@ pub(crate) fn missing(sample: &Sample) -> Option<String> {
 }
 
 pub(crate) fn details(about: &About, sample: &Sample, settings: Vec<(&str, String)>) -> Section {
+    details_of(about, sample, sample.cases, settings)
+}
+
+/// The same for several samples, which have this many rows together.
+pub(crate) fn details_of(about: &About, sample: &Sample, cases: usize, settings: Vec<(&str, String)>) -> Section {
     let mut s = section(DETAILS, "Settings", "What was calculated, and how.");
     let mut all = vec![("Model", about.model_name.clone()), ("Data", about.data_name.clone())];
     if let Some(group) = &about.group {
         all.push(("Rows", group.clone()));
     }
-    all.push(("Rows", grouped(sample.cases)));
+    all.push(("Rows", grouped(cases)));
     if sample.has_rows() {
         all.push(("Missing answers", sample.gaps.name().into()));
     }
@@ -91,6 +97,42 @@ pub(crate) fn indicators(names: &[String], sample: &Sample) -> Section {
 /// Such as "2.5%".
 pub(crate) fn percent(part: f64) -> String {
     format!("{}%", short((part * 1e5).round() / 1e3))
+}
+
+/// How a PLS-SEM model is estimated, for the settings of all that is made from it.
+pub(crate) fn algorithm(how: &Pls) -> Vec<(&'static str, String)> {
+    let mut all = vec![
+        ("Algorithm", if how.consistent { "Consistent PLS-SEM" } else { "PLS-SEM" }.to_string()),
+        ("Weighting scheme", if how.iterations == 0 { "None (sum scores)" } else { how.scheme.name() }.into()),
+    ];
+    if how.consistent {
+        all.push(("Weights are found with", if how.connect_all { "All constructs connected" } else { "The paths of the model" }.into()));
+    }
+    if let Some(weight) = &how.weight {
+        all.push(("Rows are weighted by", weight.clone()));
+    }
+    all.push(("Results", how.units.name().into()));
+    all
+}
+
+/// The same for methods that only know standardized results of plain PLS-SEM.
+pub(crate) fn plain(how: &Pls) -> Vec<(&'static str, String)> {
+    algorithm(&Pls { consistent: false, units: Units::Standardized, ..how.clone() })
+}
+
+pub(crate) fn finished(about: &About, model: &Model, method: &str, notes: Vec<String>, marks: Marks, sections: Vec<Section>) -> Report {
+    Report {
+        format: FORMAT,
+        method: method.into(),
+        model_name: about.model_name.clone(),
+        data_name: about.data_name.clone(),
+        notes,
+        model: model.clone(),
+        drawn: None,
+        marks,
+        sections,
+        segments: Vec::new(),
+    }
 }
 
 /// What the bootstrap says about these results, by their names.

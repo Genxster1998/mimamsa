@@ -47,8 +47,14 @@ pub(super) fn search(variables: &[Kept], words: &str, fits: impl Fn(&Variable) -
 
 /// Chooses one variable from a list that drops down.
 pub(super) fn pick_variable(ui: &mut egui::Ui, id: egui::Id, name: &str, width: f32, variables: &[Kept], now: &mut String, fits: impl Fn(&Variable) -> bool) -> bool {
+    pick_variable_or(ui, id, name, width, variables, now, "Choose a variable", fits)
+}
+
+/// The same for what can do without one. `none` says so.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn pick_variable_or(ui: &mut egui::Ui, id: egui::Id, name: &str, width: f32, variables: &[Kept], now: &mut String, none: &str, fits: impl Fn(&Variable) -> bool) -> bool {
     let mut picked = None;
-    let shown = if now.is_empty() { "Choose a variable" } else { now.as_str() };
+    let shown = if now.is_empty() { none } else { now.as_str() };
     let list = ui::select(id, name).selected_text(shown).width(width).truncate().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
     list.show_ui(ui, |ui| {
         ui.set_min_width(width.max(ui::width::INPUT_MD));

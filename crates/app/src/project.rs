@@ -21,15 +21,16 @@ use mimamsa_report::Report;
 use mimamsa_stats::{Bootstrap, CbSem, Pls};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use crate::analysis::Analysis;
 use crate::board::Checked;
 use crate::tabs::Which;
 
 const FILE: &str = "project.json";
 /// Versions of the app that need another kind of file count this up. Models
-/// came with 2, results with 3, and constraints and results of CB-SEM with 4. A
-/// project without them is still written as before, so that older versions can
-/// open it.
-const FORMAT: u32 = 4;
+/// came with 2, results with 3, constraints and results of CB-SEM with 4, and
+/// Gaussian copulas and all that builds on PLS-SEM with 5. A project without
+/// them is still written as before, so that older versions can open it.
+const FORMAT: u32 = 5;
 /// How many steps can be undone.
 const STEPS: usize = 200;
 
@@ -80,6 +81,9 @@ pub struct Calculation {
     /// Nothing if the model was only estimated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bootstrap: Option<Bootstrap>,
+    /// What was worked out from the model, if not its own results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analysis: Option<Analysis>,
     /// Which rows were chosen, and what that meant then.
     #[serde(default)]
     pub which: Which,
@@ -91,7 +95,10 @@ impl Calculation {
     /// Which rows were used, unless it was all of them.
     pub fn rows(&self) -> Option<String> {
         let words = || self.conditions.iter().map(|c| c.in_words(None)).collect::<Vec<_>>().join(" and ");
-        self.which.group.clone().or_else(|| (!self.conditions.is_empty()).then(words))
+        let of = self.which.group.clone().or_else(|| (!self.conditions.is_empty()).then(words));
+        let Some([a, b]) = self.analysis.as_ref().and_then(Analysis::groups) else { return of };
+        let both = format!("{} and {}", a.name, b.name);
+        Some(of.map_or(both.clone(), |of| format!("{both}, where {of}")))
     }
 }
 
@@ -449,8 +456,11 @@ impl Project {
         new.revision = self.document.revision + 1;
         new.last = new.last.max(self.document.last);
         let laid_down = |m: &ModelSet| !m.model.constraints.is_empty() || !m.model.error_covariances.is_empty();
+        let copula = |m: &ModelSet| m.model.paths.iter().any(|p| p.copula);
+        let builds_on = |r: &ResultSet| r.how.analysis.is_some() || r.how.pls.weight.is_some();
         new.format = match (new.results.is_empty(), new.models.is_empty()) {
-            _ if new.results.iter().any(|r| r.how.cbsem.is_some()) || new.models.iter().any(laid_down) => FORMAT,
+            _ if new.results.iter().any(builds_on) || new.models.iter().any(copula) => FORMAT,
+            _ if new.results.iter().any(|r| r.how.cbsem.is_some()) || new.models.iter().any(laid_down) => 4,
             (false, _) => 3,
             (true, false) => 2,
             (true, true) => 1,
@@ -1067,7 +1077,7 @@ mod tests {
         let p = Project::create(&place.0, "p").unwrap();
         let folder = p.folder().to_path_buf();
         drop(p);
-        fs::write(folder.join(FILE), r#"{"format": 5, "revision": 1, "something": "new"}"#).unwrap();
+        fs::write(folder.join(FILE), format!(r#"{{"format": {}, "revision": 1, "something": "new"}}"#, FORMAT + 1)).unwrap();
         assert!(Project::open(&folder).is_err_and(|e| e.contains("newer version")));
         fs::write(folder.join(FILE), "{ half").unwrap();
         assert!(Project::open(&folder).is_err_and(|e| e.contains("damaged")));

@@ -81,11 +81,14 @@ pub struct Pls {
     pub stop: u32,
     /// What to do where answers are missing.
     pub missing: Gaps,
+    /// A variable that says how much each row counts, such as a survey weight (weighted PLS). Left out, all count the same.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weight: Option<String>,
 }
 
 impl Default for Pls {
     fn default() -> Self {
-        Self { scheme: Scheme::Path, consistent: false, connect_all: false, units: Units::Standardized, iterations: 3000, stop: 7, missing: Gaps::Mean }
+        Self { scheme: Scheme::Path, consistent: false, connect_all: false, units: Units::Standardized, iterations: 3000, stop: 7, missing: Gaps::Mean, weight: None }
     }
 }
 
@@ -141,7 +144,8 @@ impl Estimate {
     /// The score that a construct would have on average where those before it
     /// have these scores.
     pub fn expected(&self, plan: &Plan, construct: usize, scores: &[f64]) -> f64 {
-        let value = |node: usize| scores.get(node).copied().unwrap_or_else(|| plan.products[node - plan.constructs()].factors.iter().map(|f| scores[*f]).product());
+        // Copulas are 0 on average.
+        let value = |node: usize| scores.get(node).copied().unwrap_or_else(|| plan.products.get(node - plan.constructs()).map_or(0.0, |p| p.factors.iter().map(|f| scores[*f]).product()));
         self.intercepts[construct] + plan.before[construct].iter().zip(&self.paths[construct]).map(|(b, p)| p * value(*b)).sum::<f64>()
     }
 }
@@ -172,7 +176,7 @@ pub(crate) struct Scored {
 
 /// Solves a regression: coefficients, explained variance, and the diagonal of
 /// the inverse. `v` are covariances.
-fn regress(v: &Mat, on: &[usize], of: usize) -> Option<(Vec<f64>, f64, Vec<f64>)> {
+pub(crate) fn regress(v: &Mat, on: &[usize], of: usize) -> Option<(Vec<f64>, f64, Vec<f64>)> {
     if on.is_empty() {
         return Some((Vec::new(), 0.0, Vec::new()));
     }
@@ -302,7 +306,7 @@ pub(crate) fn lines(plan: &Plan, units: Units, weights: &[Vec<f64>], known: &Kno
 }
 
 /// Estimates a model. `second` goes through the answers once more, which only
-/// products of constructs need. Without `full`, the quality is left out.
+/// products of constructs and copulas need. Without `full`, the quality is left out.
 pub(crate) fn solve(plan: &Plan, how: &Pls, known: &Known, second: &dyn Fn(&[Line]) -> Moments, full: bool) -> Result<Estimate, String> {
     let (count, nodes) = (plan.constructs(), plan.nodes());
     let r = known.correlations;
@@ -329,7 +333,7 @@ pub(crate) fn solve(plan: &Plan, how: &Pls, known: &Known, second: &dyn Fn(&[Lin
     let (lines, deviations) = lines(plan, how.units, &weights, known);
     let mut means: Vec<f64> = (0..count).map(|c| lines[c].shift + lines[c].parts.iter().map(|(v, w)| w * known.means[*v]).sum::<f64>()).collect();
     let mut v = Mat::from_fn(count, count, |a, b| between[(a, b)] * deviations[a] * deviations[b]);
-    if !plan.products.is_empty() {
+    if plan.needs_rows() {
         let found = second(&lines);
         (v, means) = (found.covariances(), found.means());
     }
@@ -463,13 +467,13 @@ pub fn estimate(plan: &Plan, sample: &Sample, how: &Pls) -> Result<Estimate, Str
 }
 
 pub(crate) fn check(plan: &Plan, sample: &Sample) -> Result<(), String> {
-    if !plan.products.is_empty() && !sample.has_rows() {
-        return Err("Moderators and quadratic effects need rows of answers. This data is a matrix.".into());
+    if plan.needs_rows() && !sample.has_rows() {
+        return Err("Moderators, quadratic effects and Gaussian copulas need rows of answers. This data is a matrix.".into());
     }
     Ok(())
 }
 
-fn whole<'a>(sample: &'a Sample, means: &'a [f64], deviations: &'a [f64]) -> Known<'a> {
+pub(crate) fn whole<'a>(sample: &'a Sample, means: &'a [f64], deviations: &'a [f64]) -> Known<'a> {
     Known { cases: sample.cases as f64, correlations: &sample.correlations, means, deviations, own_means: &sample.means, own_deviations: &sample.deviations }
 }
 

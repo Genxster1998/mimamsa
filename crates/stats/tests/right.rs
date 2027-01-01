@@ -1,42 +1,13 @@
 //! Compares results with those that R finds for the same model and data.
 //! `scripts/test-pls` makes the files with the right numbers.
 
-use std::path::Path;
+mod common;
 
-use mimamsa_data::{Data, Gaps, Options, Progress, Rows, read};
-use mimamsa_model::{Kind, Measurement, Model};
+use common::{model, right, same, survey};
+use mimamsa_data::{Data, Gaps, Progress, Rows};
+use mimamsa_model::Model;
 use mimamsa_stats::{Bootstrap, Bootstrapped, Estimate, Interval, Mat, Part, Plan, Pls, Sample, Scheme, Units, bootstrap, estimate, fit, scores};
 use serde_json::Value;
-
-fn here(file: &str) -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join(file)
-}
-
-fn right(file: &str) -> Value {
-    serde_json::from_slice(&std::fs::read(here("tests/right").join(file)).unwrap()).unwrap()
-}
-
-fn survey() -> Data {
-    match read(&here("../../examples/simulated-survey.csv"), &Options::default(), &Progress::default()).unwrap() {
-        mimamsa_data::Contents::Rows(data, _) => data,
-        mimamsa_data::Contents::Matrix(..) => panic!("this isn't a table"),
-    }
-}
-
-fn model(formative: &[&str]) -> Model {
-    let mut m = Model::new(Kind::PlsSem);
-    for (name, n) in [("QUAL", 4), ("PRICE", 3), ("TRUST", 3), ("SAT", 3), ("SWITCH", 3), ("LOY", 4)] {
-        let items: Vec<String> = (1..=n).map(|i| format!("{name}{i}")).collect();
-        m.add_construct(Some(name), &items, None).unwrap();
-        if formative.contains(&name) {
-            m.constructs.last_mut().unwrap().measurement = Measurement::Formative;
-        }
-    }
-    for (from, to) in [("QUAL", "TRUST"), ("QUAL", "SAT"), ("PRICE", "SAT"), ("TRUST", "SAT"), ("SAT", "LOY"), ("TRUST", "LOY"), ("SWITCH", "LOY")] {
-        m.connect(from, to).unwrap();
-    }
-    m
-}
 
 struct Done {
     plan: Plan,
@@ -55,14 +26,6 @@ fn run(m: &Model, how: Pls) -> Done {
 
 fn exact() -> Pls {
     Pls { stop: 11, ..Pls::default() }
-}
-
-#[track_caller]
-fn same(what: &str, ours: f64, right: &Value, off: f64) {
-    match right.as_f64() {
-        Some(right) => assert!((ours - right).abs() <= off, "{what}: {ours} isn't {right}"),
-        None => panic!("{what}: there is nothing to compare {ours} with"),
-    }
 }
 
 /// Compares all that seminr reports with an estimate.
@@ -86,7 +49,7 @@ fn compare(d: &Done, right: &Value, formative: &[&str]) {
             same(item, e.item_vif[c][i], &right["vif_items"][name][item], OFF);
         }
         for (i, from) in plan.before[c].iter().enumerate() {
-            let from = plan.node(*from);
+            let from = &*plan.node(*from);
             same(&format!("{from} > {name}"), e.paths[c][i], &right["paths"][from][name], OFF);
             if e.paths[c].len() > 1 {
                 same(&format!("vif {from} > {name}"), e.vif[c][i], &right["vif_paths"][name][from], OFF);
@@ -127,7 +90,7 @@ fn estimates_are_those_of_seminr() {
             same("cross loading", plain.e.cross[(v, c)], &right["plain"]["cross"][item][a], 1e-8);
         }
         for (i, from) in plain.plan.before[c].iter().enumerate() {
-            same("f²", plain.e.f2[c][i], &right["plain"]["f2"][plain.plan.node(*from)][a], 1e-8);
+            same("f²", plain.e.f2[c][i], &right["plain"]["f2"][&*plain.plan.node(*from)][a], 1e-8);
         }
     }
     compare(&run(&model(&[]), Pls { scheme: Scheme::Factor, ..exact() }), &right["factor"], &[]);

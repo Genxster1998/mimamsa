@@ -417,7 +417,18 @@ pub fn cbsem_report(about: &About, model: &Model, layout: &Layout, sample: &Samp
         ("T values", &z, None),
     ];
     let marks = m.marks(drawn.as_ref().unwrap_or(model), of_constructs, &kinds, 2);
-    Report { format: FORMAT, method: method(layout).into(), model_name: about.model_name.clone(), data_name: about.data_name.clone(), notes, model: model.clone(), drawn, marks, sections }
+    Report {
+        format: FORMAT,
+        method: method(layout).into(),
+        model_name: about.model_name.clone(),
+        data_name: about.data_name.clone(),
+        notes,
+        model: model.clone(),
+        drawn,
+        marks,
+        sections,
+        segments: Vec::new(),
+    }
 }
 
 /// Notes that the estimate and its bootstrap share.
@@ -642,5 +653,6 @@ pub fn cb_bootstrap_report(about: &About, model: &Model, layout: &Layout, sample
         drawn,
         marks,
         sections,
+        segments: Vec::new(),
     }
 }

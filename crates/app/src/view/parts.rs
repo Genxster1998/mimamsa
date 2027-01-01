@@ -7,7 +7,7 @@ use mimamsa_model::{Constraint, Construct, Covariance, Ends, ErrorCovariance, Ki
 use mimamsa_ui::{self as ui, IconRow, Status, space};
 use serde_json::{Value as Json, json};
 
-use super::actions::{ALIGNMENTS, COPY_MODEL, EXPORT_MODEL, RENAME_MODEL};
+use super::actions::{ALIGNMENTS, COPY_MODEL, EXPORT_MODEL, HIGHER_ORDER, RENAME_MODEL, TWO_STAGES};
 use super::details::{fact, field, same};
 use super::dialogs::about;
 use super::fields::{number, scale_icon};
@@ -308,6 +308,13 @@ impl App {
             });
         }
         let m = &set.model;
+        let parts = if m.kind == Kind::PlsSem { m.lower_of(&c.name) } else { Vec::new() };
+        if !parts.is_empty() {
+            ui::section_title(ui, "Stands for", Some(parts.len()), |_| {});
+            ui.add(egui::Label::new(ui::hint(mimamsa_data::listed(&parts))).wrap());
+            ui.add_space(space::S);
+            self.large(ui, &TWO_STAGES);
+        }
         if m.kind == Kind::CbSem {
             Self::estimation(ui);
             self.constraint(ui, m, "Variance", Param::Variance { construct: c.name.clone() });
@@ -441,6 +448,14 @@ impl App {
             Self::estimation(ui);
             self.constraint(ui, m, "Path", Param::Path { from: path.from.clone(), to: path.to.clone() });
         }
+        if m.kind == Kind::PlsSem {
+            let mut copula = m.path(&path.from, &path.to).is_some_and(|p| p.copula);
+            ui.add_space(space::S);
+            if ui.checkbox(&mut copula, "Gaussian copula").changed() {
+                self.ask("set_copulas", json!({ "paths": [path], "on": copula }));
+            }
+            ui.add(egui::Label::new(ui::hint("Corrects the path for causes that both share and the model lacks (endogeneity).")).wrap());
+        }
         let here: Vec<&Moderation> = m.moderations.iter().filter(|a| a.from == path.from && a.to == path.to).collect();
         ui::section_title(ui, "Moderators", Some(here.len()).filter(|n| *n > 0), |_| {});
         for one in &here {
@@ -513,6 +528,10 @@ impl App {
             ui.add(egui::Label::new(ui::hint(mimamsa_data::listed(&names))).wrap());
             ui.add_space(space::S);
             self.common_to_constructs(ui, m.kind, &some);
+            if m.kind == Kind::PlsSem && some.len() > 1 {
+                ui.add_space(space::S);
+                self.large(ui, &HIGHER_ORDER);
+            }
         } else {
             ui.add(egui::Label::new(ui::hint(parts.in_words())).wrap());
         }

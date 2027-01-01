@@ -2,7 +2,7 @@
 //! and files of them.
 
 use mimamsa_data::Gaps;
-use mimamsa_model::{Kind, Measurement};
+use mimamsa_model::{Kind, Measurement, Problem};
 use mimamsa_stats::{Bootstrap, CbSem, Interval, Means, Pls, Scale, Scheme, Start, Units};
 use mimamsa_ui::{self as ui, Status, space};
 use serde_json::{Value, json};
@@ -12,8 +12,10 @@ use super::names::name_field;
 use super::{arguments, choose_rows, new_name, which_arguments};
 use crate::app::{App, Dialog};
 use crate::commands::Export;
+use crate::project::Kept;
 use crate::settings::{expanded, shortened};
 use crate::tabs::Which;
+use crate::view::fields::pick_variable_or;
 use crate::view::pages::gaps_name;
 
 /// So many of a model's problems are listed.
@@ -55,7 +57,7 @@ impl App {
         // As the results in front were made, or else the last ones of this model.
         let model = self.to_calculate(&None)?;
         let set = self.model(model)?;
-        if Some(set.model.kind) != dialog.calculates() {
+        if !dialog.calculates().contains(&set.model.kind) {
             return Err(format!("{} is a {} model. Open the window for that.", set.name, set.model.kind.name()));
         }
         let front = self.binder().map(|b| b.result);
@@ -80,20 +82,12 @@ impl App {
         let problems = self.checked(id).problems.clone();
         let rows = set.data.filter(|d| self.set(*d).is_ok_and(|d| !d.is_matrix()));
         let bootstrap = matches!(dialog, Dialog::BootstrapPls | Dialog::BootstrapCbsem);
-        let covariance_based = dialog.calculates() == Some(Kind::CbSem);
+        let covariance_based = dialog.calculates() == [Kind::CbSem];
         let (icon, title) = if bootstrap { ("dices", format!("Bootstrapping of {}", set.name)) } else { ("play", format!("Calculate {}", set.name)) };
         self.sheet(ctx, dialog, icon, title, ui::width::MODAL_MD, |app, ui| {
-            for problem in problems.iter().take(FEW) {
-                ui::notice_small(ui, Status::Warning, &problem.text);
-            }
-            if problems.len() > FEW {
-                ui.label(ui::hint(format!("and {} more", problems.len() - FEW)));
-            }
-            if !problems.is_empty() {
-                ui.add_space(space::M);
-            }
+            list_problems(ui, &problems);
             let mut d = std::mem::take(&mut app.drafts.results);
-            let seed = if bootstrap { samples(ui, &mut d) } else { Ok(None) };
+            let seed = if bootstrap { samples(ui, &mut d.bootstrap, &mut d.seed) } else { Ok(None) };
             let about = if covariance_based {
                 if set.model.paths.is_empty() {
                     "A confirmatory factor analysis (CFA): how well the indicators measure the constructs. There are no paths to estimate."
@@ -119,9 +113,10 @@ impl App {
                 let about = "Mean replacement uses all rows. Casewise deletion leaves out rows that lack an answer to any indicator of the model.";
                 choice(ui, "Missing answers", about, if covariance_based { &mut d.cbsem.missing } else { &mut d.pls.missing }, &Gaps::ALL, gaps_name);
             }
+            let variables = rows.map(|id| app.numeric(id)).unwrap_or_default();
             let formative = set.model.constructs.iter().any(|c| c.measurement == Measurement::Formative);
             let d_ref = &mut d;
-            let mut all = |ui: &mut egui::Ui| if covariance_based { more_cbsem(ui, &mut d_ref.cbsem, formative) } else { more(ui, &mut d_ref.pls) };
+            let mut all = |ui: &mut egui::Ui| if covariance_based { more_cbsem(ui, &mut d_ref.cbsem, formative) } else { more(ui, &mut d_ref.pls, true, &variables) };
             if bootstrap {
                 ui.add_space(space::S);
                 ui::fold(ui, "bootstrap-more", "More settings", all);
@@ -149,6 +144,12 @@ impl App {
             app.drafts.results = d;
             app.end(ui, dialog, "Calculate", true, ready);
         });
+    }
+
+    /// The variables of some data that are numbers.
+    pub(super) fn numeric(&self, data: u64) -> Vec<Kept> {
+        let set = self.set(data).ok().filter(|d| !d.is_matrix());
+        set.into_iter().flat_map(|d| d.variables()).filter(|v| v.variable.scale != mimamsa_data::Scale::Text).cloned().collect()
     }
 
     pub(super) fn rename_results_dialog(&mut self, ctx: &egui::Context) {
@@ -216,16 +217,28 @@ impl App {
     }
 }
 
+/// What is wrong with the model that is to be calculated.
+pub(super) fn list_problems(ui: &mut egui::Ui, problems: &[Problem]) {
+    for problem in problems.iter().take(FEW) {
+        ui::notice_small(ui, Status::Warning, &problem.text);
+    }
+    if problems.len() > FEW {
+        ui.label(ui::hint(format!("and {} more", problems.len() - FEW)));
+    }
+    if !problems.is_empty() {
+        ui.add_space(space::M);
+    }
+}
+
 /// Adds these fields to the others.
-fn add(all: &mut Value, more: Value) {
+pub(super) fn add(all: &mut Value, more: Value) {
     if let (Value::Object(all), Value::Object(more)) = (all, more) {
         all.extend(more);
     }
 }
 
 /// How samples are drawn. Gives the seed.
-fn samples(ui: &mut egui::Ui, d: &mut Drafts) -> Result<Option<u64>, String> {
-    let b = &mut d.bootstrap;
+pub(super) fn samples(ui: &mut egui::Ui, b: &mut Bootstrap, seed: &mut String) -> Result<Option<u64>, String> {
     ui::setting_row(ui, "Samples", Some("10,000 for what you publish. With fewer, results change a little from one seed to another."), |ui| {
         ui.add(ui::Number::new(&mut b.samples).range(100..=100_000).step(1000.0).width(ui::width::NUM_MD).name("Samples"));
     });
@@ -236,30 +249,57 @@ fn samples(ui: &mut egui::Ui, d: &mut Drafts) -> Result<Option<u64>, String> {
         Interval::BiasCorrected => "Bias-corrected (BCa)",
         other => other.name(),
     });
+    test(ui, &mut b.one_tailed, &mut b.level);
+    let seed = seed_row(ui, seed);
+    ui.add_space(space::M);
+    seed
+}
+
+/// How a test decides.
+pub(super) fn test(ui: &mut egui::Ui, one_tailed: &mut bool, level: &mut f64) {
     ui::setting_row(ui, "Test", Some("In one direction only if theory says whether effects are positive or negative."), |ui| {
-        ui::segmented(ui, "Test", &mut b.one_tailed, &[(false, "Two-tailed"), (true, "One-tailed")]);
+        ui::segmented(ui, "Test", one_tailed, &[(false, "Two-tailed"), (true, "One-tailed")]);
     });
     ui::setting_row(ui, "Significance level", None, |ui| {
-        ui.add(ui::Number::new(&mut b.level).range(0.001..=0.5).step(0.01).width(ui::width::NUM_MD).name("Significance level"));
+        ui.add(ui::Number::new(level).range(0.001..=0.5).step(0.01).width(ui::width::NUM_MD).name("Significance level"));
     });
-    ui::setting_row(ui, "Seed", Some("The same seed draws the same samples. Without one, a new one is chosen and noted in the results."), |ui| {
-        ui.add(ui::TextEdit::singleline(&mut d.seed).name("Seed").hint_text("Any").desired_width(ui::width::NUM_MD));
+}
+
+pub(super) fn seed_row(ui: &mut egui::Ui, text: &mut String) -> Result<Option<u64>, String> {
+    ui::setting_row(ui, "Seed", Some("The same seed gives the same results again. Without one, a new one is chosen and noted in the results."), |ui| {
+        ui.add(ui::TextEdit::singleline(text).name("Seed").hint_text("Any").desired_width(ui::width::NUM_MD));
     });
-    ui.add_space(space::M);
-    match d.seed.trim() {
+    typed_seed(text)
+}
+
+pub(super) fn typed_seed(text: &str) -> Result<Option<u64>, String> {
+    match text.trim() {
         "" => Ok(None),
         text => text.parse().map(Some).map_err(|_| "The seed has to be a whole number.".into()),
     }
 }
 
-/// What few people change.
-fn more(ui: &mut egui::Ui, pls: &mut Pls) {
+/// What few people change. Not every method lets scores have other units.
+pub(super) fn more(ui: &mut egui::Ui, pls: &mut Pls, units: bool, variables: &[Kept]) {
     choice(ui, "Weighting scheme", "How connected constructs shape each other's weights. Path is the usual choice.", &mut pls.scheme, &Scheme::ALL, Scheme::name);
-    choice(ui, "Scores", "What paths and effects are measured in. Loadings and quality criteria are always standardized.", &mut pls.units, &Units::ALL, Units::name);
+    if units {
+        choice(ui, "Scores", "What paths and effects are measured in. Loadings and quality criteria are always standardized.", &mut pls.units, &Units::ALL, Units::name);
+    }
     ui::setting_row(ui, "Most iterations", Some("With 0, all indicators of a construct weigh the same (sum scores)."), |ui| {
         ui.add(ui::Number::new(&mut pls.iterations).range(0..=100_000).step(100.0).width(ui::width::NUM_MD).name("Most iterations"));
     });
-    stop_at(ui, &mut pls.stop, 1..=12, "The algorithm stops once the weights change by less than this.");
+    stop_at(ui, "Stop at a change below", &mut pls.stop, 1..=12, "The algorithm stops once the weights change by less than this.");
+    if !variables.is_empty() {
+        ui::setting_row(ui, "Weighting variable", Some("Says how much each row counts, such as a survey weight (weighted PLS)."), |ui| {
+            let mut name = pls.weight.clone().unwrap_or_default();
+            let id = ui.scope_id().with("weight");
+            if !name.is_empty() && ui::row_icon(ui, "x", "Weight all rows the same").clicked() {
+                name.clear();
+            }
+            pick_variable_or(ui, id, "Weighting variable", ui::width::INPUT_SM, variables, &mut name, "None", |_| true);
+            pls.weight = Some(name).filter(|n| !n.is_empty());
+        });
+    }
     if pls.consistent {
         ui::setting_toggle(ui, &mut pls.connect_all, "Connect all constructs for the weights", Some("Can make consistent PLS steadier. The paths that are estimated stay those of the model."));
     }
@@ -282,20 +322,20 @@ fn more_cbsem(ui: &mut egui::Ui, cb: &mut CbSem, formative: bool) {
     ui::setting_row(ui, "Most rounds", None, |ui| {
         ui.add(ui::Number::new(&mut cb.iterations).range(1..=100_000).step(100.0).width(ui::width::NUM_MD).name("Most rounds"));
     });
-    stop_at(ui, &mut cb.stop, 3..=10, "The estimation stops once the numbers change by less than this, compared with how sure they are.");
+    stop_at(ui, "Stop at a change below", &mut cb.stop, 3..=10, "The estimation stops once the numbers change by less than this, compared with how sure they are.");
 }
 
 /// A power of ten.
-fn stop_at(ui: &mut egui::Ui, stop: &mut u32, range: std::ops::RangeInclusive<u32>, about: &str) {
-    ui::setting_row(ui, "Stop at a change below", Some(about), |ui| {
+pub(super) fn stop_at(ui: &mut egui::Ui, name: &str, stop: &mut u32, range: std::ops::RangeInclusive<u32>, about: &str) {
+    ui::setting_row(ui, name, Some(about), |ui| {
         let power = |v: f64, _| format!("10^-{v:.0}");
         let typed = |text: &str| text.trim().rsplit('-').next().and_then(|t| t.parse().ok());
-        ui.add(ui::Number::new(stop).range(range).formatter(power).parser(typed).width(ui::width::NUM_MD).name("Stop criterion"));
+        ui.add(ui::Number::new(stop).range(range).formatter(power).parser(typed).width(ui::width::NUM_MD).name(name));
     });
 }
 
 /// A setting with a few choices.
-fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, name: &str, about: &str, now: &mut T, all: &[T], called: impl Fn(T) -> &'static str) {
+pub(super) fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, name: &str, about: &str, now: &mut T, all: &[T], called: impl Fn(T) -> &'static str) {
     ui::setting_row(ui, name, Some(about), |ui| {
         ui::select(("choice", name), name).selected_text(called(*now)).width(ui::width::INPUT_SM).show_ui(ui, |ui| {
             for one in all {

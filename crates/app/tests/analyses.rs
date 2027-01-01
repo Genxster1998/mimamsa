@@ -1,0 +1,243 @@
+//! The methods that build on PLS-SEM, run through commands as AI does.
+
+mod common;
+
+use common::{Run, near};
+use serde_json::{Value, json};
+
+/// The example with two groups of customers.
+fn grouped() -> Run {
+    let mut run = Run::example();
+    let all: Vec<String> = groups(&mut run);
+    run.ask("delete_groups", json!({ "groups": all }));
+    run.long("make_groups", json!({ "variables": ["customer"] }));
+    run
+}
+
+fn groups(run: &mut Run) -> Vec<String> {
+    let all = run.long("list_groups", json!({}));
+    all["groups"].as_array().unwrap().iter().map(|g| g["name"].as_str().unwrap().into()).collect()
+}
+
+fn titles(of: &Value) -> Vec<&str> {
+    of["sections"].as_array().unwrap().iter().map(|s| s["title"].as_str().unwrap()).collect()
+}
+
+/// Waits for a job that takes longer than one answer.
+fn patient(run: &mut Run, name: &str, arguments: Value) -> Value {
+    let mut done = run.ask(name, arguments);
+    while done["finished"] == false {
+        done = run.ask("wait_for_job", json!({ "job": done["job"] }));
+    }
+    done["result"].clone()
+}
+
+#[test]
+fn predictions_are_tested() {
+    let mut run = Run::example();
+    let done = patient(&mut run, "predict_pls", json!({ "repeats": 2, "seed": 5 }));
+    assert_eq!((&done["name"], &done["method"]), (&json!("Loyalty, PLSpredict"), &json!("PLSpredict")));
+    assert_eq!(titles(&done)[..3], ["Indicator predictions", "Construct predictions", "Predictive ability test (CVPAT)"]);
+    let q2 = run.number(None, ["Indicator predictions", "Errors of predictions", "SAT1", "Q²predict"]);
+    assert!(q2 > 0.05 && q2 < 0.6, "{q2}");
+    // The same seed again only brings up what is there.
+    patient(&mut run, "predict_pls", json!({ "repeats": 2, "seed": 5 }));
+    assert_eq!(run.results().len(), 1);
+    // What is read without naming a section is what such results are about.
+    let read = run.ask("read_results", json!({}));
+    assert_eq!(read["sections"][0]["title"], "Indicator predictions", "{read}");
+
+    // Another model of the same data, with one path less.
+    run.ask("open_model", json!({ "model": "Loyalty" }));
+    run.ask("copy_model", json!({ "name": "Simpler" }));
+    run.ask("delete_from_model", json!({ "parts": { "paths": [{ "from": "TRUST", "to": "LOY" }] } }));
+    let done = patient(&mut run, "compare_models", json!({ "model": "Loyalty", "with": "Simpler", "repeats": 2, "seed": 5 }));
+    assert_eq!(done["name"], "Loyalty, Model comparison");
+    let bic = |run: &mut Run, name: &str| run.number(None, ["Model selection", "BIC", "LOY", name]);
+    near(bic(&mut run, "Akaike weight, Loyalty") + bic(&mut run, "Akaike weight, Simpler"), 1.0, 1e-9);
+    assert!(run.fails("compare_models", json!({ "model": "Loyalty", "with": "Loyalty" })).contains("itself"));
+    assert!(run.fails("compare_models", json!({ "model": "Loyalty", "with": "Nothing" })).contains("no model called Nothing"));
+}
+
+#[test]
+fn groups_are_compared() {
+    let mut run = grouped();
+    let all = groups(&mut run);
+    let two = json!([all[0], all[1]]);
+    let done = patient(&mut run, "permute_groups", json!({ "model": "Loyalty", "groups": two, "samples": 200, "seed": 7 }));
+    assert_eq!(done["rows"], format!("{} and {}", all[0], all[1]));
+    assert_eq!(titles(&done)[..2], ["Measurement invariance (MICOM)", "Path coefficients"]);
+    let of = |run: &mut Run, section: &str, table: &str, column: &str| run.number(None, [section, table, "SAT → LOY", column]);
+    let apart = of(&mut run, "Path coefficients", "Path coefficients", "Original difference");
+    let p = of(&mut run, "Path coefficients", "Path coefficients", "P values");
+    assert!((0.0..=1.0).contains(&p), "{p}");
+
+    let done = patient(&mut run, "compare_groups", json!({ "model": "Loyalty", "groups": two, "samples": 200, "seed": 7 }));
+    assert_eq!(done["method"], "Multigroup analysis");
+    near(of(&mut run, "Path coefficients", "Bootstrap MGA", "Difference"), apart, 0.02);
+    // Each group alone gives the same numbers as in the comparison.
+    let first = of(&mut run, "Path coefficients", "Bootstrap MGA", &format!("Original ({})", all[0]));
+    run.long("estimate_pls", json!({ "model": "Loyalty", "group": all[0] }));
+    near(run.path("SAT → LOY"), first, 1e-9);
+
+    let problem = run.fails("permute_groups", json!({ "model": "Loyalty", "groups": [all[0], "Nobody"] }));
+    assert!(problem.contains("no group called Nobody") && problem.contains(&all[1]), "{problem}");
+    assert!(run.fails("permute_groups", json!({ "model": "Loyalty", "groups": [all[0], all[0]] })).contains("different groups"));
+    // Nobody can be in both.
+    run.long("add_group", json!({ "data": "Simulated survey", "name": "Everyone", "conditions": [{ "variable": "SAT1", "test": "is_not_missing" }] }));
+    let problem = run.fails("permute_groups", json!({ "model": "Loyalty", "groups": [all[0], "Everyone"] }));
+    assert!(problem.contains("don't overlap"), "{problem}");
+}
+
+#[test]
+fn what_to_improve_is_on_a_map() {
+    let mut run = Run::example();
+    run.long("map_importance", json!({ "target": "LOY", "lowest": 1, "highest": 7 }));
+    let importance = run.number(None, ["Importance-performance map", "Constructs", "SAT", "Importance"]);
+    let performance = run.number(None, ["Importance-performance map", "Constructs", "SAT", "Performance"]);
+    assert!(importance > 0.0 && (0.0..100.0).contains(&performance));
+    // Without a range, answers say what is possible. They reach from 1 to 7 here.
+    run.long("map_importance", json!({ "model": "Loyalty", "target": "LOY" }));
+    near(run.number(None, ["Importance-performance map", "Constructs", "SAT", "Performance"]), performance, 1e-9);
+    assert!(run.fails("map_importance", json!({ "model": "Loyalty", "target": "QUAL" })).contains("No path leads to QUAL"));
+    assert!(run.fails("map_importance", json!({ "model": "Loyalty", "target": "LOY", "lowest": 7, "highest": 1 })).contains("above the lowest"));
+    assert!(run.fails("map_importance", json!({ "model": "Loyalty", "target": "LOY", "lowest": 7 })).contains("or neither"));
+}
+
+#[test]
+fn segments_become_groups() {
+    let mut run = Run::example();
+    let done = patient(&mut run, "fimix_segments", json!({ "segments": 3, "starts": 5, "seed": 3 }));
+    assert_eq!(titles(&done)[..3], ["Number of segments", "2 segments", "3 segments"]);
+    let sizes = run.number(None, ["2 segments", "Sizes", "Segment 1", "Rows"]);
+    assert!(run.fails("add_segments_to_data", json!({})).contains("2, 3"));
+    let added = run.long("add_segments_to_data", json!({ "segments": 2 }));
+    assert_eq!((&added["variable"]["name"], &added["groups"]), (&json!("Segment of 2"), &json!(["Segment 1 of 2", "Segment 2 of 2"])));
+    let counted = run.long("list_groups", json!({}));
+    let first = counted["groups"].as_array().unwrap().iter().find(|g| g["name"] == "Segment 1 of 2").unwrap();
+    assert_eq!(first["rows"].as_f64().unwrap(), sizes);
+    // The same again gets another name.
+    let added = run.long("add_segments_to_data", json!({ "results": done["name"], "segments": 2 }));
+    assert_eq!((&added["variable"]["name"], &added["groups"][0]), (&json!("Segment of 2 (2)"), &json!("Segment 1 of 2 (2)")));
+
+    let done = patient(&mut run, "pos_segments", json!({ "model": "Loyalty", "segments": 2, "starts": 1, "depth": 5, "seed": 3, "target": "LOY" }));
+    assert_eq!(done["method"], "PLS-POS");
+    assert!(run.fails("pos_segments", json!({ "model": "Loyalty", "segments": 1 })).contains("between 2 and 10"));
+    run.long("estimate_pls", json!({ "model": "Loyalty" }));
+    assert!(run.fails("add_segments_to_data", json!({})).contains("no segments"));
+}
+
+#[test]
+fn other_methods_have_their_commands() {
+    let mut run = Run::example();
+    let done = patient(&mut run, "test_tetrads", json!({ "samples": 200, "level": 0.1, "seed": 3 }));
+    assert!(titles(&done).contains(&"Tetrads of QUAL") && done["notes"][0].as_str().unwrap().contains("left out"));
+    let done = run.long("find_components", json!({ "model": "Loyalty" }));
+    assert_eq!(titles(&done)[0], "Components");
+    near(run.number(None, ["Components", "Eigenvalues", "20", "Added up (%)"]), 100.0, 1e-9);
+    run.long("find_components", json!({ "model": "Loyalty", "components": 2 }));
+    assert!(run.fails("read_results", json!({ "sections": ["Nothing"] })).contains("Component loadings"));
+    // Also for covariance-based models, which the other methods aren't for.
+    run.ask("copy_model", json!({ "model": "Loyalty", "name": "Theory", "kind": "cb_sem" }));
+    run.long("find_components", json!({ "model": "Theory" }));
+    assert!(run.fails("predict_pls", json!({ "model": "Theory" })).contains("is a CB-SEM model"));
+    let done = run.long("blindfold_pls", json!({ "model": "Loyalty" }));
+    assert_eq!(done["method"], "Blindfolding");
+    assert!(run.number(None, ["Cross-validated redundancy", "Cross-validated redundancy", "SAT", "Q² (=1−SSE/SSO)"]) > 0.1);
+    // Scores are those of the model, also from here.
+    let scores = run.long("add_scores_to_data", json!({}));
+    assert_eq!(scores["variables"].as_array().unwrap().len(), 6);
+}
+
+#[test]
+fn copulas_are_marked_and_tested() {
+    let mut run = Run::example();
+    let before = run.ask("read_model", json!({}));
+    assert!(before["paths"].as_array().unwrap().iter().all(|p| p["copula"] == false));
+    let path = json!([{ "from": "SAT", "to": "LOY" }]);
+    let now = run.ask("set_copulas", json!({ "paths": path, "on": true }));
+    assert!(now["paths"].as_array().unwrap().iter().any(|p| p["from"] == "SAT" && p["copula"] == true));
+    run.long("estimate_pls", json!({}));
+    let copula = run.number(None, ["Endogeneity", "Gaussian copulas", "SAT → LOY", "Copula"]);
+    assert!(copula.abs() < 1.0);
+    patient(&mut run, "bootstrap_pls", json!({ "samples": 200, "seed": 1 }));
+    let p = run.number(None, ["Path coefficients", "Path coefficients", "GC (SAT) → LOY", "P values"]);
+    assert!((0.0..=1.0).contains(&p));
+    run.ask("undo", json!({}));
+    assert_eq!(run.ask("read_model", json!({ "model": "Loyalty" }))["paths"], before["paths"]);
+    assert!(run.fails("set_copulas", json!({ "model": "Loyalty", "paths": path, "on": false })).contains("doesn't have"));
+}
+
+#[test]
+fn higher_orders_take_two_stages() {
+    let mut run = Run::example();
+    run.ask("add_higher_order", json!({ "name": "VALUE", "parts": ["QUAL", "PRICE"], "measurement": "formative" }));
+    let parts = json!({ "parts": { "paths": [{ "from": "QUAL", "to": "TRUST" }, { "from": "QUAL", "to": "SAT" }, { "from": "PRICE", "to": "SAT" }] } });
+    run.ask("delete_from_model", parts);
+    run.ask("add_paths", json!({ "paths": [{ "from": "VALUE", "to": "TRUST" }, { "from": "VALUE", "to": "SAT" }] }));
+    run.long("estimate_pls", json!({}));
+    let weight = run.number(None, ["Higher-order constructs", "Parts of higher-order constructs", "QUAL → VALUE", "Path coefficient"]);
+    assert!(weight > 0.0);
+
+    // Its parts explain it completely, which hides other paths to it.
+    run.ask("add_paths", json!({ "model": "Loyalty", "paths": [{ "from": "SWITCH", "to": "VALUE" }] }));
+    let hidden = run.long("estimate_pls", json!({ "model": "Loyalty" }));
+    assert!(hidden["notes"].to_string().contains("The parts of VALUE explain it completely"), "{}", hidden["notes"]);
+    run.ask("undo", json!({}));
+
+    let made = run.long("make_two_stages", json!({ "model": "Loyalty" }));
+    let second = &made["second"];
+    assert_eq!(made["left_out"], json!([]));
+    assert_eq!(second["name"], "Loyalty, stage 2");
+    let value = second["constructs"].as_array().unwrap().iter().find(|c| c["name"] == "VALUE").unwrap().clone();
+    assert_eq!((&value["indicators"], &value["measurement"]), (&json!(["QUAL", "PRICE"]), &json!("formative")));
+    assert!(second["problems"].as_array().unwrap().is_empty(), "{second}");
+    let models: Vec<Value> = run.project()["models"].as_array().unwrap().iter().map(|m| m["name"].clone()).collect();
+    assert_eq!(models, ["Loyalty", "Loyalty, stage 1", "Loyalty, stage 2"]);
+    run.long("estimate_pls", json!({}));
+    assert!(run.path("VALUE → SAT") > 0.2);
+    run.long("estimate_pls", json!({ "model": "Loyalty, stage 1" }));
+    assert!(run.path("PRICE → TRUST").is_finite(), "parts take over the paths of the whole");
+    let embedded = run.long("make_two_stages", json!({ "model": "Loyalty", "embedded": true, "name": "Embedded" }));
+    let sizes: Vec<usize> = embedded["second"]["constructs"].as_array().unwrap().iter().map(|c| c["indicators"].as_array().unwrap().len()).collect();
+    assert_eq!(sizes, [1, 1, 1, 1, 2]);
+    assert!(run.fails("make_two_stages", json!({ "model": "Embedded" })).contains("no higher-order"));
+}
+
+#[test]
+fn rows_can_be_weighted() {
+    let mut run = Run::example();
+    run.long("estimate_pls", json!({}));
+    let plain = run.path("SAT → LOY");
+    run.long("combine_variables", json!({ "data": "Simulated survey", "name": "ones", "how": "average", "variables": ["SAT1", "age"] }));
+    run.long("estimate_pls", json!({ "model": "Loyalty", "weight": "ones" }));
+    assert!((run.path("SAT → LOY") - plain).abs() > 1e-4, "who is more satisfied counts more");
+    let read = run.ask("read_results", json!({ "sections": ["Settings"] }));
+    assert!(read.to_string().contains("Rows are weighted by"));
+    assert!(run.fails("estimate_pls", json!({ "model": "Loyalty", "weight": "nothing" })).contains("nothing"));
+}
+
+#[test]
+fn a_person_finds_all_methods_in_a_menu() {
+    let mut run = Run::example();
+    run.press("More calculations");
+    run.press("Importance-performance map");
+    run.press("Possible answers: The same for all");
+    assert!(run.nodes().iter().any(|n| [n.label(), n.value()].contains(&Some("Give the lowest and the highest possible answer."))));
+    run.press("Lowest possible answer");
+    run.0.person(vec![egui::Event::Text("1".into())]);
+    run.press("Highest possible answer");
+    run.0.person(vec![egui::Event::Text("7".into())]);
+    run.press("Calculate");
+    run.wait();
+    assert_eq!(run.results(), ["Loyalty, Importance-performance map"]);
+    // The map itself is what such results open with, and a model with its numbers else.
+    let shown = |run: &mut Run| run.ask("open_results", json!({}))["shown"].clone();
+    let now = shown(&mut run);
+    assert_eq!((&now["section"], &now["page"]), (&json!("Importance-performance map"), &json!("Charts")), "{now}");
+    run.long("blindfold_pls", json!({}));
+    let now = shown(&mut run);
+    assert_eq!((&now["section"], &now["page"]), (&json!("Cross-validated redundancy"), &json!("Cross-validated redundancy")), "{now}");
+    run.long("estimate_pls", json!({}));
+    assert_eq!(shown(&mut run)["section"], "Model");
+}

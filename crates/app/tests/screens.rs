@@ -257,6 +257,147 @@ const SCREENS: &[Screen] = &[
         run(h, "add_constructs", json!({ "constructs": [{ "name": "Word of mouth" }] }));
         run(h, "open_dialog", json!({ "dialog": "estimate_pls" }));
     }),
+    ("more calculations", |h| {
+        model(h);
+        press(h, "More calculations");
+    }),
+    ("predictions", |h| {
+        model(h);
+        run(h, "predict_pls", json!({ "repeats": 2, "seed": 1 }));
+        run(h, "open_results", json!({ "section": "Indicator predictions" }));
+    }),
+    ("charts of predictions", |h| {
+        model(h);
+        run(h, "predict_pls", json!({ "repeats": 2, "seed": 1 }));
+        run(h, "open_results", json!({ "section": "Indicator predictions", "page": "Charts" }));
+    }),
+    ("predictive ability", |h| {
+        model(h);
+        run(h, "predict_pls", json!({ "repeats": 2, "seed": 1 }));
+        run(h, "open_results", json!({ "section": "Predictive ability test (CVPAT)" }));
+    }),
+    ("two models", |h| {
+        two_models(h);
+        run(h, "compare_models", json!({ "model": "Loyalty", "with": "Simpler", "repeats": 2, "seed": 1 }));
+        run(h, "open_results", json!({ "section": "Model selection" }));
+    }),
+    ("invariance", |h| {
+        permuted(h);
+        run(h, "open_results", json!({ "section": "Measurement invariance (MICOM)" }));
+    }),
+    ("differences between groups", |h| {
+        permuted(h);
+        run(h, "open_results", json!({ "section": "Path coefficients", "page": "Charts" }));
+    }),
+    ("multigroup analysis", |h| {
+        model(h);
+        let two = two_groups(h);
+        run(h, "compare_groups", json!({ "groups": two, "samples": 500, "seed": 1 }));
+        run(h, "open_results", json!({ "section": "Path coefficients" }));
+    }),
+    ("importance-performance map", |h| {
+        model(h);
+        run(h, "map_importance", json!({ "target": "LOY" }));
+        run(h, "open_results", json!({ "section": "Importance-performance map", "page": "Charts" }));
+    }),
+    ("number of segments", |h| {
+        fimix(h);
+        run(h, "open_results", json!({ "section": "Number of segments" }));
+    }),
+    ("charts of segments", |h| {
+        fimix(h);
+        run(h, "open_results", json!({ "section": "Number of segments", "page": "Charts" }));
+    }),
+    ("segments", |h| {
+        fimix(h);
+        run(h, "open_results", json!({ "section": "2 segments" }));
+    }),
+    ("add segments", |h| {
+        fimix(h);
+        run(h, "open_results", json!({ "section": "2 segments" }));
+        run(h, "open_dialog", json!({ "dialog": "add_segments" }));
+    }),
+    ("segments of pls-pos", |h| {
+        model(h);
+        run(h, "pos_segments", json!({ "segments": 2, "starts": 1, "depth": 5, "seed": 1 }));
+        run(h, "open_results", json!({ "section": "Path coefficients" }));
+    }),
+    ("tetrads", |h| {
+        model(h);
+        run(h, "test_tetrads", json!({ "samples": 500, "seed": 1 }));
+        run(h, "open_results", json!({ "section": "Tetrads of QUAL" }));
+    }),
+    ("principal components", |h| {
+        model(h);
+        run(h, "find_components", json!({}));
+        run(h, "open_results", json!({ "section": "Components", "page": "Charts" }));
+    }),
+    ("blindfolding results", |h| {
+        model(h);
+        run(h, "blindfold_pls", json!({}));
+        run(h, "open_results", json!({ "section": "Cross-validated redundancy" }));
+    }),
+    ("sample size", |h| section(h, "Sample size", None)),
+    ("endogeneity", |h| {
+        copula(h);
+        run(h, "estimate_pls", json!({}));
+        run(h, "open_results", json!({ "section": "Endogeneity" }));
+    }),
+    ("model with a copula", |h| {
+        copula(h);
+        run(h, "select_in_model", json!({ "parts": { "paths": [{ "from": "SAT", "to": "LOY" }] } }));
+    }),
+    ("higher-order construct", |h| {
+        higher(h);
+        run(h, "select_in_model", json!({ "parts": { "constructs": ["VALUE"] } }));
+    }),
+    ("second stage", |h| {
+        higher(h);
+        run(h, "make_two_stages", json!({}));
+    }),
+    ("add higher order", |h| {
+        picked(h, json!({ "constructs": ["QUAL", "PRICE"] }));
+        run(h, "open_dialog", json!({ "dialog": "add_higher_order" }));
+    }),
+    ("make two stages", |h| {
+        higher(h);
+        run(h, "open_dialog", json!({ "dialog": "make_two_stages" }));
+    }),
+    ("predict", |h| of_model(h, "predict_pls")),
+    ("predict with more settings", |h| {
+        of_model(h, "predict_pls");
+        press(h, "More settings");
+    }),
+    ("compare models", |h| {
+        two_models(h);
+        run(h, "open_dialog", json!({ "dialog": "compare_models" }));
+    }),
+    ("compare models without another", |h| of_model(h, "compare_models")),
+    ("permute groups", |h| of_model(h, "permute_groups")),
+    ("compare groups", |h| of_model(h, "compare_groups")),
+    ("compare groups without any", |h| {
+        example(h);
+        let groups = groups(h);
+        run(h, "delete_groups", json!({ "groups": groups }));
+        run(h, "open_model", json!({ "model": "Loyalty" }));
+        run(h, "open_dialog", json!({ "dialog": "compare_groups" }));
+    }),
+    ("map importance", |h| {
+        of_model(h, "map_importance");
+        press(h, "Possible answers: The same for all");
+        press(h, "More settings");
+    }),
+    ("look for segments", |h| {
+        of_model(h, "fimix_segments");
+        press(h, "More settings");
+    }),
+    ("form segments", |h| {
+        of_model(h, "pos_segments");
+        press(h, "More settings");
+    }),
+    ("test tetrads", |h| of_model(h, "test_tetrads")),
+    ("find components", |h| of_model(h, "find_components")),
+    ("blindfold", |h| of_model(h, "blindfold_pls")),
     ("rename results", |h| {
         calculated(h);
         run(h, "open_dialog", json!({ "dialog": "rename_results" }));
@@ -399,13 +540,53 @@ fn moderated(h: &mut Headless) {
     run(h, "add_moderators", json!({ "moderations": [{ "from": "SAT", "to": "LOY", "moderators": ["SWITCH"] }] }));
 }
 
+/// The example's model, and one with a path less.
+fn two_models(h: &mut Headless) {
+    model(h);
+    run(h, "copy_model", json!({ "name": "Simpler" }));
+    run(h, "delete_from_model", json!({ "parts": { "paths": [{ "from": "TRUST", "to": "LOY" }] } }));
+}
+
+/// Two groups of which nobody is in both.
+fn two_groups(h: &mut Headless) -> Vec<String> {
+    run(h, "make_groups", json!({ "data": "Simulated survey", "variables": ["customer"] }));
+    run(h, "open_model", json!({ "model": "Loyalty" }));
+    groups(h).into_iter().filter(|g| g.starts_with("customer")).collect()
+}
+
+fn permuted(h: &mut Headless) {
+    model(h);
+    let two = two_groups(h);
+    run(h, "permute_groups", json!({ "groups": two, "samples": 500, "seed": 1 }));
+}
+
+fn fimix(h: &mut Headless) {
+    model(h);
+    run(h, "fimix_segments", json!({ "starts": 10, "seed": 1 }));
+}
+
+fn copula(h: &mut Headless) {
+    model(h);
+    run(h, "set_copulas", json!({ "paths": [{ "from": "SAT", "to": "LOY" }], "on": true }));
+}
+
+/// A construct that two others form.
+fn higher(h: &mut Headless) {
+    model(h);
+    run(h, "add_higher_order", json!({ "name": "VALUE", "parts": ["QUAL", "PRICE"], "measurement": "formative" }));
+    run(h, "delete_from_model", json!({ "parts": { "paths": [{ "from": "QUAL", "to": "SAT" }, { "from": "PRICE", "to": "SAT" }] } }));
+    run(h, "add_paths", json!({ "paths": [{ "from": "VALUE", "to": "SAT" }] }));
+    run(h, "arrange_model", json!({}));
+}
+
 fn bootstrapped(h: &mut Headless) {
     moderated(h);
     run(h, "bootstrap_pls", json!({ "samples": 1000, "seed": 1 }));
 }
 
 fn groups(h: &mut Headless) -> Vec<String> {
-    let answer = h.ask(Ask::Command { name: "list_groups".into(), arguments: Object::new() });
+    let arguments = json!({ "data": "Simulated survey" }).as_object().cloned().unwrap();
+    let answer = h.ask(Ask::Command { name: "list_groups".into(), arguments });
     let Answer::Done(found) = answer else { panic!("{answer:?}") };
     found["result"]["groups"].as_array().unwrap().iter().map(|g| g["name"].as_str().unwrap().into()).collect()
 }

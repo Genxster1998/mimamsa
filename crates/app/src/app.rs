@@ -53,18 +53,50 @@ pub enum Dialog {
     BootstrapPls,
     EstimateCbsem,
     BootstrapCbsem,
+    PredictPls,
+    CompareModels,
+    PermuteGroups,
+    CompareGroups,
+    MapImportance,
+    FimixSegments,
+    PosSegments,
+    TestTetrads,
+    FindComponents,
+    BlindfoldPls,
+    AddHigherOrder,
+    MakeTwoStages,
+    AddSegments,
     RenameResults,
     ExportResults,
 }
 
 impl Dialog {
-    /// The kind of model that it calculates, if it does that.
-    pub(crate) fn calculates(self) -> Option<Kind> {
+    /// The kinds of models that it calculates, if it does that.
+    pub(crate) fn calculates(self) -> &'static [Kind] {
         match self {
-            Self::EstimatePls | Self::BootstrapPls => Some(Kind::PlsSem),
-            Self::EstimateCbsem | Self::BootstrapCbsem => Some(Kind::CbSem),
-            _ => None,
+            Self::EstimateCbsem | Self::BootstrapCbsem => &[Kind::CbSem],
+            Self::FindComponents => &[Kind::PlsSem, Kind::CbSem],
+            Self::EstimatePls | Self::BootstrapPls => &[Kind::PlsSem],
+            other if other.is_analysis() => &[Kind::PlsSem],
+            _ => &[],
         }
+    }
+
+    /// Whether it is for a method that builds on PLS-SEM.
+    pub(crate) fn is_analysis(self) -> bool {
+        matches!(
+            self,
+            Self::PredictPls
+                | Self::CompareModels
+                | Self::PermuteGroups
+                | Self::CompareGroups
+                | Self::MapImportance
+                | Self::FimixSegments
+                | Self::PosSegments
+                | Self::TestTetrads
+                | Self::FindComponents
+                | Self::BlindfoldPls
+        )
     }
 
     /// Whether it is about rows of answers, which have to be open then.
@@ -215,9 +247,10 @@ impl App {
 
     pub fn set_ai(&mut self, ai: Ai) {
         if (ai.connected > 0) != (self.ai.connected > 0) {
-            // AI sees the outcome sooner without things fading in.
-            let time = if ai.connected > 0 { 0.0 } else { egui::Style::default().animation_time };
-            self.ctx.all_styles_mut(|style| style.animation_time = time);
+            // AI sees the outcome sooner without things fading or gliding in.
+            let usual = egui::Style::default();
+            let (time, scrolling) = if ai.connected > 0 { (0.0, egui::style::ScrollAnimation::none()) } else { (usual.animation_time, usual.scroll_animation) };
+            self.ctx.all_styles_mut(|style| (style.animation_time, style.scroll_animation) = (time, scrolling));
         }
         self.ai = ai;
     }
@@ -469,11 +502,11 @@ impl App {
             self.answers(id)?;
         } else if dialog == Dialog::ExportData || dialog == Dialog::RenameData {
             self.chosen(&None)?;
-        } else if dialog == Dialog::RenameModel || dialog == Dialog::ExportModel {
+        } else if matches!(dialog, Dialog::RenameModel | Dialog::ExportModel | Dialog::AddHigherOrder) {
             self.chosen_model(&None)?;
-        } else if dialog.calculates().is_some() {
+        } else if !dialog.calculates().is_empty() || dialog == Dialog::MakeTwoStages {
             self.to_calculate(&None)?;
-        } else if dialog == Dialog::RenameResults || dialog == Dialog::ExportResults {
+        } else if matches!(dialog, Dialog::RenameResults | Dialog::ExportResults | Dialog::AddSegments) {
             self.chosen_result(&None)?;
         } else if matches!(dialog, Dialog::RenameProject | Dialog::DeleteProject | Dialog::NewModel) {
             self.project_mut()?;

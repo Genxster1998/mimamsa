@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use mimamsa_data::{Scale, count, listed, tidy};
 use mimamsa_model::{Align, Constraint, Construct, Covariance, Ends, ErrorCovariance, Kind, Measurement, Model, Moderation, Note, One, Param, Parts, Point, Problem, Side, Weighting, by_name};
+use mimamsa_stats::Pls;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -190,6 +191,46 @@ pub(super) fn list() -> Vec<Command> {
                 };
                 app.change_model(id, what, |m| a.moderations.iter().try_for_each(|w| m.moderate(&w.from, &w.to, &w.moderators).map(|_| ())))?;
                 model_status(app, id)
+            },
+        ),
+        Command::new(
+            "set_copulas",
+            "Correct paths with Gaussian copulas",
+            Effect::Changes,
+            "Adds a Gaussian copula to paths of a PLS-SEM model, or takes it away. It stands for causes that both constructs share and that the model lacks (endogeneity). Only works if the scores of the construct that the path starts from aren't normally distributed: the section Endogeneity of the results of `estimate_pls` says so. Then `bootstrap_pls` tells whether the copula, called GC, is significant. If it isn't, take it away again.",
+            |app, a: SetCopulas| {
+                let id = app.chosen_model(&a.model)?;
+                let what = paths_in_words(if a.on { "Add a Gaussian copula to" } else { "Take the Gaussian copula from" }, &a.paths)?;
+                app.change_model(id, what, |m| a.paths.iter().try_for_each(|p| m.set_copula(&p.from, &p.to, a.on)))?;
+                model_status(app, id)
+            },
+        ),
+        Command::new(
+            "add_higher_order",
+            "Add a higher-order construct",
+            Effect::Changes,
+            "Adds a more general construct that two or more others are parts of. It repeats their indicators and is connected with them: paths lead to its parts if it is reflective, or from them if they form it. Then connect it with the rest of the model by `add_paths`. If paths lead to a formative one, its parts explain it completely, so use `make_two_stages` before you look at those paths.",
+            |app, a: AddHigherOrder| {
+                let id = app.chosen_model(&a.model)?;
+                let at = a.x.zip(a.y).map(|(x, y)| Point::new(x, y));
+                let name = app.change_model(id, format!("Add a construct above {}", listed(&a.parts)), |m| {
+                    if m.kind != Kind::PlsSem {
+                        return Err("In CB-SEM, draw a construct without indicators of its own and add paths from it to its parts. Repeated indicators are for PLS-SEM.".into());
+                    }
+                    m.add_higher(a.name.as_deref(), &a.parts, a.measurement, at)
+                })?;
+                app.board_for(id)?.picked = Parts { constructs: vec![name], ..Parts::default() };
+                model_status(app, id)
+            },
+        ),
+        Command::long(
+            "make_two_stages",
+            "Make two stages",
+            Effect::Changes,
+            "Makes the models of the two-stage approach from a PLS-SEM model with higher-order constructs. The scores of their parts are worked out from the first stage and added to the data. In the second stage, they are the indicators of the higher-order constructs. Calculate both: the first shows how well the parts are measured, the second has the paths.",
+            |app, a: MakeTwoStages| {
+                let id = app.chosen_model(&a.model)?;
+                app.make_stages(id, a.name, a.embedded, a.pls, |app, id, left_out| Ok(Stages { second: model_status(app, id)?, left_out }))
             },
         ),
         Command::new(
@@ -553,6 +594,61 @@ struct AddModerators {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct SetCopulas {
+    /// The model's name. The one in front, if left out.
+    #[serde(default)]
+    model: Option<String>,
+    /// The paths, each by the constructs at its ends.
+    paths: Vec<Ends>,
+    /// Whether they have a copula.
+    on: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct AddHigherOrder {
+    /// The model's name. The one in front, if left out.
+    #[serde(default)]
+    model: Option<String>,
+    /// What to call it.
+    #[serde(default)]
+    name: Option<String>,
+    /// The constructs that are its parts.
+    parts: Vec<String>,
+    /// Reflective if it shows in its parts, or formative if they make it up. Reflective if left out.
+    #[serde(default)]
+    measurement: Measurement,
+    /// The place of its middle on the canvas, from left to right. Below the others, if left out.
+    #[serde(default)]
+    x: Option<f32>,
+    /// The same from top to bottom.
+    #[serde(default)]
+    y: Option<f32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct MakeTwoStages {
+    /// The model's name. The one in front, if left out.
+    #[serde(default)]
+    model: Option<String>,
+    /// What to call the model of the second stage.
+    #[serde(default)]
+    name: Option<String>,
+    /// Uses the embedded approach, where the first stage is the whole model and all constructs are measured by their scores in the second one. Left out, it is the disjoint approach: the first stage has only the parts, and the others keep their indicators.
+    #[serde(default)]
+    embedded: bool,
+    #[serde(flatten)]
+    pls: Pls,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Stages {
+    /// The model of the second stage, which is in front now.
+    second: ModelStatus,
+    /// Paths to or from the parts that the second stage doesn't have any more. If they matter, move them to the higher-order construct and make the stages again.
+    left_out: Vec<Ends>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct AddCovariances {
     /// The model's name. The one in front, if left out.
     #[serde(default)]
@@ -761,6 +857,8 @@ struct PathStatus {
     to: String,
     /// The points it goes through on its way.
     bends: Vec<Point>,
+    /// Whether it is corrected for causes that the model lacks, with a Gaussian copula.
+    copula: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -804,7 +902,7 @@ pub(super) fn model_status(app: &mut App, id: u64) -> Result<ModelStatus, String
         data,
         moderations: m.moderations.iter().map(|a| ModerationStatus { name: a.name(), from: a.from.clone(), to: a.to.clone(), moderators: a.moderators.clone() }).collect(),
         constructs: m.constructs.into_iter().map(construct).collect(),
-        paths: m.paths.into_iter().map(|p| PathStatus { from: p.from, to: p.to, bends: p.bends }).collect(),
+        paths: m.paths.into_iter().map(|p| PathStatus { from: p.from, to: p.to, bends: p.bends, copula: p.copula }).collect(),
         covariances: m.covariances,
         error_covariances: m.error_covariances,
         constraints: m.constraints,

@@ -539,7 +539,7 @@ mod tests {
     #[test]
     fn lines_end_at_the_edges() {
         let mut m = Model { constructs: vec![construct("A", 0.0, 0.0, 0, Side::Left), construct("B", 300.0, 0.0, 0, Side::Left), construct("M", 150.0, 200.0, 0, Side::Left)], ..Model::default() };
-        m.paths = vec![Path { from: "A".into(), to: "B".into(), bends: Vec::new() }, Path { from: "A".into(), to: "M".into(), bends: vec![Point::new(0.0, 200.0)] }];
+        m.paths = vec![Path { from: "A".into(), to: "B".into(), ..Path::default() }, Path { from: "A".into(), to: "M".into(), bends: vec![Point::new(0.0, 200.0)], ..Path::default() }];
         m.moderate("A", "B", &["M".into()]).unwrap();
         let p = m.places();
         let near = |a: Point, b: Point| assert!((a - b).length() < 0.01, "{a:?} {b:?}");

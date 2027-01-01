@@ -3,31 +3,31 @@
 
 use mimamsa_data::{count, grouped};
 use mimamsa_model::{Measurement, Model};
-use mimamsa_stats::{Bootstrap, Bootstrapped, Estimate, Fit, Mat, Part, Plan, Pls, Sample, Tested, Units};
+use mimamsa_stats::{Bootstrap, Bootstrapped, Estimate, Fit, Mat, Part, Plan, Pls, Sample, Tested, Units, normality, scores};
 
-use crate::parts::{About, Judged, LARGE, QUALITY, RESULTS, bars, details, drawing, indicators, mark, missing, power_of_ten, row, section, table};
-use crate::{Cell, Chart, Column, FORMAT, Mark, Marks, Report, Row, Rule, Section, Table};
+use crate::parts::{About, Judged, LARGE, QUALITY, RESULTS, algorithm, bars, details, drawing, finished, indicators, mark, missing, power_of_ten, row, section, table};
+use crate::{Cell, Chart, Column, Mark, Marks, Report, Row, Rule, Section, Table};
 
 /// Everything that tables are made from.
-struct Made<'a> {
-    plan: &'a Plan,
-    model: &'a Model,
-    e: &'a Estimate,
+pub(crate) struct Made<'a> {
+    pub plan: &'a Plan,
+    pub model: &'a Model,
+    pub e: &'a Estimate,
 }
 
 impl Made<'_> {
-    fn arrow(&self, from: usize, to: usize) -> String {
+    pub fn arrow(&self, from: usize, to: usize) -> String {
         format!("{} → {}", self.plan.node(from), self.plan.names[to])
     }
 
     /// All paths, as node and construct.
-    fn paths(&self) -> Vec<(usize, usize)> {
+    pub fn paths(&self) -> Vec<(usize, usize)> {
         self.plan.before.iter().enumerate().flat_map(|(to, before)| before.iter().map(move |from| (*from, to))).collect()
     }
 
     /// From where effects lead to where, in one or several steps.
-    fn reached(&self, only_indirect: bool) -> Vec<(usize, usize)> {
-        let mut found = vec![Vec::new(); self.plan.nodes()];
+    pub fn reached(&self, only_indirect: bool) -> Vec<(usize, usize)> {
+        let mut found = vec![Vec::new(); self.plan.nodes() - self.plan.copulas.len()];
         for &to in &self.plan.order {
             for (from, found) in found.iter_mut().enumerate() {
                 let before = &self.plan.before[to];
@@ -42,12 +42,12 @@ impl Made<'_> {
         all
     }
 
-    fn chain(&self, at: usize) -> String {
+    pub fn chain(&self, at: usize) -> String {
         self.plan.chains[at].iter().map(|n| self.plan.node(*n)).collect::<Vec<_>>().join(" → ")
     }
 
     /// Each indicator with its construct, as an arrow in the direction of the model.
-    fn arms(&self) -> Vec<String> {
+    pub fn arms(&self) -> Vec<String> {
         let of = |c: usize| {
             let sign = if self.plan.reflective[c] { "←" } else { "→" };
             self.plan.items[c].iter().map(move |v| format!("{} {sign} {}", self.plan.variables[*v], self.plan.names[c]))
@@ -56,23 +56,23 @@ impl Made<'_> {
     }
 
     /// A table of nodes and constructs, such as all paths. Empty where there is nothing.
-    fn square(&self, title: &str, from: &[usize], to: &[usize], rule: Option<Rule>, of: impl Fn(usize, usize) -> Option<f64>) -> Option<Table> {
+    pub fn square(&self, title: &str, from: &[usize], to: &[usize], rule: Option<Rule>, of: impl Fn(usize, usize) -> Option<f64>) -> Option<Table> {
         if from.is_empty() || to.is_empty() || from.len() > LARGE || to.len() > LARGE {
             return None;
         }
         let columns = to.iter().map(|t| Column { title: self.plan.names[*t].clone(), rule, whole: false }).collect();
-        let rows = from.iter().map(|f| Row { name: self.plan.node(*f).into(), cells: to.iter().map(|t| of(*f, *t).and_then(Cell::number)).collect() }).collect();
+        let rows = from.iter().map(|f| Row { name: self.plan.node(*f).into_owned(), cells: to.iter().map(|t| of(*f, *t).and_then(Cell::number)).collect() }).collect();
         Some(table(title, "From", columns, rows))
     }
 
-    fn effects(&self, title: &str, pairs: &[(usize, usize)], of: &Mat) -> Option<Table> {
+    pub fn effects(&self, title: &str, pairs: &[(usize, usize)], of: &Mat) -> Option<Table> {
         let nodes: Vec<usize> = (0..self.plan.nodes()).filter(|n| pairs.iter().any(|(from, _)| from == n)).collect();
         let reached: Vec<usize> = (0..self.plan.constructs()).filter(|c| pairs.iter().any(|(_, to)| to == c)).collect();
         self.square(title, &nodes, &reached, None, |from, to| pairs.contains(&(from, to)).then(|| of[(from, to)]))
     }
 
     /// Below the diagonal only, as both halves say the same.
-    fn half(&self, title: &str, rule: Option<Rule>, diagonal: Option<&dyn Fn(usize) -> f64>, of: &Mat, which: &[usize]) -> Option<Table> {
+    pub fn half(&self, title: &str, rule: Option<Rule>, diagonal: Option<&dyn Fn(usize) -> f64>, of: &Mat, which: &[usize]) -> Option<Table> {
         let mut t = self.square(title, which, which, rule, |a, b| match a.cmp(&b) {
             std::cmp::Ordering::Greater => Some(of[(a, b)]),
             std::cmp::Ordering::Equal => diagonal.map(|d| d(a)),
@@ -83,13 +83,13 @@ impl Made<'_> {
     }
 
     /// Products and what moderates what, in words.
-    fn slope(&self, at: usize) -> String {
+    pub fn slope(&self, at: usize) -> String {
         let m = &self.plan.moderated[at];
         if m.from == m.moderator { self.arrow(m.from, m.to) } else { format!("{}, moderated by {}", self.arrow(m.from, m.to), self.plan.names[m.moderator]) }
     }
 
     /// Where the numbers of paths belong on the picture of the model.
-    fn on_paths(&self, of: impl Fn(usize, usize) -> f64) -> Vec<Option<f64>> {
+    pub fn on_paths(&self, of: impl Fn(usize, usize) -> f64) -> Vec<Option<f64>> {
         let node = |name: &str| self.plan.names.iter().position(|n| n == name);
         let some = |from: Option<usize>, to: &str| from.zip(node(to)).map(|(from, to)| of(from, to)).filter(|v| v.is_finite());
         let paths = self.model.paths.iter().map(|p| some(node(&p.from), &p.to));
@@ -157,6 +157,9 @@ pub fn pls_report(about: &About, model: &Model, plan: &Plan, sample: &Sample, ho
     if !plan.moderated.is_empty() {
         sections.push(slopes(&m, how));
     }
+
+    sections.extend(higher(&m));
+    sections.extend(copulas(&m, sample, how));
 
     let arms = m.arms();
     let (loadings, weights) = (e.loadings.concat(), e.weights.concat());
@@ -266,23 +269,19 @@ pub fn pls_report(about: &About, model: &Model, plan: &Plan, sample: &Sample, ho
     }
     sections.push(s);
 
-    let mut s = section(QUALITY, "Model selection", "To compare models for the same construct and data. The model with the lower BIC is the better one.");
+    let mut s = section(
+        QUALITY,
+        "Model selection",
+        "To compare models for the same construct and data. The model with the lower BIC is the better one. \"Compare two models\" also tests which one predicts better.",
+    );
     s.tables.push(table("Model selection", "Construct", vec![Column::new("BIC")], explained.iter().map(|c| row(&plan.names[*c], [e.bic[*c]])).collect()));
     sections.push(s);
-
-    let mut settings = vec![
-        ("Algorithm", if how.consistent { "Consistent PLS-SEM" } else { "PLS-SEM" }.to_string()),
-        ("Weighting scheme", if how.iterations == 0 { "None (sum scores)" } else { how.scheme.name() }.into()),
-    ];
-    if how.consistent {
-        settings.push(("Weights are found with", if how.connect_all { "All constructs connected" } else { "The paths of the model" }.into()));
+    if how.units == Units::Standardized && !paths.is_empty() {
+        sections.push(rows_needed(&m, sample));
     }
-    settings.extend([
-        ("Results", how.units.name().into()),
-        ("Most iterations", grouped(how.iterations as usize)),
-        ("Stop criterion", power_of_ten(how.stop)),
-        ("Iterations needed", grouped(e.iterations as usize)),
-    ]);
+
+    let mut settings = algorithm(how);
+    settings.extend([("Most iterations", grouped(how.iterations as usize)), ("Stop criterion", power_of_ten(how.stop)), ("Iterations needed", grouped(e.iterations as usize))]);
     sections.push(details(about, sample, settings));
     sections.push(indicators(&plan.variables, sample));
 
@@ -293,8 +292,12 @@ pub fn pls_report(about: &About, model: &Model, plan: &Plan, sample: &Sample, ho
             count(how.iterations as usize, "iteration", "iterations")
         ));
     }
+    notes.extend(explained_by_parts(&m));
     if how.consistent && !plan.products.is_empty() {
         notes.push("The products of constructs themselves are not corrected for measurement error.".into());
+    }
+    if let Some(weight) = &how.weight {
+        notes.push(format!("Rows count as much as {weight} says (weighted PLS)."));
     }
     if how.consistent && loadings.iter().any(|l| l.abs() > 1.0) {
         notes.push("An outer loading is above 1, which can't be. Consistent PLS may not suit this model or data.".into());
@@ -315,17 +318,116 @@ pub fn pls_report(about: &About, model: &Model, plan: &Plan, sample: &Sample, ho
         indicators: vec![mark("Loadings or weights", &by_kind(true)), mark("Outer loadings", &loadings), mark("Outer weights", &weights)],
         ..Marks::default()
     };
-    Report {
-        format: FORMAT,
-        method: if how.consistent { "Consistent PLS-SEM" } else { "PLS-SEM" }.into(),
-        model_name: about.model_name.clone(),
-        data_name: about.data_name.clone(),
-        notes,
-        model: model.clone(),
-        drawn: None,
-        marks,
-        sections,
+    finished(about, model, if how.consistent { "Consistent PLS-SEM" } else { "PLS-SEM" }, notes, marks, sections)
+}
+
+/// How many rows it takes to find a path of this size in 80 of 100 samples, at
+/// a significance level of 5% (inverse square root method of Kock and Hadaya).
+pub fn rows_for(path: f64) -> f64 {
+    (2.486 / path.abs()).powi(2).ceil()
+}
+
+fn rows_needed(m: &Made, sample: &Sample) -> Section {
+    let mut s = section(
+        QUALITY,
+        "Sample size",
+        "How many rows it takes to find a path of this size in 80 of 100 studies, at a significance level of 5% (Kock and Hadaya's inverse square root method). Paths near zero need very many, so look at those that matter for your question. This says nothing about whether the sample stands for everyone it should.",
+    );
+    let paths: Vec<(String, f64)> = m.paths().iter().filter(|(from, _)| *from < m.plan.constructs() + m.plan.products.len()).map(|(f, t)| (m.arrow(*f, *t), m.e.path(m.plan, *f, *t))).collect();
+    let text = |needed: f64| Cell::text(if needed <= sample.cases as f64 { "Yes" } else { "No" });
+    let rows = paths.iter().map(|(name, path)| Row { name: name.clone(), cells: vec![Cell::number(*path), Cell::number(rows_for(*path)), text(rows_for(*path))] });
+    s.tables.push(table("Rows needed", "Path", vec![Column::new("Path coefficient"), Column::whole("Rows needed"), Column::new("Enough rows")], rows.collect()));
+    if let Some((name, path)) = paths.iter().filter(|(_, p)| p.is_finite()).min_by(|a, b| a.1.abs().total_cmp(&b.1.abs())) {
+        let all = vec![
+            Row { name: "Technically required sample size".into(), cells: vec![Cell::number(rows_for(*path)), Cell::text(format!("For the smallest path, {name}"))] },
+            Row { name: "Rows used".into(), cells: vec![Cell::number(sample.cases as f64), None] },
+        ];
+        s.tables.push(table("For all paths", "Number", vec![Column::whole("Rows"), Column::new("Note")], all));
     }
+    s
+}
+
+/// Constructs that are measured by other constructs.
+/// What a formative construct of higher order hides from the paths to it.
+fn explained_by_parts(m: &Made) -> Option<String> {
+    let parts = |c: usize| m.model.lower_of(&m.plan.names[c]);
+    let hidden = |c: &usize| !m.plan.reflective[*c] && !parts(*c).is_empty() && m.plan.before[*c].iter().any(|b| !parts(*c).contains(&m.plan.names[*b]));
+    let all: Vec<&str> = (0..m.plan.constructs()).filter(hidden).map(|c| m.plan.names[c].as_str()).collect();
+    let them = mimamsa_data::listed(&all);
+    (!all.is_empty()).then(|| format!("The parts of {them} explain it completely, so other paths to it are near zero whatever is true. Make two stages to see them."))
+}
+
+fn higher(m: &Made) -> Option<Section> {
+    let (plan, e) = (m.plan, m.e);
+    let all: Vec<(usize, Vec<usize>)> = (0..plan.constructs())
+        .filter_map(|c| {
+            let lower: Vec<usize> = m.model.lower_of(&plan.names[c]).iter().filter_map(|name| plan.names.iter().position(|n| n == name)).collect();
+            (!lower.is_empty()).then_some((c, lower))
+        })
+        .collect();
+    if all.is_empty() {
+        return None;
+    }
+    let mut s = section(
+        RESULTS,
+        "Higher-order constructs",
+        "How the constructs of lower order go together with those that they are parts of. These paths are to be read as loadings where the higher-order construct is reflective, and as weights where it is formative. Discriminant validity doesn't matter between the two, as they share their indicators.",
+    );
+    let name = |c: usize| plan.names[c].clone();
+    let rows = all.iter().flat_map(|(c, lower)| {
+        lower.iter().map(move |l| {
+            let (arrow, path) = if plan.before[*l].contains(c) { (m.arrow(*c, *l), e.path(plan, *c, *l)) } else { (m.arrow(*l, *c), e.path(plan, *l, *c)) };
+            Row { name: arrow, cells: vec![Cell::number(path), Cell::number(e.correlations[(*c, *l)]), Cell::text(if plan.reflective[*c] { "Loading" } else { "Weight" })] }
+        })
+    });
+    s.tables.push(table("Parts of higher-order constructs", "Path", vec![Column::new("Path coefficient"), Column::new("Correlation"), Column::new("To be read as")], rows.collect()));
+    // The constructs of lower order are the indicators here.
+    let rows: Vec<Row> = all
+        .iter()
+        .filter(|(c, _)| plan.reflective[*c])
+        .map(|(c, lower)| {
+            let (k, loadings) = (lower.len() as f64, lower.iter().map(|l| e.correlations[(*c, *l)]));
+            let (sum, squares) = loadings.fold((0.0, 0.0), |(sum, squares), l| (sum + l, squares + l * l));
+            let between: f64 = lower.iter().flat_map(|a| lower.iter().filter(move |b| a != *b).map(move |b| (*a, *b))).map(|(a, b)| e.correlations[(a, b)]).sum();
+            row(name(*c), [k / (k - 1.0) * (1.0 - k / (k + between)), sum * sum / (sum * sum + k - squares), squares / k])
+        })
+        .collect();
+    if !rows.is_empty() {
+        let columns =
+            vec![Column::with("Cronbach's alpha", Rule::Reliability), Column::with("Composite reliability (rho_c)", Rule::Reliability), Column::with("Average variance extracted (AVE)", Rule::Ave)];
+        s.tables.push(table("Reliability and validity", "Construct", columns, rows));
+    }
+    Some(s)
+}
+
+/// Above this many rows, any score is found not to be normally distributed.
+const NORMAL: usize = 100_000;
+
+/// What tells whether causes that the model lacks are behind a path.
+fn copulas(m: &Made, sample: &Sample, how: &Pls) -> Option<Section> {
+    let plan = m.plan;
+    let before: Vec<usize> = (0..plan.constructs()).filter(|c| plan.before.iter().any(|b| b.contains(c))).collect();
+    if before.is_empty() || !sample.has_rows() || (plan.copulas.is_empty() && sample.cases > NORMAL) {
+        return None;
+    }
+    let scores = scores(plan, sample, how.units, m.e).ok()?;
+    let mut s = section(
+        RESULTS,
+        "Endogeneity",
+        "Whether a path may be distorted by causes that it shares with what it leads to, and that the model lacks. Gaussian copulas stand for such causes. They only work for a construct whose scores are not normally distributed: its p value has to be low here. Then test the copula with bootstrapping. If it is significant, the path without it can't be trusted; if not, take the copulas out again.",
+    );
+    if !plan.copulas.is_empty() {
+        let first = plan.constructs() + plan.products.len();
+        let rows = plan.copulas.iter().enumerate().map(|(i, c)| row(m.arrow(c.from, c.to), [m.e.path(plan, c.from, c.to), m.e.path(plan, first + i, c.to)]));
+        s.tables.push(table("Gaussian copulas", "Path", vec![Column::new("Path coefficient"), Column::new("Copula")], rows.collect()));
+    }
+    let rows = before.iter().map(|c| {
+        let n = normality(&scores[*c]);
+        row(&plan.names[*c], [n.w, n.p, n.skewness, n.kurtosis])
+    });
+    let columns = ["Cramér-von Mises statistic", "P values", "Skewness", "Excess kurtosis"].map(Column::new).to_vec();
+    s.tables.push(table("Are the scores normally distributed?", "Construct", columns, rows.collect()));
+    Some(s)
 }
 
 fn slopes(m: &Made, how: &Pls) -> Section {
@@ -474,19 +576,16 @@ pub fn bootstrap_report(about: &About, model: &Model, plan: &Plan, sample: &Samp
         }
     }
 
-    let mut all = vec![
-        ("Algorithm", if how.consistent { "Consistent PLS-SEM" } else { "PLS-SEM" }.to_string()),
-        ("Weighting scheme", if how.iterations == 0 { "None (sum scores)" } else { how.scheme.name() }.into()),
-        ("Results", how.units.name().into()),
-    ];
-    if how.consistent {
-        all.insert(2, ("Weights are found with", if how.connect_all { "All constructs connected" } else { "The paths of the model" }.into()));
-    }
+    let mut all = algorithm(how);
     let (more, mut notes) = drawing(settings, b);
     all.extend(more);
     sections.push(details(about, sample, all));
     notes.extend(missing(sample));
 
+    notes.extend(explained_by_parts(&m));
+    if !plan.copulas.is_empty() {
+        notes.push("Gaussian copulas are among the paths, as GC. If one is significant, its path is distorted by causes that the model lacks.".into());
+    }
     let tested = b.part(Part::Paths).unwrap_or_default();
     let order = m.paths();
     let of_path = |f: usize, t: usize, of: fn(&Tested) -> f64| order.iter().position(|p| *p == (f, t)).and_then(|at| tested.get(at)).map_or(f64::NAN, of);
@@ -510,15 +609,5 @@ pub fn bootstrap_report(about: &About, model: &Model, plan: &Plan, sample: &Samp
         ],
         ..Marks::default()
     };
-    Report {
-        format: FORMAT,
-        method: if how.consistent { "Consistent bootstrapping" } else { "Bootstrapping" }.into(),
-        model_name: about.model_name.clone(),
-        data_name: about.data_name.clone(),
-        notes,
-        model: model.clone(),
-        drawn: None,
-        marks,
-        sections,
-    }
+    finished(about, model, if how.consistent { "Consistent bootstrapping" } else { "Bootstrapping" }, notes, marks, sections)
 }

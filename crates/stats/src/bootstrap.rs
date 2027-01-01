@@ -159,6 +159,9 @@ pub struct Bootstrapped {
     /// Samples in which the model couldn't be estimated.
     pub failed: u32,
     pub seed: u64,
+    /// The numbers of each sample that could be, if they were to be kept: all
+    /// parts, one after the other.
+    pub(crate) draws: Vec<Vec<f32>>,
 }
 
 impl Bootstrapped {
@@ -205,19 +208,19 @@ pub(crate) fn collect(plan: &Plan, e: &Estimate, complete: bool) -> Vec<(Part, V
     all
 }
 
-struct Run<'a> {
-    plan: &'a Plan,
-    how: &'a Pls,
-    sample: &'a Sample,
-    stored: Stored,
-    complete: bool,
+pub(crate) struct Run<'a> {
+    pub plan: &'a Plan,
+    pub how: &'a Pls,
+    pub sample: &'a Sample,
+    pub stored: Stored,
+    pub complete: bool,
     /// For the saturated and the estimated model: what turns the answers into
     /// ones that the model fits, and how well it fits the real ones.
-    turns: Vec<Mat>,
+    pub turns: Vec<Mat>,
 }
 
 impl Run<'_> {
-    fn known<'a>(&'a self, drawn: &'a Drawn, correlations: &'a Mat) -> Known<'a> {
+    pub fn known<'a>(&'a self, drawn: &'a Drawn, correlations: &'a Mat) -> Known<'a> {
         Known { cases: self.stored.rows as f64, correlations, means: &drawn.means, deviations: &drawn.deviations, own_means: &self.sample.means, own_deviations: &self.sample.deviations }
     }
 }
@@ -238,10 +241,10 @@ impl Again for Run<'_> {
         // The same sample of answers that the model does fit (Bollen and Stine).
         let mut fits = vec![f64::NAN; self.turns.len() * 3];
         if fit {
-            let plain = Plan { products: Vec::new(), before: (0..self.plan.constructs()).map(|c| self.plan.plain_before(c)).collect(), chains: Vec::new(), moderated: Vec::new(), ..self.plan.clone() };
+            let plain = self.plan.plain();
             for (i, turn) in self.turns.iter().enumerate() {
                 let Some(r) = turn.turned().times(&drawn.covariances).times(turn).correlations() else { continue };
-                let Ok(e) = solve(&plain, self.how, &self.known(&drawn, &r), &|_| unreachable!("there are no products"), false) else { continue };
+                let Ok(e) = solve(&plain, self.how, &self.known(&drawn, &r), &|_| unreachable!("nothing is needed row by row"), false) else { continue };
                 let s = observed(&plain, &r);
                 if let Some(implied) = implied(&plain, &e, &s, i == 0) {
                     fits[i * 3..][..3].copy_from_slice(&compare(&s, &implied, 0.0, true).numbers());
@@ -254,6 +257,12 @@ impl Again for Run<'_> {
 
 /// Draws samples and estimates the model from each.
 pub fn bootstrap(plan: &Plan, sample: &Sample, how: &Pls, settings: &Bootstrap, seed: u64, estimate: &Estimate, progress: &Progress) -> Result<Bootstrapped, String> {
+    drawn(plan, sample, how, settings, seed, estimate, false, progress)
+}
+
+/// The same, and maybe keeps what each sample gave.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn drawn(plan: &Plan, sample: &Sample, how: &Pls, settings: &Bootstrap, seed: u64, estimate: &Estimate, keep: bool, progress: &Progress) -> Result<Bootstrapped, String> {
     let original = collect(plan, estimate, settings.complete);
     can_draw(sample, settings, &original)?;
     let mut run = Run { plan, how, sample, stored: sample.stored(), complete: settings.complete, turns: Vec::new() };
@@ -277,6 +286,9 @@ pub fn bootstrap(plan: &Plan, sample: &Sample, how: &Pls, settings: &Bootstrap, 
         }
     }
     let (mut out, exact) = repeat(&run, sample.cases, &original, &exact, settings, seed, progress)?;
+    if !keep {
+        out.draws = Vec::new();
+    }
     if let Ok(all) = <[Exact; 6]>::try_from(exact) {
         let [a, b, c, d, e, f] = all;
         out.fit = Some([[a, b, c], [d, e, f]]);
@@ -367,12 +379,14 @@ pub(crate) fn repeat<A: Again>(run: &A, rows: usize, original: &[(Part, Vec<f64>
         Exact { original: *original, mean: values.iter().sum::<f64>() / n, bounds: [quantile(&values, 0.95), quantile(&values, 0.99)], p: values.iter().filter(|v| *v >= original).count() as f64 / n }
     };
     let exact = exact.iter().enumerate().map(of).collect();
-    Ok((Bootstrapped { parts, fit: None, chi2: None, samples, failed: samples - good.len() as u32, seed }, exact))
+    let failed = samples - good.len() as u32;
+    let draws = all.into_iter().flatten().map(|one| one.0).collect();
+    Ok((Bootstrapped { parts, fit: None, chi2: None, samples, failed, seed, draws }, exact))
 }
 
 /// The value that this part of the sorted ones are below, between two of them
 /// if need be, as in R.
-fn quantile(sorted: &[f64], p: f64) -> f64 {
+pub(crate) fn quantile(sorted: &[f64], p: f64) -> f64 {
     if sorted.is_empty() || p.is_nan() {
         return f64::NAN;
     }
@@ -381,7 +395,7 @@ fn quantile(sorted: &[f64], p: f64) -> f64 {
     low + (high - low) * at.fract()
 }
 
-fn judge(original: f64, values: &[f64], errors: &[f64], left: &[f64], settings: &Bootstrap) -> Tested {
+pub(crate) fn judge(original: f64, values: &[f64], errors: &[f64], left: &[f64], settings: &Bootstrap) -> Tested {
     let mut sorted: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
     let nothing = [f64::NAN; 2];
     if !original.is_finite() || sorted.len() < 20 {

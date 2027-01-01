@@ -9,15 +9,16 @@ use mimamsa_report::{Cell, Chart, Mark, Report, Section, Table, Tint};
 use mimamsa_ui::{self as ui, GRID_ROW, Grid, GridColumn, GridState, IconRow, Look, Status, space};
 use serde_json::{Value as Json, json};
 
-use super::actions::{ADD_SCORES, BOOTSTRAP, ESTIMATE, EXPORT_RESULTS, NEW_MODEL, RENAME_RESULTS};
+use super::actions::{ADD_SCORES, ADD_SEGMENTS, Action, BOOTSTRAP, ESTIMATE, EXPORT_RESULTS, MULTIGROUP, NEW_MODEL, PREDICT, RENAME_RESULTS, made_by};
 use super::canvas::{dots, paint, zoom_bar};
 use super::details::fact;
 use super::moves::View;
 use super::sidebar::heading;
 use super::title;
+use crate::analysis::Analysis;
 use crate::app::App;
 use crate::board::ZOOM;
-use crate::project::{Document, ResultSet};
+use crate::project::{Calculation, Document, ResultSet};
 use crate::results::{CHARTS, DECIMALS, MODEL};
 use crate::when;
 
@@ -25,7 +26,7 @@ use crate::when;
 const WIDEST: f32 = 760.0;
 const NARROWEST: f32 = 330.0;
 /// How wide the columns of a table are at first.
-const NUMBERS: f32 = 76.0;
+const NUMBERS: f32 = 88.0;
 /// How wide a digit is in them, or a little more.
 const DIGIT: f32 = 7.6;
 const NAMES: std::ops::RangeInclusive<f32> = 110.0..=320.0;
@@ -42,7 +43,24 @@ enum Line {
 }
 
 pub(super) fn results_icon(set: &ResultSet) -> &'static str {
-    if set.how.bootstrap.is_some() { "dices" } else { "chart-column" }
+    match &set.how {
+        how if how.analysis.is_some() => made_by(how).icon,
+        how if how.bootstrap.is_some() => BOOTSTRAP.icon,
+        _ => "chart-column",
+    }
+}
+
+/// What people usually do after such a calculation.
+fn next(how: &Calculation) -> &'static [&'static Action] {
+    match &how.analysis {
+        Some(Analysis::Fimix(_) | Analysis::Pos(_)) => &[&ADD_SEGMENTS],
+        Some(Analysis::Permutation { .. }) => &[&MULTIGROUP],
+        Some(_) => &[],
+        None if how.cbsem.is_some() && how.bootstrap.is_none() => &[&BOOTSTRAP],
+        None if how.cbsem.is_some() => &[],
+        None if how.bootstrap.is_none() => &[&BOOTSTRAP, &PREDICT],
+        None => &[&PREDICT],
+    }
 }
 
 impl App {
@@ -294,7 +312,7 @@ impl App {
                     self.ask("open_model", json!({ "model": model }));
                 }
                 if ui.button(ui::icons::with("refresh-cw", "Recalculate…")).clicked() {
-                    self.press(if set.how.bootstrap.is_some() { &BOOTSTRAP } else { &ESTIMATE });
+                    self.press(made_by(&set.how));
                 }
             });
         }
@@ -306,8 +324,8 @@ impl App {
             }
         }
         ui::section_title(ui, "Go on", None, |_| {});
-        if set.how.bootstrap.is_none() {
-            self.large(ui, &BOOTSTRAP);
+        for action in next(&set.how) {
+            self.large(ui, action);
         }
         self.large(ui, &EXPORT_RESULTS);
         self.large(ui, &ADD_SCORES);

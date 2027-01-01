@@ -4,19 +4,37 @@
 // `!(x > 0.0)` is meant: what isn't a number doesn't pass either.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+mod blindfold;
 mod bootstrap;
 mod cb;
 mod chance;
+mod components;
+mod copula;
+mod fimix;
 mod fit;
+mod groups;
+mod ipma;
 mod matrix;
 mod plan;
 mod pls;
+mod pos;
+mod predict;
 mod sample;
+mod tetrads;
 
+pub use blindfold::{Filled, blindfold};
 pub use bootstrap::{Bootstrap, Bootstrapped, Exact, Interval, Part, Tested, bootstrap};
 pub use cb::{CbEstimate, CbFit, CbSem, Change, Effects, Estimated, Layout, Mardia, Means, Number, Reason, Role, Scale, Spot, Start, bootstrap_cb, estimate_cb, factor_scores};
+pub use components::{Components, components};
+pub use copula::{Normality, normality};
+pub use fimix::{Criteria, Fimix, Mixture, fimix};
 pub use fit::{Fit, fit};
+pub use groups::{Between, Compared, Invariance, Multigroup, Permutation, Permuted, T, multigroup, permute};
+pub use ipma::{Ipma, ipma};
 pub use matrix::Mat;
-pub use plan::{Moderated, Plan, Product, Weights};
+pub use plan::{Copula, Moderated, Plan, Product, Weights};
 pub use pls::{Estimate, Pls, Scheme, Units, estimate, scores};
+pub use pos::{Pos, Segments, pos};
+pub use predict::{Against, Errors, Foretold, ForetoldScore, Predict, Predictions, Versus, akaike_weights, predict, predict_both};
 pub use sample::Sample;
+pub use tetrads::{INDICATORS, Tetrad, Tetrads, tetrads};

@@ -1,6 +1,7 @@
 //! A model as the numbers of its parts, which is quicker to calculate with
 //! than its names.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use mimamsa_model::{Measurement, Model, Weighting};
@@ -23,6 +24,14 @@ pub struct Product {
     pub factors: Vec<usize>,
 }
 
+/// What stands for the causes that a construct and one before it share without
+/// the model having them: a term made from how the scores are distributed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Copula {
+    pub from: usize,
+    pub to: usize,
+}
+
 /// The effect of a path where a moderator is low, average and high.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Moderated {
@@ -34,7 +43,8 @@ pub struct Moderated {
     pub product: usize,
 }
 
-/// Nodes are the constructs, in the order of the model, and then the products.
+/// Nodes are the constructs, in the order of the model, then the products, and
+/// then the copulas.
 #[derive(Clone, Debug)]
 pub struct Plan {
     /// Of the constructs.
@@ -46,6 +56,7 @@ pub struct Plan {
     pub reflective: Vec<bool>,
     pub weights: Vec<Weights>,
     pub products: Vec<Product>,
+    pub copulas: Vec<Copula>,
     /// The nodes whose paths lead to each construct.
     pub before: Vec<Vec<usize>>,
     /// The constructs so that each comes after all whose paths lead to it.
@@ -111,6 +122,9 @@ impl Plan {
             }
         }
         terms.into_iter().for_each(|(from, to)| lead(from, to));
+        let marked = model.paths.iter().filter(|p| p.copula);
+        let copulas = marked.map(|p| Ok(Copula { from: model.find(&p.from)?, to: model.find(&p.to)? })).collect::<Result<Vec<_>, String>>()?;
+        copulas.iter().enumerate().for_each(|(i, c)| lead(count + products.len() + i, c.to));
         let weights = model.constructs.iter().map(|c| match (c.weighting, c.measurement) {
             (Weighting::SumScores, _) => Weights::Same,
             (Weighting::ModeB, _) | (Weighting::Automatic, Measurement::Formative) => Weights::B,
@@ -126,6 +140,7 @@ impl Plan {
             variables,
             items,
             products,
+            copulas,
             before,
             moderated,
         };
@@ -143,12 +158,36 @@ impl Plan {
     }
 
     pub fn nodes(&self) -> usize {
-        self.names.len() + self.products.len()
+        self.names.len() + self.products.len() + self.copulas.len()
     }
 
-    /// What a node is called, such as "SAT × SWITCH" for a product.
-    pub fn node(&self, node: usize) -> &str {
-        self.names.get(node).unwrap_or_else(|| &self.products[node - self.names.len()].name)
+    /// What a node is called, such as "SAT × SWITCH" for a product and
+    /// "GC (SAT)" for a copula.
+    pub fn node(&self, node: usize) -> Cow<'_, str> {
+        let count = self.names.len();
+        match self.names.get(node).or_else(|| self.products.get(node - count).map(|p| &p.name)) {
+            Some(name) => name.into(),
+            None => format!("GC ({})", self.names[self.copulas[node - count - self.products.len()].from]).into(),
+        }
+    }
+
+    /// Whether the scores of the constructs are needed row by row, and not
+    /// just how they go together.
+    pub fn needs_rows(&self) -> bool {
+        self.nodes() > self.constructs()
+    }
+
+    /// The same model for a longer list of variables, which has all of its own.
+    pub fn over(&self, variables: &[String]) -> Result<Self, String> {
+        let place = |v: &usize| variables.iter().position(|name| *name == self.variables[*v]).ok_or_else(|| format!("{} is missing.", self.variables[*v]));
+        let items = self.items.iter().map(|items| items.iter().map(place).collect()).collect::<Result<_, String>>()?;
+        Ok(Self { items, variables: variables.to_vec(), ..self.clone() })
+    }
+
+    /// The same model without products and copulas.
+    pub(crate) fn plain(&self) -> Self {
+        let before = (0..self.constructs()).map(|c| self.plain_before(c)).collect();
+        Self { products: Vec::new(), copulas: Vec::new(), before, chains: Vec::new(), moderated: Vec::new(), ..self.clone() }
     }
 
     /// Whether paths lead to this construct.
@@ -167,7 +206,8 @@ impl Plan {
             before.iter().for_each(|from| after[*from].push(to));
         }
         let mut way = Vec::new();
-        for from in 0..self.nodes() {
+        // A copula isn't a cause of anything.
+        for from in 0..self.nodes() - self.copulas.len() {
             way.push(from);
             self.more_chains |= !self.follow(&after, &mut way);
             way.pop();
@@ -224,10 +264,21 @@ pub(crate) mod tests {
         assert_eq!((plan.constructs(), plan.nodes(), plan.variables.len()), (6, 7, 20));
         assert_eq!(plan.before, [vec![], vec![], vec![0], vec![0, 1, 2], vec![], vec![3, 2, 4, 6]]);
         assert_eq!(plan.order, [0, 1, 2, 3, 4, 5]);
-        assert_eq!((plan.node(6), &plan.weights[..2]), ("SAT × SWITCH", &[Weights::A, Weights::B][..]));
-        let named: Vec<String> = plan.chains.iter().map(|c| c.iter().map(|n| plan.node(*n)).collect::<Vec<_>>().join(">")).collect();
+        assert_eq!((&*plan.node(6), &plan.weights[..2]), ("SAT × SWITCH", &[Weights::A, Weights::B][..]));
+        let named: Vec<String> = plan.chains.iter().map(|c| c.iter().map(|n| plan.node(*n).into_owned()).collect::<Vec<_>>().join(">")).collect();
         assert_eq!(named, ["QUAL>TRUST>SAT", "QUAL>TRUST>SAT>LOY", "QUAL>TRUST>LOY", "QUAL>SAT>LOY", "PRICE>SAT>LOY", "TRUST>SAT>LOY"]);
         assert_eq!(plan.moderated, [Moderated { from: 3, to: 5, moderator: 4, product: 6 }]);
+    }
+
+    #[test]
+    fn a_copula_is_a_node_of_its_own() {
+        let mut m = survey();
+        m.moderate("SAT", "LOY", &["SWITCH".into()]).unwrap();
+        m.paths.iter_mut().find(|p| p.from == "SAT").unwrap().copula = true;
+        let plan = Plan::new(&m).unwrap();
+        assert_eq!((plan.nodes(), &*plan.node(7), &plan.before[5][..]), (8, "GC (SAT)", &[3, 2, 4, 6, 7][..]));
+        assert_eq!(plan.copulas, [Copula { from: 3, to: 5 }]);
+        assert_eq!((plan.plain().nodes(), &plan.plain().before[5][..]), (6, &[3, 2, 4][..]));
     }
 
     #[test]

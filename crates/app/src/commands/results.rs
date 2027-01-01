@@ -182,6 +182,16 @@ pub(super) fn list() -> Vec<Command> {
                 app.add_scores(id, |variables| VariableList { variables })
             },
         ),
+        Command::long(
+            "add_segments_to_data",
+            "Add segments to the data",
+            Effect::Changes,
+            "Saves who is in which segment, after `fimix_segments` or `pos_segments`: adds a variable with each row's segment to the data, and a group for each segment. Then look at what sets them apart, or compare them with `permute_groups`.",
+            |app, a: AddSegments| {
+                let id = app.chosen_result(&a.results)?;
+                app.add_segments(id, a.segments, |variable, groups| SegmentsAdded { variable, groups })
+            },
+        ),
     ]
 }
 
@@ -253,6 +263,24 @@ struct OneResults {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct AddSegments {
+    /// The name of the results. Those in front, if left out.
+    #[serde(default)]
+    results: Option<String>,
+    /// Which solution of FIMIX-PLS to use, by its number of segments.
+    #[serde(default)]
+    segments: Option<usize>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct SegmentsAdded {
+    /// The new variable. Its values are the numbers of the segments.
+    variable: mimamsa_data::Variable,
+    /// The names of the groups, one for each segment.
+    groups: Vec<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct OpenResults {
     /// The name of the results. Those in front, if left out.
     #[serde(default)]
@@ -311,8 +339,12 @@ struct ReadResults {
 }
 
 /// The sections that are read if nobody says which.
-fn main_sections(report: &Report, covariance_based: bool) -> Vec<&'static str> {
-    let fit = covariance_based.then_some("Model fit");
+fn main_sections<'a>(report: &'a Report, how: &Calculation) -> Vec<&'a str> {
+    if how.analysis.is_some() {
+        // What they are about comes first.
+        return report.sections.iter().take(2).map(|s| s.title.as_str()).collect();
+    }
+    let fit = how.cbsem.is_some().then_some("Model fit");
     let effects = if report.section("Path coefficients").is_ok() { "Path coefficients" } else { "Outer loadings" };
     fit.into_iter().chain([effects, "R-square", "Reliability and validity"]).collect()
 }
@@ -457,7 +489,8 @@ struct TableRead {
 fn read(app: &mut App, a: ReadResults) -> Result<ResultsRead, String> {
     let id = app.chosen_result(&a.results)?;
     let report = app.report_of(id)?;
-    let main = || main_sections(&report, app.result(id).is_ok_and(|r| r.how.cbsem.is_some()));
+    let how = app.result(id)?.how.clone();
+    let main = || main_sections(&report, &how);
     let sections =
         if a.sections.is_empty() { main().into_iter().filter_map(|t| report.section(t).ok()).collect() } else { a.sections.iter().map(|t| report.section(t)).collect::<Result<Vec<_>, _>>()? };
     let full = 10f64.powi(i32::from(a.decimals.unwrap_or(4).min(12)));

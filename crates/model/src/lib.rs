@@ -10,6 +10,7 @@ mod arrange;
 mod check;
 mod edit;
 mod group;
+mod higher;
 mod param;
 mod picture;
 mod place;
@@ -158,6 +159,10 @@ pub struct Path {
     /// Places it goes through on its way.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bends: Vec<Point>,
+    /// Corrects it for causes that both constructs share and the model doesn't
+    /// have, with a Gaussian copula.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub copula: bool,
 }
 
 /// A path whose strength depends on other constructs. Their product has an
@@ -276,7 +281,7 @@ impl Model {
     pub fn calculates_as(&self, other: &Self) -> bool {
         let sorted = |m: &Self| {
             let constructs: Vec<_> = m.constructs.iter().map(|c| (c.name.clone(), c.measurement, c.weighting, c.indicators.iter().map(|i| i.name.clone()).collect::<Vec<_>>())).collect();
-            let mut paths: Vec<_> = m.paths.iter().map(|p| (p.from.clone(), p.to.clone())).collect();
+            let mut paths: Vec<_> = m.paths.iter().map(|p| (p.from.clone(), p.to.clone(), p.copula)).collect();
             let mut products: Vec<_> = m.moderations.iter().map(|m| (m.to.clone(), m.factors().cloned().collect::<std::collections::BTreeSet<_>>())).collect();
             let mut covariances: Vec<_> = m.covariances.iter().map(|c| [&c.a, &c.b].into_iter().cloned().collect::<std::collections::BTreeSet<_>>()).collect();
             let mut errors: Vec<_> = m.error_covariances.iter().map(|c| Param::ErrorCovariance { a: c.a.clone(), b: c.b.clone() }.sorted()).collect();

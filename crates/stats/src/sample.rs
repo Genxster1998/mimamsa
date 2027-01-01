@@ -1,12 +1,13 @@
 //! The answers that a model is calculated from: standardized, with something
 //! in the place of missing ones, and how they go together.
 
-use std::ops::{Add, AddAssign, Mul};
+use std::ops::{Add, AddAssign, Mul, Range};
 use std::sync::Arc;
 
 use mimamsa_data::{Answers, Data, Gaps, Matrix, MatrixKind, Progress, Rows, relations};
 use rayon::prelude::*;
 
+use crate::copula::terms;
 use crate::matrix::{Cholesky, Mat};
 use crate::plan::Plan;
 
@@ -32,19 +33,43 @@ pub struct Sample {
     means_known: bool,
     /// There are none if only a matrix is known.
     rows: Option<(Data, Vec<usize>, Rows)>,
+    /// How much each row that is used counts, 1 on average. `None` if all
+    /// count the same.
+    weights: Option<Vec<f64>>,
 }
 
 impl Sample {
     /// Reads the variables with these names in some rows.
     pub fn new(data: &Data, rows: &Rows, names: &[String], gaps: Gaps, progress: &Progress) -> Result<Self, String> {
+        Self::weighted(data, rows, names, gaps, None, progress)
+    }
+
+    /// The same, with a variable that says how much each row counts. Rows
+    /// where it is missing or not above 0 are left out.
+    pub fn weighted(data: &Data, rows: &Rows, names: &[String], gaps: Gaps, weight: Option<&str>, progress: &Progress) -> Result<Self, String> {
         let variables = names.iter().map(|name| data.find(name)).collect::<Result<Vec<_>, _>>()?;
         let answers: Vec<Answers> = variables.iter().map(|&v| data.answers(v)).collect();
+        let weighing = weight.map(|name| data.find(name)).transpose()?.map(|v| data.answers(v));
+        if weighing.is_some() && gaps == Gaps::Pairwise {
+            return Err("Rows can't be weighted together with pairwise deletion. Choose mean replacement for missing answers.".into());
+        }
         let mut used = rows.clone();
-        if gaps == Gaps::Casewise && answers.iter().any(|a| (0..rows.len()).any(|place| a.number(rows.at(place)).is_nan())) {
-            let complete = |place: &usize| answers.iter().all(|a| !a.number(rows.at(*place)).is_nan());
-            used = Rows::These(Arc::new((0..rows.len()).into_par_iter().filter(complete).map(|place| rows.at(place) as u32).collect()));
+        let whole = |place: &usize| {
+            let row = rows.at(*place);
+            weighing.as_ref().is_none_or(|w| w.number(row) > 0.0) && (gaps != Gaps::Casewise || answers.iter().all(|a| !a.number(row).is_nan()))
+        };
+        if (weighing.is_some() || gaps == Gaps::Casewise) && !(0..rows.len()).into_par_iter().all(|place| whole(&place)) {
+            used = Rows::These(Arc::new((0..rows.len()).into_par_iter().filter(whole).map(|place| rows.at(place) as u32).collect()));
         }
         let cases = used.len();
+        if let Some(name) = weight.filter(|_| cases < 3 && rows.len() >= 3) {
+            return Err(format!("Hardly any row has a weight above 0 in {name}. Choose another weighting variable."));
+        }
+        let weights = weighing.map(|w| {
+            let all: Vec<f64> = (0..cases).map(|place| w.number(used.at(place))).collect();
+            let mean = all.iter().sum::<f64>() / cases as f64;
+            all.into_iter().map(|w| w / mean).collect::<Vec<f64>>()
+        });
         if cases < 3 {
             return Err(if rows.len() < 3 {
                 "There are too few rows. At least 3 are needed.".into()
@@ -53,7 +78,7 @@ impl Sample {
             });
         }
         progress.check()?;
-        let found: Vec<(f64, f64, usize)> = answers.par_iter().map(|a| spread(a, &used, gaps)).collect();
+        let found: Vec<(f64, f64, usize)> = answers.par_iter().map(|a| spread(a, &used, gaps, weights.as_deref())).collect();
         for ((_, deviation, found), name) in found.iter().zip(names) {
             if *found == 0 {
                 return Err(format!("{name} has no answers in these rows."));
@@ -62,12 +87,15 @@ impl Sample {
                 return Err(format!("{name} has the same answer in all rows, so it can't explain anything. Take it out of the model."));
             }
         }
-        let between = relations(data, &variables, &used, gaps, false, progress)?;
-        let correlations = Mat::from_fn(variables.len(), variables.len(), |i, j| between.values[i][j]);
-        if !correlations.is_finite() {
-            return Err("Some indicators are never answered by the same people. Choose mean replacement for missing answers.".into());
+        let mut correlations = Mat::zeros(0, 0);
+        if weights.is_none() {
+            let between = relations(data, &variables, &used, gaps, false, progress)?;
+            correlations = Mat::from_fn(variables.len(), variables.len(), |i, j| between.values[i][j]);
+            if !correlations.is_finite() {
+                return Err("Some indicators are never answered by the same people. Choose mean replacement for missing answers.".into());
+            }
         }
-        Ok(Self {
+        let mut sample = Self {
             cases,
             left_out: rows.len() - cases,
             missing: found.iter().map(|(_, _, found)| cases - found).sum(),
@@ -77,7 +105,12 @@ impl Sample {
             gaps,
             means_known: true,
             rows: Some((data.clone(), variables, used)),
-        })
+            weights,
+        };
+        if sample.weights.is_some() {
+            sample.correlations = sample.moments().covariances().correlations().ok_or("With these weights, some indicators don't vary. Choose another weighting variable.")?;
+        }
+        Ok(sample)
     }
 
     /// From a covariance or correlation matrix, without any rows.
@@ -101,6 +134,7 @@ impl Sample {
             gaps: Gaps::Casewise,
             means_known: matrix.means.is_some(),
             rows: None,
+            weights: None,
         })
     }
 
@@ -112,10 +146,15 @@ impl Sample {
         self.means_known
     }
 
+    pub fn is_weighted(&self) -> bool {
+        self.weights.is_some()
+    }
+
     /// Hands over the standardized answers of one part of the rows, a block at
     /// a time: all of the first variable, then all of the second, and so on.
-    /// Missing ones are 0, which is the mean.
-    fn part(&self, part: usize, mut give: impl FnMut(&[f64], usize)) {
+    /// Missing ones are 0, which is the mean. Also says which rows they are,
+    /// counted among those that are used.
+    pub(crate) fn part(&self, part: usize, mut give: impl FnMut(&[f64], Range<usize>)) {
         let Some((data, variables, rows)) = &self.rows else { return };
         let answers: Vec<Answers> = variables.iter().map(|&v| data.answers(v)).collect();
         let mut block = vec![0.0; answers.len() * BLOCK];
@@ -128,39 +167,91 @@ impl Sample {
                 let (mean, deviation) = (self.means[i], self.deviations[i]);
                 values.iter_mut().for_each(|v| *v = if v.is_nan() { 0.0 } else { (*v - mean) / deviation });
             }
-            give(&block, n);
+            give(&block, from..from + n);
         }
     }
 
-    fn parts(&self) -> usize {
+    pub(crate) fn parts(&self) -> usize {
         if self.rows.is_some() { self.cases.div_ceil(PART) } else { 0 }
     }
 
-    /// How constructs and their products go together, in all rows.
+    /// Adds up something over all rows, part by part in their order.
+    pub(crate) fn sums(&self, columns: usize, one: impl Fn(&mut Moments, &[f64], Range<usize>) + Sync) -> Moments {
+        let part = |part: usize| {
+            let mut out = Moments::new(columns);
+            self.part(part, |block, rows| one(&mut out, block, rows));
+            out
+        };
+        let parts: Vec<Moments> = (0..self.parts()).into_par_iter().map(part).collect();
+        let mut all = Moments::new(columns);
+        parts.iter().for_each(|p| all.join(p));
+        all
+    }
+
+    /// How the variables themselves go together.
+    fn moments(&self) -> Moments {
+        self.sums(self.means.len(), |out, block, rows| out.add(block, rows.len(), self.weights.as_ref().map(|w| &w[rows]), &mut [0.0; BLOCK]))
+    }
+
+    /// How constructs, their products and copulas go together, in all rows.
     pub(crate) fn second(&self, plan: &Plan, lines: &[Line]) -> Moments {
-        let one = |part: usize| {
-            let mut out = Moments::new(plan.nodes());
-            let (mut nodes, mut spare) = (vec![0.0; plan.nodes() * BLOCK], vec![0.0; BLOCK]);
-            self.part(part, |block, n| {
-                fill(plan, lines, block, n, &mut nodes);
-                out.add(&nodes, n, None, &mut spare);
+        if !plan.copulas.is_empty() {
+            return whole_columns(plan, self.scores(lines), self.weights.as_deref());
+        }
+        self.sums(plan.nodes(), |out, block, rows| {
+            let mut nodes = vec![0.0; plan.nodes() * BLOCK];
+            fill(plan, lines, block, rows.len(), &mut nodes);
+            out.add(&nodes, rows.len(), self.weights.as_ref().map(|w| &w[rows]), &mut [0.0; BLOCK]);
+        })
+    }
+
+    /// The same for constructs and products, in some of the rows.
+    pub(crate) fn second_of(&self, plan: &Plan, lines: &[Line], some: &(dyn Fn(usize) -> bool + Sync)) -> Moments {
+        self.sums(plan.nodes(), |out, block, rows| {
+            let (n, mut nodes) = (rows.len(), vec![0.0; plan.nodes() * BLOCK]);
+            fill(plan, lines, block, n, &mut nodes);
+            let counts: Vec<f64> = rows.map(|row| f64::from(u8::from(some(row)))).collect();
+            out.add(&nodes, n, Some(&counts), &mut [0.0; BLOCK]);
+        })
+    }
+
+    /// How the variables go together in each of some groups of rows.
+    pub(crate) fn grouped(&self, groups: usize, of: &(dyn Fn(usize) -> usize + Sync)) -> Vec<Moments> {
+        let k = self.means.len();
+        let part = |part: usize| {
+            let mut out: Vec<Moments> = (0..groups).map(|_| Moments::new(k)).collect();
+            let (mut some, mut spare) = (vec![0.0; k * BLOCK], vec![0.0; BLOCK]);
+            self.part(part, |block, rows| {
+                let mut order: Vec<(usize, usize)> = rows.enumerate().map(|(i, row)| (of(row), i)).collect();
+                order.sort_unstable();
+                for same in order.chunk_by(|a, b| a.0 == b.0) {
+                    for v in 0..k {
+                        some[v * BLOCK..].iter_mut().zip(same).for_each(|(s, (_, i))| *s = block[v * BLOCK + i]);
+                    }
+                    out[same[0].0].add(&some, same.len(), None, &mut spare);
+                }
             });
             out
         };
-        let parts: Vec<Moments> = (0..self.parts()).into_par_iter().map(one).collect();
-        let mut all = Moments::new(plan.nodes());
-        parts.iter().for_each(|p| all.join(p));
+        let parts: Vec<Vec<Moments>> = (0..self.parts()).into_par_iter().map(part).collect();
+        let mut all: Vec<Moments> = (0..groups).map(|_| Moments::new(k)).collect();
+        parts.iter().for_each(|p| all.iter_mut().zip(p).for_each(|(a, p)| a.join(p)));
         all
+    }
+
+    /// The scores of constructs and their products in each row that is used.
+    pub(crate) fn nodes(&self, plan: &Plan, lines: &[Line]) -> Vec<Vec<f64>> {
+        with_products(plan, self.scores(lines))
     }
 
     /// The constructs' scores in each row that is used.
     pub(crate) fn scores(&self, lines: &[Line]) -> Vec<Vec<f64>> {
         let one = |part: usize| {
             let mut out = vec![Vec::with_capacity(PART); lines.len()];
-            self.part(part, |block, n| {
+            self.part(part, |block, rows| {
                 for (line, out) in lines.iter().zip(&mut out) {
                     let from = out.len();
-                    out.resize(from + n, 0.0);
+                    out.resize(from + rows.len(), 0.0);
                     line.fill(block, &mut out[from..]);
                 }
             });
@@ -182,10 +273,11 @@ impl Sample {
             let (mut cubes, mut fourth) = (vec![0.0; if full { p * (p + 1) * (p + 2) / 6 } else { 0 }], 0.0);
             let (mut even, mut pair, mut row, mut far) = (vec![0.0; p * BLOCK], vec![0.0; BLOCK], vec![0.0; p], vec![0.0; BLOCK]);
             let mut stopped = Ok(());
-            self.part(part, |block, n| {
+            self.part(part, |block, rows| {
                 if stopped.is_err() {
                     return;
                 }
+                let n = rows.len();
                 stopped = progress.check();
                 far.fill(0.0);
                 for i in 0..n {
@@ -260,8 +352,7 @@ impl Sample {
         let columns = if holes.is_empty() { k } else { 2 * k + holes.len() };
         let one = |part: usize| {
             let mut out: Vec<f32> = Vec::with_capacity(columns * PART);
-            let mut row = part * PART;
-            self.part(part, |block, n| {
+            self.part(part, |block, used| {
                 let at = out.len();
                 out.resize(at + columns * BLOCK, 0.0);
                 let out = &mut out[at..];
@@ -270,50 +361,78 @@ impl Sample {
                     out[k * BLOCK..].iter_mut().zip(block).for_each(|(o, v)| *o = (*v * *v) as f32);
                     for (h, &v) in holes.iter().enumerate() {
                         let answers = data.answers(variables[v]);
-                        let there = &mut out[(2 * k + h) * BLOCK..][..n];
-                        there.iter_mut().enumerate().for_each(|(i, o)| *o = if answers.number(rows.at(row + i)).is_nan() { 0.0 } else { 1.0 });
+                        let there = &mut out[(2 * k + h) * BLOCK..][..used.len()];
+                        there.iter_mut().zip(used.clone()).for_each(|(o, row)| *o = if answers.number(rows.at(row)).is_nan() { 0.0 } else { 1.0 });
                     }
                 }
-                row += n;
             });
             out
         };
         let values: Vec<f32> = (0..self.parts()).into_par_iter().map(one).collect::<Vec<_>>().concat();
-        Stored { rows: self.cases, k, columns, holes, values }
+        let weights = self.weights.iter().flatten().map(|w| *w as f32).collect();
+        Stored { rows: self.cases, k, columns, holes, values, weights }
     }
 }
 
+/// Adds the products of constructs to their scores.
+fn with_products(plan: &Plan, mut scores: Vec<Vec<f64>>) -> Vec<Vec<f64>> {
+    for product in &plan.products {
+        let mut out = scores[product.factors[0]].clone();
+        for factor in &product.factors[1..] {
+            out.iter_mut().zip(&scores[*factor]).for_each(|(o, x)| *o *= x);
+        }
+        scores.push(out);
+    }
+    scores
+}
+
+/// How all nodes go together if some of them, the copulas, depend on all rows
+/// at once.
+fn whole_columns(plan: &Plan, scores: Vec<Vec<f64>>, counts: Option<&[f64]>) -> Moments {
+    let copulas = terms(plan, &scores, counts);
+    let nodes: Vec<Vec<f64>> = with_products(plan, scores).into_iter().chain(copulas).collect();
+    let (mut out, mut block, mut spare) = (Moments::new(nodes.len()), vec![0.0; nodes.len() * BLOCK], vec![0.0; BLOCK]);
+    let rows = nodes[0].len();
+    for from in (0..rows).step_by(BLOCK) {
+        let n = (rows - from).min(BLOCK);
+        block.chunks_mut(BLOCK).zip(&nodes).for_each(|(to, node)| to[..n].copy_from_slice(&node[from..from + n]));
+        out.add(&block, n, counts.map(|c| &c[from..from + n]), &mut spare);
+    }
+    out
+}
+
 /// Mean, standard deviation, and how many answers there are.
-fn spread(answers: &Answers, rows: &Rows, gaps: Gaps) -> (f64, f64, usize) {
+fn spread(answers: &Answers, rows: &Rows, gaps: Gaps, weights: Option<&[f64]>) -> (f64, f64, usize) {
     let mut block = [0.0; BLOCK];
-    let mut each = |give: &mut dyn FnMut(f64)| {
+    // Each answer, and how much its row counts.
+    let mut each = |give: &mut dyn FnMut(f64, f64)| {
         for from in (0..rows.len()).step_by(BLOCK) {
             let values = &mut block[..(rows.len() - from).min(BLOCK)];
             rows.copy(answers, from, values);
-            values.iter().filter(|v| !v.is_nan()).for_each(|v| give(*v));
+            values.iter().enumerate().filter(|(_, v)| !v.is_nan()).for_each(|(i, v)| give(*v, weights.map_or(1.0, |w| w[from + i])));
         }
     };
-    let (mut sum, mut found) = (0.0, 0usize);
-    each(&mut |v| {
-        sum += v;
+    let (mut sum, mut n, mut found) = (0.0, 0.0, 0usize);
+    each(&mut |v, w| {
+        sum += w * v;
+        n += w;
         found += 1;
     });
     if found == 0 {
         return (f64::NAN, f64::NAN, 0);
     }
-    let rough = sum / found as f64;
+    let rough = sum / n;
     let (mut off, mut square) = (0.0, 0.0);
-    each(&mut |v| {
-        off += v - rough;
-        square += (v - rough) * (v - rough);
+    each(&mut |v, w| {
+        off += w * (v - rough);
+        square += w * (v - rough) * (v - rough);
     });
-    let n = found as f64;
     let rest = (square - off * off / n).max(0.0);
     // A mean in the place of a missing answer adds a row, but no spread.
-    let over = if gaps == Gaps::Mean { rows.len() } else { found };
+    let over = if gaps == Gaps::Mean { rows.len() as f64 } else { n };
     // What is left of a variable that never changes is only noise.
     let varies = rest > 1e-12 * (square + n * rough * rough);
-    (rough + off / n, if varies { (rest / (over as f64 - 1.0)).sqrt() } else { 0.0 }, found)
+    (rough + off / n, if varies { (rest / (over - 1.0)).sqrt() } else { 0.0 }, found)
 }
 
 /// A construct's score as a sum of standardized answers.
@@ -350,7 +469,7 @@ impl Line {
 }
 
 /// Works out the constructs' scores and their products in one block of rows.
-fn fill<T: Number>(plan: &Plan, lines: &[Line], block: &[T], n: usize, nodes: &mut [T]) {
+pub(crate) fn fill<T: Number>(plan: &Plan, lines: &[Line], block: &[T], n: usize, nodes: &mut [T]) {
     for (line, out) in lines.iter().zip(nodes.as_chunks_mut::<BLOCK>().0) {
         line.fill(block, &mut out[..n]);
     }
@@ -364,6 +483,7 @@ fn fill<T: Number>(plan: &Plan, lines: &[Line], block: &[T], n: usize, nodes: &m
 }
 
 /// Sums over rows, from which means and covariances come.
+#[derive(Clone)]
 pub(crate) struct Moments {
     pub rows: f64,
     one: Vec<f64>,
@@ -401,7 +521,30 @@ impl Moments {
         }
     }
 
-    fn join(&mut self, other: &Self) {
+    /// Adds a single row, or takes it away with a `sign` of -1.
+    pub fn row(&mut self, values: &[f64], sign: f64) {
+        self.rows += sign;
+        for (i, x) in values.iter().enumerate() {
+            self.one[i] += sign * x;
+            self.two.row_mut(i).iter_mut().zip(&values[..=i]).for_each(|(sum, y)| *sum += sign * x * y);
+        }
+    }
+
+    /// What is left of these sums without others that are part of them.
+    pub fn without(&self, other: &Self) -> Self {
+        Self {
+            rows: self.rows - other.rows,
+            one: self.one.iter().zip(&other.one).map(|(a, b)| a - b).collect(),
+            two: Mat::from_fn(self.two.rows, self.two.columns, |i, j| self.two[(i, j)] - other.two[(i, j)]),
+        }
+    }
+
+    /// The sum of a column's squares.
+    pub fn square(&self, column: usize) -> f64 {
+        self.two[(column, column)]
+    }
+
+    pub fn join(&mut self, other: &Self) {
         self.rows += other.rows;
         self.one.iter_mut().zip(&other.one).for_each(|(a, b)| *a += b);
         for i in 0..self.two.rows {
@@ -455,6 +598,8 @@ pub(crate) struct Stored {
     holes: Vec<usize>,
     /// Block after block, and in each of them column after column.
     values: Vec<f32>,
+    /// How much each row counts. Empty if all count the same.
+    weights: Vec<f32>,
 }
 
 /// What a bootstrap sample is like.
@@ -480,10 +625,28 @@ impl Stored {
     }
 
     fn each(&self, counts: &[u8], spare: &mut [f32], mut give: impl FnMut(&[f32], &[f32], usize)) {
-        for (block, counts) in self.values.chunks_exact(self.columns * BLOCK).zip(counts.chunks(BLOCK)) {
+        for (at, (block, counts)) in self.values.chunks_exact(self.columns * BLOCK).zip(counts.chunks(BLOCK)).enumerate() {
             spare.iter_mut().zip(counts).for_each(|(s, c)| *s = f32::from(*c));
+            if !self.weights.is_empty() {
+                spare.iter_mut().zip(&self.weights[at * BLOCK..]).for_each(|(s, w)| *s *= w);
+            }
             give(block, &spare[..counts.len()], counts.len());
         }
+    }
+
+    /// The scores of all rows, whether they were drawn or not.
+    fn scores(&self, lines: &[Line]) -> Vec<Vec<f64>> {
+        let one = |line: &Line| {
+            let mut out = vec![0.0; self.rows];
+            for (out, block) in out.chunks_mut(BLOCK).zip(self.values.chunks_exact(self.columns * BLOCK)) {
+                out.fill(line.shift);
+                for (variable, weight) in &line.parts {
+                    out.iter_mut().zip(&block[variable * BLOCK..]).for_each(|(o, x)| *o += weight * f64::from(*x));
+                }
+            }
+            out
+        };
+        lines.iter().map(one).collect()
     }
 
     /// How the variables go together in a sample that has each row this often.
@@ -518,8 +681,13 @@ impl Stored {
         Some(Drawn { means: (0..k).map(|i| over(i, i) / both(i, i)).collect(), deviations, covariances, correlations })
     }
 
-    /// How constructs and their products go together in such a sample.
+    /// How constructs, their products and copulas go together in such a sample.
     pub fn second(&self, counts: &[u8], plan: &Plan, lines: &[Line], spare: &mut Spare) -> Moments {
+        if !plan.copulas.is_empty() {
+            let weight = |row: usize| self.weights.get(row).map_or(1.0, |w| f64::from(*w));
+            let counts: Vec<f64> = counts.iter().enumerate().map(|(row, c)| f64::from(*c) * weight(row)).collect();
+            return whole_columns(plan, self.scores(lines), Some(&counts));
+        }
         let mut out = Moments::new(plan.nodes());
         let Spare { counts: numbers, block: extra, nodes, .. } = spare;
         self.each(counts, numbers, |block, counts, n| {
