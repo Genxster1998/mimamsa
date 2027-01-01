@@ -3,6 +3,7 @@
 
 use egui::{Key, KeyboardShortcut, Modifiers};
 use mimamsa_model::{Kind, Model};
+use mimamsa_report::Report;
 use serde_json::{Value, json};
 
 use crate::analysis::Analysis;
@@ -13,6 +14,7 @@ use crate::procedures::{
     Regression, opening,
 };
 use crate::project::Calculation;
+use crate::results::{Binder, DECIMALS};
 use crate::settings::View;
 use crate::tabs::Page;
 
@@ -46,6 +48,8 @@ pub(crate) enum Needs {
     /// A model for PLS-SEM that is in front.
     PlsModel,
     Results,
+    /// Results with a table in front.
+    Table,
     /// Results with segments.
     Segments,
     /// Results of a linear regression.
@@ -347,6 +351,23 @@ pub(crate) const ADD_SCORES: Action = Action {
     runs: |_| ("add_scores_to_data", json!({})),
     ..PLAIN
 };
+const COPY_TABLE: Action = Action { icon: "copy", title: "Copy the table", also: "clipboard word excel paste results", needs: Needs::Table, runs: |_| ("copy_table", json!({})), ..PLAIN };
+const FEWER_DECIMALS: Action = Action {
+    icon: "decimals-arrow-left",
+    title: "Fewer decimals",
+    also: "digits places round precision",
+    needs: Needs::Results,
+    runs: |app| ("set_decimals", json!({ "decimals": app.settings.decimals.saturating_sub(1) })),
+    ..PLAIN
+};
+const MORE_DECIMALS: Action = Action {
+    icon: "decimals-arrow-right",
+    title: "More decimals",
+    also: "digits places round precision",
+    needs: Needs::Results,
+    runs: |app| ("set_decimals", json!({ "decimals": (app.settings.decimals + 1).min(DECIMALS) })),
+    ..PLAIN
+};
 const RENAME_PROJECT: Action = Action { icon: "pencil", title: "Rename project", needs: Needs::Project, runs: |_| dialog("rename_project"), ..PLAIN };
 const DELETE_PROJECT: Action = Action { icon: "trash-2", title: "Delete project", also: "remove trash", needs: Needs::Project, runs: |_| dialog("delete_project"), ..PLAIN };
 const CLOSE_PROJECT: Action = Action { icon: "folder", title: "Close project", needs: Needs::Project, runs: |_| ("close_project", json!({})), ..PLAIN };
@@ -400,7 +421,33 @@ pub(crate) const MODEL_TOOLBAR: &[&[&Action]] = &[
 
 /// While results are in front.
 pub(crate) const RESULTS_TOOLBAR: &[&[&Action]] = &[&[&NEW_MODEL, &IMPORT, &EXPORT_RESULTS], &[&UNDO, &REDO], &[&ESTIMATE, &BOOTSTRAP, &MORE, &ANALYZE], &[&ADD_SCORES, &ADD_SEGMENTS]];
+#[cfg(any(test, target_os = "macos"))]
+const LINE_UP: Action = Action { icon: "align-start-vertical", title: "Line up", needs: Needs::Several, opens: &[&[&LEFTS, &CENTERS, &RIGHTS, &TOPS, &MIDDLES, &BOTTOMS], &[&ACROSS, &DOWN]], ..PLAIN };
 pub(crate) const ALIGNMENTS: &[&Action] = &[&LEFTS, &CENTERS, &RIGHTS, &TOPS, &MIDDLES, &BOTTOMS, &ACROSS, &DOWN];
+
+/// The menus at the top of a Mac's screen, in groups. All that can be searched
+/// for is in one of them, but for the settings and what the app is, which are in
+/// the menu with the app's name.
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) const MENUS: &[(&str, &[&[&Action]])] = &[
+    ("File", &[&[&NEW_PROJECT, &EXAMPLE], &[&IMPORT, &NEW_MODEL], &[&EXPORT, &EXPORT_MODEL, &EXPORT_RESULTS], &[&RENAME_PROJECT, &DELETE_PROJECT], &[&CLOSE_TAB, &CLOSE_PROJECT]]),
+    ("Edit", &[&[&UNDO, &REDO]]),
+    ("View", &[&[&PROJECTS, &DATA, &MODELS, &RESULTS], &[&VARIABLES, &ANSWERS, &CORRELATIONS, &GROUPS], &[&LABELS], &[&LEFT, &RIGHT]]),
+    ("Data", &[&[&FILTER, &ALL_ROWS, &SORT], &[&MAKE_GROUPS, &ADD_GROUP, &SAVE_ROWS], &[&REVERSE, &RECODE, &COMBINE, &DUMMIES], &[&RENAME_DATA]]),
+    (
+        "Model",
+        &[
+            &[&TOOL_SELECT, &TOOL_CONSTRUCT, &TOOL_CONNECT, &TOOL_COVARY, &TOOL_NOTE],
+            &[&FROM_NAMES, &HIGHER_ORDER, &TWO_STAGES],
+            &[&ARRANGE, &LINE_UP],
+            &[&DELETE_PARTS],
+            &[&RENAME_MODEL, &COPY_MODEL],
+        ],
+    ),
+    ("Calculate", &[&[&ESTIMATE, &BOOTSTRAP], &[&PREDICT, &COMPARE_MODELS], &[&PERMUTE, &INVARIANCE, &MULTIGROUP], &[&IMPORTANCE], &[&FIMIX, &POS], &[&PROCESS], &[&TETRADS, &COMPONENTS, &BLINDFOLD]]),
+    ("Analyze", ANALYZE.opens),
+    ("Results", &[&[&COPY_TABLE], &[&FEWER_DECIMALS, &MORE_DECIMALS], &[&ADD_SCORES, &ADD_SEGMENTS, &MAKE_MODEL], &[&RENAME_RESULTS]]),
+];
 
 /// Everything that can be searched for, the most usual first.
 pub(crate) const ALL: &[&Action] = &[
@@ -481,6 +528,9 @@ pub(crate) const ALL: &[&Action] = &[
     &ADD_SCORES,
     &ADD_SEGMENTS,
     &MAKE_MODEL,
+    &COPY_TABLE,
+    &FEWER_DECIMALS,
+    &MORE_DECIMALS,
     &CLOSE_TAB,
     &RENAME_PROJECT,
     &CLOSE_PROJECT,
@@ -542,6 +592,23 @@ impl Action {
         self.on.map(|on| on(app))
     }
 
+    /// The keys for it, unless they are letters alone, which are for typing, too.
+    #[cfg(target_os = "macos")]
+    pub fn chord(&self) -> Option<KeyboardShortcut> {
+        shortcut(self.keys).filter(|k| !k.modifiers.is_none())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn can_be_on(&self) -> bool {
+        self.on.is_some()
+    }
+
+    /// Whether it is about the last steps, or else the last words while typing.
+    #[cfg(target_os = "macos")]
+    pub fn goes_through_steps(&self) -> bool {
+        matches!(self.needs, Needs::Undo | Needs::Redo)
+    }
+
     /// Whether all of these words, in small letters, are in its name or beside it.
     pub fn is_called(&self, words: &[&str]) -> bool {
         let title = self.title.to_lowercase();
@@ -575,6 +642,13 @@ impl App {
         let segments = || self.binder().and_then(|b| self.result(b.result).ok()).is_some_and(|r| matches!(r.how.analysis, Some(Analysis::Fimix(_) | Analysis::Pos(_))));
         let regression = || self.binder().and_then(|b| self.result(b.result).ok()).and_then(|r| r.how.procedure.as_ref()?.regression()).is_some();
         let method = || self.result(self.binder()?.result).ok()?.how.procedure.as_ref()?.offer().ok();
+        let table = || {
+            let report = |b: &Binder| self.project.as_ref().and_then(|p| p.known_report(b.result));
+            self.binder().is_some_and(|b| {
+                let pages = |r: &Report| b.section.and_then(|s| r.sections.get(s)).map_or(0, |s| s.tables.len());
+                report(b).is_some_and(|r| b.page < b.group.and_then(|g| r.groups.get(g)).map_or_else(|| pages(&r), |g| pages(&g.report)))
+            })
+        };
         let all_groups = || self.binder().is_some_and(|b| b.group.is_none() && self.result(b.result).is_ok_and(|r| !r.how.groups.is_empty()));
         let nothing_to_add = || method().is_some_and(|o| o.adds.is_empty());
         match action.needs {
@@ -583,7 +657,8 @@ impl App {
             Needs::Project if self.project.is_none() => Some("Open a project first."),
             Needs::Data | Needs::Answers if self.tab().is_none() => Some("Open some data first."),
             Needs::Tab if self.front.is_none() => Some("Open some data or a model first."),
-            Needs::Results | Needs::Segments | Needs::Scores | Needs::Regression if self.binder().is_none() => Some("Open some results first."),
+            Needs::Results | Needs::Table | Needs::Segments | Needs::Scores | Needs::Regression if self.binder().is_none() => Some("Open some results first."),
+            Needs::Table if !table() => Some("Turn to a table first."),
             Needs::Regression if !regression() => Some(crate::stages::NO_REGRESSION),
             Needs::Scores if nothing_to_add() => Some(crate::procedures::NOTHING_TO_ADD),
             Needs::Scores if all_groups() => Some("Turn to one of the groups first."),
@@ -686,6 +761,17 @@ pub(super) const PAGES: [(Page, &str); 4] = [(Page::Variables, "Variables"), (Pa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_menus_have_everything_once() {
+        let inner = |a: &&'static Action| if a.opens.is_empty() { vec![*a] } else { a.opens.iter().copied().flatten().copied().collect() };
+        let mut titles: Vec<&str> = MENUS.iter().flat_map(|(_, groups)| groups.iter().copied().flatten()).flat_map(inner).map(|a| a.title).collect();
+        titles.extend([SETTINGS.title, ABOUT.title]);
+        let mut all: Vec<&str> = ALL.iter().map(|a| a.title).collect();
+        titles.sort_unstable();
+        all.sort_unstable();
+        assert_eq!(titles, all);
+    }
 
     #[test]
     fn every_action_can_be_found_and_shown() {

@@ -199,6 +199,8 @@ pub struct App {
     /// Where there is only room for one sidebar, it is the right one.
     pub(crate) right_first: bool,
     pub(crate) ctx: egui::Context,
+    /// How long it took to calculate results, by their number, since the app was opened.
+    pub(crate) took: std::collections::HashMap<u64, std::time::Duration>,
     /// When the settings read last were saved.
     saved: Option<SystemTime>,
     /// Commands from this frame's buttons, run once it is drawn.
@@ -238,6 +240,7 @@ impl App {
             in_title_bar: false,
             right_first: false,
             ctx: ctx.clone(),
+            took: Default::default(),
             saved: None,
             asked: Vec::new(),
         };
@@ -395,6 +398,7 @@ impl App {
     pub(crate) fn close_project(&mut self) {
         self.jobs.cancel_all();
         self.glances = Glances::default();
+        self.took.clear();
         self.project = None;
         (self.tabs, self.boards, self.binders, self.row, self.front) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), None);
         self.dialogs.retain(|d| matches!(d, Dialog::Settings | Dialog::About | Dialog::ImportData | Dialog::NewProject));

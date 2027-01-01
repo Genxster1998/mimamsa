@@ -59,6 +59,17 @@ Arranged like VS Code, with Mapache's look:
 7. **Rest of CB-SEM:** the other eight estimators (MLM, MLMV, MLMVS, MLR, GLS, ULS, DWLS, WLS), multigroup analysis, invariance, model comparison and moderation. **Built.**
 8. **Beyond:** SmartPLS's regression, PROCESS, NCA and GSCA. Then descriptives, t-tests, ANOVA, nonparametric tests, factor analysis and panel models. **Built.**
 
+### After stage 8
+In this order:
+1. **Status bar and Mac menus:** what matters about what is open, and every action in a menu.
+2. **Calculations:** simple slopes at 0 and 1 for yes/no moderators, and GSCA with moderators checked against R.
+3. **Result tables:** sort, filter and hide columns, and compare two results side by side.
+4. **Model styling:** colours, shapes, line styles, movable labels, highlighted paths, formatted notes and pictures.
+5. **Charts** that can be customized.
+6. **Ideas and libraries from elsewhere**, only once all of the above is done: what to take over from [henad](https://github.com/micfong-z/henad), and a wide search of the internet for Rust and egui libraries that help.
+
+Not for now: Windows, colour-blind themes, other languages, and opening SmartPLS projects.
+
 Each stage also adds its commands for AI.
 
 Rough working time for me: about 4 hours for stages 1 to 5 and 4 more for 6 and 7, plus your reviews. It takes longer if the workstation is off, because GitHub's machines are slower.

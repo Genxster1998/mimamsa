@@ -2,7 +2,7 @@
 //! the left, another sidebar on the right, a status bar at the bottom, and the
 //! open data or model in the middle.
 
-mod actions;
+pub(crate) mod actions;
 mod canvas;
 mod details;
 mod dialogs;

@@ -384,6 +384,17 @@ impl Report {
         if self.title.is_empty() { format!("{}, {}", self.model_name, self.method) } else { self.title.clone() }
     }
 
+    /// How many rows were used. It is among the settings, behind the name of a
+    /// group, if it was one. Each of several groups has its own.
+    pub fn rows(&self) -> Option<usize> {
+        if !self.groups.is_empty() {
+            return None;
+        }
+        let settings = self.section("Settings").ok()?.tables.first()?;
+        let all = settings.rows.iter().skip_while(|r| r.name != "Rows").take_while(|r| r.name == "Rows");
+        all.filter_map(|r| if let Some(Cell::Text(t)) = r.cells.first()? { t.replace(',', "").parse().ok() } else { None }).last()
+    }
+
     /// Whether there is a model to show the numbers on.
     pub fn has_picture(&self) -> bool {
         // Each group has numbers of its own.

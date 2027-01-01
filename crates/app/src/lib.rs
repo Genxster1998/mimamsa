@@ -10,6 +10,8 @@ pub mod control;
 mod glance;
 mod image;
 pub mod jobs;
+#[cfg(target_os = "macos")]
+mod menu_bar;
 mod procedures;
 pub mod project;
 pub mod results;

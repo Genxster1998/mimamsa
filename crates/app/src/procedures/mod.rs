@@ -356,12 +356,14 @@ impl App {
             progress.check()?;
             Ok((files.save_report(&report)?, report))
         };
+        let begun = std::time::Instant::now();
         self.start(offer.title, size, work, move |app, (file, report)| {
             let project = app.project_in(&folder)?;
             // The very same again only brings up what is there.
             let same: Vec<u64> = project.document.results.iter().filter(|r| asked.is_none() && r.data == data && r.how == how).map(|r| r.id).collect();
             for old in same {
                 if project.report(old).is_ok_and(|r| *r == report) {
+                    app.took.insert(old, begun.elapsed());
                     app.show_result(old)?;
                     return done(app, old);
                 }
@@ -369,6 +371,7 @@ impl App {
             let made = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
             let set = ResultSet { id: 0, name: String::new(), file, method: report.method.clone(), model: 0, data, made, how };
             let id = project.add_results(asked.as_deref(), &report.name(), set)?;
+            app.took.insert(id, begun.elapsed());
             app.show_result(id)?;
             done(app, id)
         })

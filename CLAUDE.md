@@ -63,7 +63,7 @@ Actions checks each push to `main` too, and builds the Mac app.
   that build on a model, `together.rs` those with several groups or models of
   CB-SEM, `stages.rs` what goes from results into the data or becomes a model, `jobs.rs` work in the
   background, `clipboard.rs` where copied tables go (not the computer's in tests),
-  `window.rs` its window, `control/` how AI uses it.
+  `window.rs` its window, `menu_bar.rs` the Mac's menus (`MENUS` in `view/actions.rs`), `control/` how AI uses it.
 - `crates/app/src/procedures/`: methods that need data but no model. Each describes
   itself as a `Procedure`, and its command, window, menu entry and results come from
   that. A new one needs that, a `Dialog` of the same name, a place in `OFFERS` and

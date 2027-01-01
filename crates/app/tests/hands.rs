@@ -262,6 +262,30 @@ fn the_example_is_opened_as_it_was_left() {
     assert_eq!(run.project()["name"], "Example 2");
 }
 
+/// What the bar at the bottom says on the right.
+#[test]
+fn the_bar_at_the_bottom_says_what_matters() {
+    let mut run = Run::example();
+    let says = |run: &mut Run, start: &str| run.nodes().iter().filter_map(|n| n.label().or(n.value())).find(|t| t.contains(start)).map(String::from);
+    run.ask("open_data", json!({ "data": "Simulated survey", "page": "answers" }));
+    run.ask("open_data", json!({ "data": "Simulated survey", "page": "variables" }));
+    run.wait();
+    let missing = says(&mut run, "missing answers").expect("it counts what is missing");
+    run.ask("open_data", json!({ "page": "answers" }));
+    run.press(&missing);
+    assert_eq!(run.project()["page"], "variables");
+
+    run.ask("open_model", json!({ "model": "Loyalty" }));
+    assert!(says(&mut run, "Saved").is_some());
+    run.long("estimate_pls", json!({ "group": "New customers" }));
+    let used = says(&mut run, "rows used").expect("it says how many rows");
+    assert!(used.ends_with(" of 500 rows used"), "{used}");
+    assert!(says(&mut run, "Calculated in").is_some());
+    run.press("3 decimals");
+    run.press("5 decimals");
+    assert_eq!(run.ask("app_status", json!({}))["decimals"], 5);
+}
+
 #[test]
 fn what_is_folded_up_stays_so() {
     let mut home = Home::passing();

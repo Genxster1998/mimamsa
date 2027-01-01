@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use crate::app::App;
 use crate::clipboard::Clipboard;
+#[cfg(target_os = "macos")]
+use crate::menu_bar::MenuBar;
 use crate::settings;
 #[cfg(unix)]
 use crate::{
@@ -29,6 +31,9 @@ fn icon() -> egui::IconData {
 
 struct Window {
     app: App,
+    /// The menus at the top of the screen.
+    #[cfg(target_os = "macos")]
+    menus: Option<MenuBar>,
     /// For the AI app that opened this window, if one did.
     #[cfg(unix)]
     own: Option<Door>,
@@ -48,7 +53,14 @@ impl Window {
         app.in_title_bar = cfg!(target_os = "macos");
         app.open_last();
         let own = own.and_then(|path| open_door(&mut app, ctx, path));
-        Self { app, own, shared: None, stuck: false }
+        Self {
+            app,
+            #[cfg(target_os = "macos")]
+            menus: MenuBar::new(ctx).inspect_err(|e| log::warn!("There are no menus: {e}")).ok(),
+            own,
+            shared: None,
+            stuck: false,
+        }
     }
 
     fn doors(&mut self, ctx: &egui::Context) {
@@ -84,8 +96,19 @@ impl Window {
 }
 
 impl eframe::App for Window {
+    #[cfg(target_os = "macos")]
+    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        if let Some(menus) = &mut self.menus {
+            menus.keys(&mut self.app, input);
+        }
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.app.tick();
+        #[cfg(target_os = "macos")]
+        if let Some(menus) = &mut self.menus {
+            menus.run(&mut self.app, ctx);
+        }
         self.doors(ctx);
     }
 
@@ -93,5 +116,9 @@ impl eframe::App for Window {
         // To see how smooth it is: RUST_LOG=mimamsa=trace
         log::trace!("The last frame took {:.2} ms", frame.info().cpu_usage.unwrap_or_default() * 1000.0);
         self.app.ui(ui);
+        #[cfg(target_os = "macos")]
+        if let Some(menus) = &mut self.menus {
+            menus.show(&self.app, ui.ctx());
+        }
     }
 }

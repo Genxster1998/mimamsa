@@ -38,6 +38,16 @@ impl Clipboard {
         clipboard.set_html(copied.html, Some(copied.text)).map_err(problem)
     }
 
+    /// The text on the computer's.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn text(&mut self) -> Option<String> {
+        let Self::Computers(held) = self else { return None };
+        if held.is_none() {
+            *held = arboard::Clipboard::new().ok();
+        }
+        held.as_mut()?.get_text().ok()
+    }
+
     /// What was copied last, in a test.
     pub fn kept(&self) -> Option<&Copied> {
         if let Self::Kept(kept) = self { kept.as_ref() } else { None }

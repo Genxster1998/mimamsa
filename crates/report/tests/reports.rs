@@ -210,6 +210,10 @@ fn files_of_several_groups_hold_all_of_them() {
         assert_eq!(page.matches(&format!("id=\"{id}\"")).count(), 1, "{id}");
     }
 
+    // All of them together have no number of rows, and each has its own.
+    assert_eq!((all.rows(), all.groups[0].report.rows()), (None, pls.rows()));
+    assert!(pls.rows().is_some_and(|n| n > 100));
+
     // They can be kept and read again.
     let back: Report = serde_json::from_str(&serde_json::to_string(&all).unwrap()).unwrap();
     assert_eq!(back, all);
