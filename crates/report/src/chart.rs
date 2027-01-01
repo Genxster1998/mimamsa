@@ -35,6 +35,95 @@ pub enum Chart {
     },
     /// Where things are in two directions. Lines show the average of both.
     Map { title: String, across: String, up: String, points: Vec<(String, [f64; 2])> },
+    /// Rows as dots, and lines through or above them.
+    Plot {
+        title: String,
+        across: String,
+        up: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dots: Vec<[f64; 2]>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        lines: Vec<Trace>,
+    },
+    /// How often a variable has which values.
+    Spread {
+        title: String,
+        across: String,
+        /// From where to where the counts go, in equal steps.
+        range: [f64; 2],
+        counts: Vec<u32>,
+        /// The mean and the standard deviation of the normal distribution to compare it with.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        normal: Option<[f64; 2]>,
+    },
+    /// Results with their confidence intervals.
+    Intervals {
+        title: String,
+        across: String,
+        points: Vec<(String, f64, [f64; 2])>,
+        /// Where it matters on which side they are.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<f64>,
+    },
+}
+
+impl Chart {
+    /// Leaves out what has no value, which a file of results couldn't hold.
+    /// None if nothing is left to draw.
+    pub(crate) fn whole(mut self) -> Option<Self> {
+        let all = |values: &[f64]| values.iter().all(|v| v.is_finite());
+        let some = match &mut self {
+            Self::Bars { bars, .. } | Self::Steps { steps: bars, .. } => {
+                bars.retain(|(_, v)| v.is_finite());
+                !bars.is_empty()
+            }
+            Self::Histogram { range, original, interval, .. } => all(&[range[0], range[1], *original, interval[0], interval[1]]),
+            Self::Slopes { lines, .. } => lines.iter().flatten().all(|p| all(p)),
+            Self::Groups { bars, .. } => {
+                bars.retain(|(_, v)| all(v));
+                !bars.is_empty()
+            }
+            Self::Map { points, .. } => {
+                points.retain(|(_, p)| all(p));
+                !points.is_empty()
+            }
+            Self::Plot { dots, lines, .. } => {
+                dots.retain(|p| all(p));
+                lines.iter_mut().for_each(|l| l.points.retain(|p| all(p)));
+                lines.retain(|l| !l.points.is_empty());
+                !dots.is_empty() || !lines.is_empty()
+            }
+            Self::Spread { range, normal, .. } => {
+                *normal = normal.filter(|n| all(n));
+                all(range)
+            }
+            Self::Intervals { points, .. } => {
+                points.retain(|(_, v, ends)| v.is_finite() && all(ends));
+                !points.is_empty()
+            }
+        };
+        some.then_some(self)
+    }
+}
+
+/// A line in a plot, from point to point.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Trace {
+    /// Empty if it needs none.
+    pub name: String,
+    pub points: Vec<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dashed: bool,
+}
+
+impl Trace {
+    pub fn new(name: impl Into<String>, points: Vec<[f64; 2]>) -> Self {
+        Self { name: name.into(), points, dashed: false }
+    }
+
+    pub fn dashed(name: impl Into<String>, points: Vec<[f64; 2]>) -> Self {
+        Self { name: name.into(), points, dashed: true }
+    }
 }
 
 /// Something in a chart that can be pointed at.
@@ -62,7 +151,15 @@ const MOST: usize = 60;
 impl Chart {
     pub fn title(&self) -> &str {
         match self {
-            Self::Bars { title, .. } | Self::Histogram { title, .. } | Self::Slopes { title, .. } | Self::Groups { title, .. } | Self::Steps { title, .. } | Self::Map { title, .. } => title,
+            Self::Bars { title, .. }
+            | Self::Histogram { title, .. }
+            | Self::Slopes { title, .. }
+            | Self::Groups { title, .. }
+            | Self::Steps { title, .. }
+            | Self::Map { title, .. }
+            | Self::Plot { title, .. }
+            | Self::Spread { title, .. }
+            | Self::Intervals { title, .. } => title,
         }
     }
 
@@ -75,6 +172,9 @@ impl Chart {
             Self::Groups { names, bars, .. } => draw_groups(names, bars, wide.min(760.0), digits),
             Self::Steps { across, steps, limit, .. } => draw_steps(across, steps, *limit, wide.min(520.0), digits),
             Self::Map { across, up, points, .. } => draw_map(across, up, points, wide.min(640.0), digits),
+            Self::Plot { across, up, dots, lines, .. } => draw_plot(across, up, dots, lines, wide.min(520.0), digits),
+            Self::Spread { across, range, counts, normal, .. } => draw_spread(across, *range, counts, *normal, wide.min(520.0), digits),
+            Self::Intervals { across, points, limit, .. } => draw_intervals(across, points, *limit, wide.min(640.0), digits),
         }
     }
 
@@ -412,6 +512,167 @@ fn draw_map(across: &str, up: &str, points: &[(String, [f64; 2])], wide: f32, di
     out
 }
 
+/// From the lowest to the highest of these, with a little room around them.
+fn around(values: impl Iterator<Item = f64>, spare: f64) -> (f64, f64) {
+    let (low, high) = values.filter(|v| v.is_finite()).fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), v| (low.min(v), high.max(v)));
+    if low > high {
+        return (0.0, 1.0);
+    }
+    let spare = if high > low { (high - low) * spare } else { low.abs().max(1.0) * 0.1 };
+    (low - spare, high + spare)
+}
+
+/// Numbers below a chart, and what they are.
+struct Across {
+    low: f64,
+    high: f64,
+    from: f32,
+    to: f32,
+}
+
+impl Across {
+    fn x(&self, v: f64) -> f32 {
+        self.from + ((v - self.low) / (self.high - self.low)) as f32 * (self.to - self.from)
+    }
+
+    /// `lines` says from where lines go up from the numbers, if they do.
+    fn draw(&self, shapes: &mut Vec<Shape>, lines: Option<f32>, bottom: f32, wide: f32, name: &str) {
+        let (steps, digits) = ticks(self.low, self.high);
+        let mut free = f32::NEG_INFINITY;
+        for step in steps {
+            let (said, at) = (number(step, digits), self.x(step));
+            if let Some(top) = lines {
+                shapes.push(line(Point::new(at, top), Point::new(at, bottom), 1.0, false, Ink::Grid));
+            }
+            let half = width(&said, SMALL) / 2.0;
+            let middle = at.clamp(half, (wide - half).max(half));
+            // Long numbers that would run into each other are left out.
+            if middle - half > free {
+                shapes.push(text(Point::new(middle, bottom + 12.0), false, Ink::Label, said));
+                free = middle + half + 6.0;
+            }
+        }
+        shapes.push(text(Point::new((self.from + self.to) / 2.0, bottom + 32.0), false, Ink::Label, cut(name, SMALL, self.to - self.from)));
+    }
+}
+
+fn draw_plot(across: &str, up: &str, dots: &[[f64; 2]], lines: &[Trace], wide: f32, digits: usize) -> Drawn {
+    const INKS: [Ink; 4] = [Ink::Second, Ink::Third, Ink::Bar, Ink::Label];
+    // Without dots, the first line has the colour that they would have.
+    let ink = |i: usize| if dots.is_empty() { [Ink::Bar, Ink::Second, Ink::Third, Ink::Label][i % 4] } else { INKS[i % 4] };
+    let finite = |p: &&[f64; 2]| p.iter().all(|v| v.is_finite());
+    let all = || dots.iter().chain(lines.iter().flat_map(|l| &l.points)).filter(finite);
+    let ((left, right), (low, high)) = (around(all().map(|p| p[0]), 0.03), around(all().map(|p| p[1]), 0.05));
+    let named: Vec<(usize, &Trace)> = lines.iter().enumerate().filter(|(_, l)| !l.name.is_empty()).collect();
+    let (legend, lowest) = legend(&named.iter().map(|(_, l)| l.name.clone()).collect::<Vec<_>>(), wide);
+    let top = if named.is_empty() { 24.0 } else { lowest + 35.0 };
+    let scale = Scale::new(low, high, top, 250.0);
+    let bottom = scale.bottom;
+    let below = Across { low: left, high: right, from: scale.margin, to: wide };
+    let mut out = Drawn { size: Point::new(wide, bottom + 44.0), ..Drawn::default() };
+    let shapes = &mut out.picture.shapes;
+    for ((at, name), (i, l)) in legend.into_iter().zip(&named) {
+        shapes.push(line(at, at + Point::new(18.0, 0.0), 2.0, l.dashed, ink(*i)));
+        shapes.push(text(at + Point::new(24.0, 0.0), true, Ink::Number, name));
+    }
+    shapes.push(text(Point::new(0.0, top - 14.0), true, Ink::Label, cut(up, SMALL, wide)));
+    scale.draw(shapes, wide);
+    below.draw(shapes, Some(top), bottom, wide, across);
+    // Dots at the same place are drawn once, and say how many they are.
+    let mut places: std::collections::BTreeMap<(i32, i32), (usize, [f64; 2])> = std::collections::BTreeMap::new();
+    for p in dots.iter().filter(finite) {
+        let at = Point::new(below.x(p[0]), scale.y(p[1]));
+        places.entry(((at.x * 2.0).round() as i32, (at.y * 2.0).round() as i32)).or_insert((0, *p)).0 += 1;
+    }
+    for (rows, p) in places.values() {
+        let at = Point::new(below.x(p[0]), scale.y(p[1]));
+        shapes.push(Shape::Oval { centre: at, radii: Point::new(2.5, 2.5), fill: Ink::Bar, line: Ink::Bar, width: 0.0 });
+        let more = if *rows > 1 { format!(" ({rows} rows)") } else { String::new() };
+        out.spots.push(Spot { at: Rect::around(at, Point::new(8.0, 8.0)), says: format!("{}, {}{more}", number(p[0], digits), number(p[1], digits)) });
+    }
+    for (i, l) in lines.iter().enumerate() {
+        let points: Vec<[f64; 2]> = l.points.iter().filter(finite).copied().collect();
+        let places: Vec<Point> = points.iter().map(|p| Point::new(below.x(p[0]), scale.y(p[1]))).collect();
+        if places.len() > 1 {
+            shapes.push(Shape::Line { points: places.clone(), width: 2.0, dashed: l.dashed, ink: ink(i) });
+        }
+        // Dots are easier to point at than lines, so they come first.
+        if dots.is_empty() {
+            let every = (points.len() / 40).max(1);
+            let name = if l.name.is_empty() { up } else { l.name.as_str() };
+            out.spots.extend(
+                places
+                    .iter()
+                    .zip(&points)
+                    .step_by(every)
+                    .map(|(at, p)| Spot { at: Rect::around(*at, Point::new(12.0, 12.0)), says: format!("{name}: {} at {}", number(p[1], digits), number(p[0], digits)) }),
+            );
+        }
+    }
+    out
+}
+
+fn draw_spread(across: &str, range: [f64; 2], counts: &[u32], normal: Option<[f64; 2]>, wide: f32, digits: usize) -> Drawn {
+    const TOP: f32 = 24.0;
+    let all: u32 = counts.iter().sum();
+    let step = (range[1] - range[0]) / counts.len().max(1) as f64;
+    let density = |v: f64| normal.filter(|n| n[1] > 0.0).map_or(0.0, |[mean, spread]| (-((v - mean) / spread).powi(2) / 2.0).exp() / (spread * std::f64::consts::TAU.sqrt()) * step * f64::from(all));
+    let most = f64::from(counts.iter().copied().max().unwrap_or(1).max(1)).max(normal.map_or(0.0, |[mean, _]| density(mean.clamp(range[0], range[1]))));
+    let scale = Scale::new(0.0, most * 1.04, TOP, 170.0);
+    let bottom = scale.bottom;
+    let (low, high) = if range[1] > range[0] { (range[0], range[1]) } else { (range[0] - 0.5, range[0] + 0.5) };
+    let below = Across { low, high, from: scale.margin + 4.0, to: wide - 4.0 };
+    let mut out = Drawn { size: Point::new(wide, bottom + 44.0), ..Drawn::default() };
+    let shapes = &mut out.picture.shapes;
+    shapes.push(text(Point::new(0.0, 7.0), true, Ink::Label, "Rows"));
+    scale.draw(shapes, wide);
+    below.draw(shapes, None, bottom, wide, across);
+    let each = (below.to - below.from) / counts.len().max(1) as f32;
+    for (i, count) in counts.iter().enumerate() {
+        let from = below.from + i as f32 * each;
+        if *count > 0 {
+            let high = scale.y(f64::from(*count)).min(bottom - 1.0);
+            shapes.push(Shape::Box { rect: Rect { min: Point::new(from + 0.75, high), max: Point::new(from + each - 0.75, bottom) }, corner: 1.0, fill: Ink::Bar, line: Ink::Bar });
+        }
+        let at = |i: usize| low + (high - low) * i as f64 / counts.len() as f64;
+        let says = format!("{} to {}: {}", number(at(i), digits), number(at(i + 1), digits), mimamsa_data::count(*count as usize, "row", "rows"));
+        out.spots.push(Spot { at: Rect { min: Point::new(from, TOP), max: Point::new(from + each, bottom) }, says });
+    }
+    shapes.push(line(Point::new(scale.margin, bottom), Point::new(wide, bottom), 1.0, false, Ink::Label));
+    if normal.is_some_and(|n| n[1] > 0.0) {
+        let points = (0..=80).map(|i| low + (high - low) * f64::from(i) / 80.0).map(|v| Point::new(below.x(v), scale.y(density(v)))).collect();
+        shapes.push(Shape::Line { points, width: 2.0, dashed: false, ink: Ink::Second });
+    }
+    out
+}
+
+fn draw_intervals(across: &str, points: &[(String, f64, [f64; 2])], limit: Option<f64>, wide: f32, digits: usize) -> Drawn {
+    let points: Vec<&(String, f64, [f64; 2])> = points.iter().filter(|(_, v, _)| v.is_finite()).take(MOST).collect();
+    let names = points.iter().map(|(name, ..)| width(name, SMALL)).fold(0.0, f32::max).min(wide * 0.4).ceil();
+    let values = points.iter().flat_map(|(_, v, ends)| [*v, ends[0], ends[1]]).chain(limit);
+    let (low, high) = around(values, 0.04);
+    let below = Across { low, high, from: names + 16.0, to: wide };
+    let bottom = points.len() as f32 * STEP + 4.0;
+    let mut out = Drawn { size: Point::new(wide, bottom + 44.0), ..Drawn::default() };
+    let shapes = &mut out.picture.shapes;
+    below.draw(shapes, Some(0.0), bottom, wide, across);
+    if let Some(limit) = limit {
+        shapes.push(line(Point::new(below.x(limit), 0.0), Point::new(below.x(limit), bottom), 1.0, true, Ink::Mark));
+    }
+    for (i, (name, value, ends)) in points.iter().enumerate() {
+        let y = (i as f32 + 0.5) * STEP + 2.0;
+        shapes.push(text(Point::new(0.0, y), true, Ink::Label, cut(name, SMALL, names + 1.0)));
+        let mut says = format!("{name}: {}", number(*value, digits));
+        if ends.iter().all(|v| v.is_finite()) {
+            shapes.push(line(Point::new(below.x(ends[0]), y), Point::new(below.x(ends[1]), y), 2.0, false, Ink::Bar));
+            says += &format!(" ({} to {})", number(ends[0], digits), number(ends[1], digits));
+        }
+        shapes.push(dot(Point::new(below.x(*value), y)));
+        out.spots.push(Spot { at: Rect { min: Point::new(0.0, y - STEP / 2.0), max: Point::new(wide, y + STEP / 2.0) }, says });
+    }
+    out
+}
+
 /// Round numbers to put lines at, and how many digits they need.
 fn ticks(low: f64, high: f64) -> (Vec<f64>, usize) {
     let rough = (high - low) / 6.0;
@@ -441,6 +702,15 @@ mod tests {
             let room = Rect { min: Point::default(), max: d.size }.grown(3.0);
             assert!(points.iter().all(|p| room.has(*p)), "{shape:?} is outside of {:?}", d.size);
         }
+    }
+
+    #[test]
+    fn what_has_no_value_is_left_out() {
+        let plot = |dots, lines| Chart::Plot { title: "P".into(), across: "A".into(), up: "B".into(), dots, lines };
+        let line = |points| Trace::new("L", points);
+        let gaps = plot(vec![[1.0, 2.0], [f64::NAN, 1.0]], vec![line(vec![[0.0, 1.0], [0.5, f64::NAN]]), line(vec![[f64::INFINITY, 0.0]])]);
+        assert_eq!(gaps.whole(), Some(plot(vec![[1.0, 2.0]], vec![line(vec![[0.0, 1.0]])])));
+        assert_eq!(plot(vec![[f64::NAN, 1.0]], Vec::new()).whole(), None);
     }
 
     #[test]
@@ -474,6 +744,23 @@ mod tests {
                 points: vec![("QUAL".into(), [0.4, 70.0]), ("PRICE".into(), [0.4, 70.2]), ("SWITCH, a very long name".into(), [-0.2, 50.0]), ("SAT".into(), [0.0, 99.0])],
             },
             Chart::Map { title: "M".into(), across: "A".into(), up: "B".into(), points: vec![("QUAL".into(), [0.4, 70.0])] },
+            Chart::Plot {
+                title: "P".into(),
+                across: "What a very long name of a variable stands for, which doesn't fit".into(),
+                up: "LOY".into(),
+                dots: vec![[1.0, 2.0], [1.0, 2.0], [7.0, 5.0], [f64::NAN, 1.0]],
+                lines: vec![Trace::new("CE-FDH", vec![[1.0, 2.0], [7.0, 2.0], [7.0, 5.0]]), Trace::dashed("CR-FDH", vec![[1.0, 2.5], [7.0, 5.5]])],
+            },
+            Chart::Plot { title: "P".into(), across: "A".into(), up: "B".into(), dots: Vec::new(), lines: vec![Trace::new("", vec![[0.0, 0.0], [1.0, 1.0]])] },
+            Chart::Plot { title: "P".into(), across: "A".into(), up: "B".into(), dots: vec![[3.0, 3.0]], lines: Vec::new() },
+            Chart::Spread { title: "S".into(), across: "Income".into(), range: [12000.0, 250_000.0], counts: vec![3, 9, 0, 1], normal: Some([60_000.0, 20_000.0]) },
+            Chart::Spread { title: "S".into(), across: "Income".into(), range: [3.0, 3.0], counts: vec![3], normal: None },
+            Chart::Intervals {
+                title: "I".into(),
+                across: "Mean".into(),
+                points: vec![("Region: a very long name of a place that nobody knows about".into(), 2.0, [1.5, 2.5]), ("B".into(), 1.0, [f64::NAN; 2])],
+                limit: Some(0.0),
+            },
         ];
         for chart in charts {
             for wide in [300.0, 900.0] {

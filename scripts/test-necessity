@@ -1,0 +1,27 @@
+#!/usr/bin/env Rscript
+# Writes what the package NCA says about examples/simulated-survey.csv, for
+# the tests in crates/stats to compare with. Takes about three minutes.
+#
+# Needs R with NCA and jsonlite. Packages in refs/r/lib are found, too.
+here <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))))
+.libPaths(c(file.path(here, "..", "refs", "r", "lib"), .libPaths()))
+suppressPackageStartupMessages({ library(NCA); library(jsonlite) })
+raw <- read.csv(file.path(here, "..", "examples", "simulated-survey.csv"))
+# Averages are finer than answers, so that there is more to go wrong.
+full <- na.omit(data.frame(LOY = rowMeans(raw[21:24]), QUAL = rowMeans(raw[5:8]), SAT = rowMeans(raw[15:17]), age = raw$age))
+set.seed(1)
+one <- function(y, xs, scope = NULL, rep = 0) {
+  sink(nullfile()); m <- nca_analysis(full, xs, y, ceilings = c("ce_fdh", "cr_fdh"), scope = scope, test.rep = rep, bottleneck.x = "actual", bottleneck.y = "actual"); sink()
+  out <- lapply(setNames(xs, xs), function(x) lapply(list(ce = "ce_fdh", cr = "cr_fdh"), function(ceiling) {
+    params <- m$summaries[[x]]$params; s <- function(row) as.numeric(unlist(params[row, ceiling]))
+    need <- attr(m$bottlenecks[[ceiling]][[x]], "mpx.actual")
+    list(zone = s("Ceiling zone"), effect = s("Effect size"), accuracy = s("Ceiling accuracy"), above = s("# above"), p = if (rep > 0) s("p-value"),
+      idle = c(s("Condition ineff."), s("Outcome ineff.")),
+      needed = lapply(as.vector(need), function(v) if (is.na(v)) "never" else if (is.infinite(v)) "nothing" else v))
+  }))
+  out
+}
+right <- list(seen = one("LOY", c("QUAL", "SAT", "age"), rep = 2000), possible = one("LOY", c("QUAL", "SAT"), scope = list(c(1, 7, 1, 7), c(1, 7, 1, 7))))
+ecdf2 <- function(x, y) vapply(seq_along(x), function(i) sum(x <= x[i] & y >= y[i]), 1) / length(x)
+right$without <- lapply(seq(0, 0.05, 0.005), function(t) { k <- if (t == 0) full else full[ecdf2(full$QUAL, full$LOY) > t, ]; sink(nullfile()); e <- nca_analysis(k, "QUAL", "LOY", ceilings = "ce_fdh"); sink(); list(effect = as.numeric(unlist(e$summaries$QUAL$params["Effect size", "ce_fdh"])), rows = nrow(k)) })
+write_json(right, file.path(here, "..", "crates", "stats", "tests", "right", "necessity.json"), digits = NA, auto_unbox = TRUE, pretty = TRUE, null = "null")

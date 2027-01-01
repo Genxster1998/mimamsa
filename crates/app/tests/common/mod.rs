@@ -100,10 +100,24 @@ impl Run {
         let here = |is: fn(&Node) -> Option<&str>| nodes.iter().rfind(|n| is(n) == Some(name) && n.bounds().is_some());
         // A field may show the same words that something else is called.
         let node = here(Node::label).or_else(|| here(Node::value)).unwrap_or_else(|| panic!("nothing is called {name}"));
-        let b = node.bounds().unwrap();
+        self.press_at(node.bounds().unwrap());
+    }
+
+    fn press_at(&mut self, b: egui::accesskit::Rect) {
         let pos = pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
         let press = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
         self.0.person(vec![Event::PointerMoved(pos), press(true), press(false), Event::PointerGone]);
+    }
+
+    /// Opens a list of variables that drops down, looks for one and presses it.
+    /// Other controls behind it may have the same name.
+    pub fn choose(&mut self, list: &str, name: &str) {
+        let places = |run: &mut Self| run.nodes().iter().filter(|n| n.label() == Some(name)).filter_map(Node::bounds).collect::<Vec<_>>();
+        let before = places(self);
+        self.press(list);
+        self.0.person(vec![Event::Text(name.into())]);
+        let new = places(self).into_iter().find(|b| !before.contains(b)).unwrap_or_else(|| panic!("{list} doesn't offer {name}"));
+        self.press_at(new);
     }
 
     pub fn key(&mut self, key: Key, modifiers: Modifiers) {

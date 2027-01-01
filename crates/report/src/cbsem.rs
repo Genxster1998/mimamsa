@@ -6,8 +6,8 @@ use mimamsa_data::{grouped, short};
 use mimamsa_model::{Covariance, ErrorCovariance, Model, Param};
 use mimamsa_stats::{Bootstrap, Bootstrapped, CbEstimate, CbFit, CbFits, CbSem, Change, Estimated, Estimator, Layout, Part, Reason, Role, Sample, Tested};
 
-use crate::parts::{About, DETAILS, Judged, LARGE, QUALITY, RESULTS, bars, details, drawing, indicators, mark, missing, power_of_ten, row, section, table};
-use crate::{Cell, Chart, Column, FORMAT, Mark, Marks, Report, Row, Rule, Section, Table};
+use crate::parts::{About, DETAILS, Judged, LARGE, QUALITY, RESULTS, bars, details, drawing, finished, indicators, mark, missing, power_of_ten, row, section, table};
+use crate::{Cell, Chart, Column, Mark, Marks, Report, Row, Rule, Section, Table};
 
 /// 95% of all normally distributed numbers are this many deviations around their mean.
 const WIDE: f64 = 1.959_963_984_540_054;
@@ -410,18 +410,7 @@ pub fn cbsem_report(about: &About, model: &Model, layout: &Layout, sample: &Samp
         ("T values", &z, None),
     ];
     let marks = m.marks(drawn.as_ref().unwrap_or(model), of_constructs, &kinds, 2);
-    Report {
-        format: FORMAT,
-        method: method(layout).into(),
-        model_name: about.model_name.clone(),
-        data_name: about.data_name.clone(),
-        notes,
-        model: model.clone(),
-        drawn,
-        marks,
-        sections,
-        segments: Vec::new(),
-    }
+    Report { drawn, ..finished(about, model, method(layout), notes, marks, sections) }
 }
 
 /// Notes that the estimate and its bootstrap share.
@@ -770,16 +759,5 @@ pub fn cb_bootstrap_report(about: &About, model: &Model, layout: &Layout, sample
     let kinds: [(&str, Of, Option<Of>); 4] =
         [("Standardized # and p values", &even, Some(&even_p)), ("Unstandardized # and p values", &raw, Some(&raw_p)), ("P values", &even_p, None), ("T values", &even_t, None)];
     let marks = m.marks(drawn.as_ref().unwrap_or(model), vec![mark("R-square", &e.r2)], &kinds, 0);
-    Report {
-        format: FORMAT,
-        method: format!("{} bootstrapping", method(layout)),
-        model_name: about.model_name.clone(),
-        data_name: about.data_name.clone(),
-        notes,
-        model: model.clone(),
-        drawn,
-        marks,
-        sections,
-        segments: Vec::new(),
-    }
+    Report { drawn, ..finished(about, model, &format!("{} bootstrapping", method(layout)), notes, marks, sections) }
 }

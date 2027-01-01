@@ -71,6 +71,10 @@ pub enum Dialog {
     AddSegments,
     RenameResults,
     ExportResults,
+    Regress,
+    BootstrapRegression,
+    RegressLogistic,
+    FindNecessaryConditions,
 }
 
 impl Dialog {

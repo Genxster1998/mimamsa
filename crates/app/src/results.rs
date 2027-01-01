@@ -13,6 +13,7 @@ use serde::Serialize;
 use crate::analysis::{self, Analysis, Method, any_seed};
 use crate::app::{App, Front};
 use crate::jobs::Later;
+use crate::procedures;
 use crate::project::{Calculation, Kept, MATRIX, ModelSet, NO_RESULT, ResultSet};
 use crate::settings::View;
 use crate::stages::add_variables;
@@ -186,7 +187,9 @@ impl App {
         let sections = report.sections.len();
         // The methods that build on PLS-SEM have a finding of their own, which the
         // model doesn't show. A map is there to be looked at.
-        let first = self.result(id)?.how.analysis.as_ref().map(|a| if matches!(a, Analysis::Importance { .. }) { report.sections.first().map_or(0, |s| s.tables.len()) } else { 0 });
+        let how = &self.result(id)?.how;
+        let first = how.analysis.as_ref().map(|a| if matches!(a, Analysis::Importance { .. }) { report.sections.first().map_or(0, |s| s.tables.len()) } else { 0 });
+        let first = first.or(how.procedure.as_ref().map(|_| 0));
         let binder = self.binder_for(id)?;
         if let Some(page) = first.filter(|_| new) {
             (binder.section, binder.page) = (Some(0), page);
@@ -301,20 +304,28 @@ impl App {
     pub(crate) fn add_scores<O: Serialize + 'static>(&mut self, result: u64, done: fn(Vec<Variable>) -> O) -> Result<Later<O>, String> {
         let set = self.result(result)?.clone();
         let data = self.answers(set.data).map_err(|e| if self.set(set.data).is_ok() { e } else { "The data of these results isn't in the project any more.".into() })?;
+        let of_data = set.how.procedure.as_ref().map(|p| p.offer()).transpose()?;
+        if of_data.is_some_and(|o| o.adds.is_empty()) {
+            return Err(procedures::NOTHING_TO_ADD.into());
+        }
         let model = self.report_of(result)?.model.clone();
         // Scores are those of the model itself, whatever was worked out from it.
         let set = ResultSet { how: Calculation { analysis: None, ..set.how }, ..set };
-        let task = Task::new(&model, None, &set.how)?;
+        let task = if of_data.is_some() { None } else { Some(Task::new(&model, None, &set.how)?) };
         let project = self.project_mut()?;
         let (files, folder) = (project.files(), project.folder().to_path_buf());
-        let cells = data.rows * task.variables().len() * 2;
+        let cells = data.rows * task.as_ref().map_or(20, |t| t.variables().len()) * 2;
         let work = move |progress: &Progress| {
-            let (new, columns) = scored(&data, &task, &set, progress)?;
+            let (new, columns) = match &task {
+                Some(task) => scored(&data, task, &set, progress)?,
+                None => procedures::additions(&data, &set, progress)?,
+            };
             files.save(new, &columns)
         };
         let id = self.result(result)?.data;
-        self.start("Adding scores to the data", cells, work, move |app, kept: Vec<Kept>| {
-            let first = app.project_in(&folder)?.change("Add scores of constructs", |d| add_variables(d.answers_mut(id)?.0, &kept))?;
+        let what = if of_data.is_some() { "Add predictions" } else { "Add scores of constructs" };
+        self.start("Adding to the data", cells, work, move |app, kept: Vec<Kept>| {
+            let first = app.project_in(&folder)?.change(what, |d| add_variables(d.answers_mut(id)?.0, &kept))?;
             app.show_data(id, Some(Page::Variables))?;
             app.show_new(id, first, &kept)?;
             Ok(done(kept.into_iter().map(|k| k.variable).collect()))
@@ -351,7 +362,7 @@ fn in_range(how: &Calculation) -> Result<(), String> {
 }
 
 /// Conditions as a sentence.
-fn in_words(conditions: &[Condition], data: &Data) -> String {
+pub(crate) fn in_words(conditions: &[Condition], data: &Data) -> String {
     conditions.iter().map(|c| c.in_words(data.variables.iter().find(|v| v.name == c.variable))).collect::<Vec<_>>().join(" and ")
 }
 

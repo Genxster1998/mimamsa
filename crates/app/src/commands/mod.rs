@@ -8,7 +8,7 @@ mod projects;
 mod results;
 mod variables;
 
-pub(crate) use results::Export;
+pub(crate) use results::{Export, ResultsStatus, results_status};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -110,6 +110,7 @@ pub(crate) fn list() -> Vec<Command> {
     all.extend(models::list());
     all.extend(results::list());
     all.extend(analyses::list());
+    all.extend(crate::procedures::commands());
     all.push(Command::new("quit", "Quit", Effect::Loses, "Closes the app. Only use it when the person asks, or to close a window you opened yourself.", |app, _: Nothing| {
         app.quit();
         status(app)

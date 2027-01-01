@@ -74,8 +74,13 @@ impl App {
     }
 
     pub(super) fn large(&mut self, ui: &mut egui::Ui, action: &'static Action) {
+        self.large_as(ui, action, action.title);
+    }
+
+    /// The same with words of its own.
+    pub(super) fn large_as(&mut self, ui: &mut egui::Ui, action: &'static Action, title: &str) {
         let keys = if action.keys.is_empty() { String::new() } else { ui::icons::shortcut(action.keys) };
-        let button = egui::Button::new(ui::icons::with(action.icon, action.title)).shortcut_text(keys).min_size(egui::vec2(ui.available_width(), ui::control::ROW_TALL));
+        let button = egui::Button::new(ui::icons::with(action.icon, title)).shortcut_text(keys).min_size(egui::vec2(ui.available_width(), ui::control::ROW_TALL));
         if ui.add(button).clicked() {
             self.press(action);
         }

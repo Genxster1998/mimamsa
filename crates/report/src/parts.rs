@@ -4,7 +4,7 @@ use mimamsa_data::{Gaps, count, grouped, short};
 use mimamsa_model::Model;
 use mimamsa_stats::{Bootstrap, Bootstrapped, Part, Pls, Sample, Tested, Units};
 
-use crate::{Cell, Chart, Column, FORMAT, Mark, Marks, Report, Row, Rule, Section, Table};
+use crate::{Cell, Chart, Column, Mark, Marks, Report, Row, Rule, Section, Table};
 
 /// What a report says about where its numbers come from.
 #[derive(Clone, Debug, Default)]
@@ -120,10 +120,14 @@ pub(crate) fn plain(how: &Pls) -> Vec<(&'static str, String)> {
     algorithm(&Pls { consistent: false, units: Units::Standardized, ..how.clone() })
 }
 
-pub(crate) fn finished(about: &About, model: &Model, method: &str, notes: Vec<String>, marks: Marks, sections: Vec<Section>) -> Report {
+pub(crate) fn finished(about: &About, model: &Model, method: &str, notes: Vec<String>, marks: Marks, mut sections: Vec<Section>) -> Report {
+    for s in &mut sections {
+        s.charts = std::mem::take(&mut s.charts).into_iter().filter_map(Chart::whole).collect();
+    }
     Report {
-        format: FORMAT,
+        format: 2,
         method: method.into(),
+        title: String::new(),
         model_name: about.model_name.clone(),
         data_name: about.data_name.clone(),
         notes,
@@ -133,6 +137,29 @@ pub(crate) fn finished(about: &About, model: &Model, method: &str, notes: Vec<St
         sections,
         segments: Vec::new(),
     }
+}
+
+/// Results that are of data alone, without a model that somebody drew.
+pub(crate) fn findings(about: &About, method: &str, title: String, notes: Vec<String>, sections: Vec<Section>) -> Report {
+    Report { format: 3, title, ..finished(about, &Model::default(), method, notes, Marks::default(), sections) }
+}
+
+/// The settings of such results.
+pub(crate) fn settings(about: &About, rows: usize, all: Vec<(&str, String)>) -> Section {
+    let mut s = section(DETAILS, "Settings", "What was calculated, and how.");
+    let mut lines = vec![("Data", about.data_name.clone())];
+    lines.extend(about.group.iter().map(|group| ("Rows", group.clone())));
+    lines.push(("Rows", grouped(rows)));
+    lines.extend(all);
+    s.tables.push(table("Settings", "Setting", vec![Column::new("Value")], lines.into_iter().map(|(name, value)| Row { name: name.into(), cells: vec![Cell::text(value)] }).collect()));
+    s
+}
+
+/// What to know about rows that lack an answer.
+pub(crate) fn lacking(rows: usize, left_out: usize) -> Option<String> {
+    let all = |n: usize| count(n, "row", "rows");
+    let were = |n: usize| if n == 1 { "was" } else { "were" };
+    (left_out > 0).then(|| format!("{} with missing answers {} left out. {} {} used.", all(left_out), were(left_out), all(rows), were(rows)))
 }
 
 /// What the bootstrap says about these results, by their names.

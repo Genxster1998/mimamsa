@@ -5,8 +5,8 @@ what SmartPLS does, PLS-SEM and CB-SEM, and then grows to cover methods from
 SPSS and Stata.
 
 It is written in Rust with [egui](https://github.com/emilk/egui). **It is young:**
-it does nearly all that SmartPLS does for PLS-SEM and CB-SEM. Regressions and
-other methods are still missing.
+it does nearly all that SmartPLS does for PLS-SEM and CB-SEM, and regressions.
+Other methods are still missing.
 [docs/plan.md](docs/plan.md) says what comes next.
 
 ## What it can do now
@@ -50,8 +50,13 @@ other methods are still missing.
 - **Bootstrap both:** percentile, bias-corrected or studentized intervals, and
   the Bollen-Stine test for CB-SEM. 10,000 samples of a survey of 500 take about
   a second.
+- **Analyze data without a model:** linear regression with robust standard errors,
+  categories and checks of the residuals, regression bootstrapping, logistic
+  regression with ROC curves, and necessary conditions (NCA) with bottleneck
+  tables.
 - **Export models** as PNG, SVG or PDF, and **results** as Excel or HTML.
-- **Use the scores:** add the constructs' scores to your data as new variables.
+- **Use the scores:** add the constructs' scores to your data as new variables, or
+  the predictions and residuals of a regression.
 
 **Open the example** on the start screen is a good first try. Projects are
 folders in `Mimamsa` in your home folder; Settings can change that. Your own
@@ -86,6 +91,8 @@ Predictions, group tests, importance and performance, tetrads and other methods
 are compared with these packages too, or with their formulas worked out in R.
 CB-SEM is compared with [lavaan](https://lavaan.ugent.be), and with
 [semTools](https://github.com/simsem/semTools) for moderation. It agrees to 4
+decimals or more. Regressions are compared with R's own functions, and necessary
+conditions with the [NCA](https://cran.r-project.org/package=NCA) package, to 6
 decimals or more. Bootstrapping draws by chance, so its standard errors and
 intervals agree within what chance allows. The same seed always gives the same results.
 

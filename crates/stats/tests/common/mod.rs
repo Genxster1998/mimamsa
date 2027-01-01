@@ -1,4 +1,5 @@
 //! What several tests need: the survey, its model, and the right results.
+#![allow(dead_code, reason = "no test needs all of it")]
 
 use std::path::Path;
 

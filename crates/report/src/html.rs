@@ -18,7 +18,10 @@ pub fn html(report: &Report, chosen: Chosen, digits: usize, made_with: &str, cit
     let mut out = format!(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{title}</title>\n<style>\n{STYLE}</style>\n</head>\n<body>\n<nav aria-label=\"Contents\">\n"
     );
-    let _ = writeln!(out, "<input id=\"find\" type=\"search\" placeholder=\"Filter rows\" aria-label=\"Filter rows\">\n<a href=\"#model\">Model</a>");
+    let _ = writeln!(out, "<input id=\"find\" type=\"search\" placeholder=\"Filter rows\" aria-label=\"Filter rows\">");
+    if report.has_picture() {
+        let _ = writeln!(out, "<a href=\"#model\">Model</a>");
+    }
     let mut group = "";
     for (i, section) in report.sections.iter().enumerate() {
         if section.group != group {
@@ -31,7 +34,9 @@ pub fn html(report: &Report, chosen: Chosen, digits: usize, made_with: &str, cit
     for note in &report.notes {
         let _ = writeln!(out, "<p class=\"note\">{}</p>", escaped(note));
     }
-    let _ = writeln!(out, "<section id=\"model\"><h2>Model</h2><figure class=\"model\">{}</figure></section>", report.picture(chosen, digits).0);
+    if report.has_picture() {
+        let _ = writeln!(out, "<section id=\"model\"><h2>Model</h2><figure class=\"model\">{}</figure></section>", report.picture(chosen, digits).0);
+    }
     for (i, section) in report.sections.iter().enumerate() {
         let _ = writeln!(out, "<section id=\"s{i}\"><h2>{}</h2><p class=\"about\">{}</p>", escaped(&section.title), escaped(&section.about));
         section.tables.iter().for_each(|t| table(&mut out, t, t.title != section.title, digits));

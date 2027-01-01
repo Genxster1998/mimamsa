@@ -1,0 +1,49 @@
+#!/usr/bin/env Rscript
+# Writes what R says about regressions of examples/simulated-survey.csv, for
+# the tests in crates/stats to compare with. Takes a few seconds.
+#
+# Needs R with sandwich, lmtest, car and jsonlite.
+suppressPackageStartupMessages({ library(sandwich); library(lmtest); library(car); library(jsonlite) })
+here <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))))
+raw <- read.csv(file.path(here, "..", "examples", "simulated-survey.csv"))
+raw$region <- factor(raw$region)
+into <- file.path(here, "..", "crates", "stats", "tests", "right")
+test <- function(t, free = NULL) list(value = unname(t$statistic), p = unname(t$p.value))
+
+linear <- function(formula, first = TRUE) {
+  m <- lm(formula, raw); s <- summary(m); e <- resid(m); n <- length(e); x <- model.matrix(m)
+  X <- sweep(x, 2, sqrt(colSums(x^2)), "/"); v <- eigen(crossprod(X)); y <- model.response(model.frame(m))
+  columns <- x[, colnames(x) != "(Intercept)", drop = FALSE]
+  worst <- order(-cooks.distance(m))[1:5]
+  spread <- if (first) function(x) sd(x) else function(x) sqrt(mean(x^2))
+  reset <- resettest(m, power = 2:3, type = "fitted")
+  b <- coef(m)[colnames(columns)]
+  list(n = n, b = unname(coef(m)), se = unname(s$coefficients[, 2]), t = unname(s$coefficients[, 3]), p = unname(s$coefficients[, 4]),
+    low = unname(confint(m)[, 1]), high = unname(confint(m)[, 2]),
+    robust = lapply(c(HC0 = "HC0", HC1 = "HC1", HC2 = "HC2", HC3 = "HC3", HC4 = "HC4"), function(type) unname(sqrt(diag(vcovHC(m, type = type))))),
+    beta = unname(b * apply(columns, 2, spread) / spread(y)), vif = unname(diag(solve(if (first) cor(columns) else crossprod(X)))),
+    r2 = s$r.squared, adjusted = s$adj.r.squared, f = unname(s$fstatistic[1]), fp = unname(pf(s$fstatistic[1], s$fstatistic[2], s$fstatistic[3], lower.tail = FALSE)),
+    sigma = s$sigma, aic = AIC(m), bic = BIC(m), index = sqrt(v$values[1] / v$values),
+    durbin = test(dwtest(m, alternative = "two.sided", exact = FALSE)), koenker = test(bptest(m)), breusch = test(bptest(m, studentize = FALSE)),
+    jarque = { m2 <- mean((e - mean(e))^2); g <- mean((e - mean(e))^3) / m2^1.5; k <- mean((e - mean(e))^4) / m2^2; j <- n / 6 * (g^2 + (k - 3)^2 / 4); list(value = j, p = pchisq(j, 2, lower.tail = FALSE)) },
+    reset = list(value = unname(reset$statistic), p = unname(reset$p.value)),
+    outliers = list(row = as.integer(names(e))[worst], standardized = unname(rstandard(m)[worst]), leverage = unname(hatvalues(m)[worst]), cook = unname(cooks.distance(m)[worst])),
+    echo = unname(acf(e, lag.max = 3, plot = FALSE)$acf[2:4]))
+}
+
+logit <- function(formula) {
+  m <- glm(formula, binomial, raw, control = glm.control(epsilon = 1e-14, maxit = 100)); s <- summary(m)
+  p <- fitted(m); y <- m$y; n <- length(y); ll <- as.numeric(logLik(m)); null <- if (attr(terms(formula), "intercept")) as.numeric(logLik(glm(y ~ 1, binomial))) else n * log(0.5)
+  g <- cut(p, unique(quantile(p, seq(0, 1, 0.1))), include.lowest = TRUE)
+  seen <- tapply(y, g, sum); expected <- tapply(p, g, sum); size <- tapply(y, g, length)
+  hosmer <- sum((seen - expected)^2 / expected + (seen - expected)^2 / (size - expected))
+  w <- wilcox.test(p[y == 1], p[y == 0], exact = FALSE)$statistic
+  list(n = n, b = unname(coef(m)), se = unname(s$coefficients[, 2]), z = unname(s$coefficients[, 3]), p = unname(s$coefficients[, 4]), ll = ll, null = null,
+    aic = AIC(m), bic = BIC(m), hosmer = list(value = hosmer, p = pchisq(hosmer, length(size) - 2, lower.tail = FALSE)),
+    auc = unname(w / sum(y == 1) / sum(y == 0)), right = sum((p >= 0.5) == (y == 1)), ones = sum(p >= 0.5))
+}
+
+raw$returning <- raw$customer - 1
+right <- list(full = linear(SAT1 ~ QUAL1 + QUAL2 + PRICE1 + age + region), through_zero = linear(SAT1 ~ QUAL1 + PRICE1 + age - 1, FALSE),
+  logit = logit(returning ~ SAT1 + LOY1 + LOY2 + age + region), logit_zero = logit(returning ~ SAT1 + LOY1 - 1))
+write_json(right, file.path(into, "regression.json"), digits = NA, auto_unbox = TRUE, pretty = TRUE)

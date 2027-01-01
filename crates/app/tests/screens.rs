@@ -452,6 +452,68 @@ const SCREENS: &[Screen] = &[
     ("test tetrads", |h| of_model(h, "test_tetrads")),
     ("find components", |h| of_model(h, "find_components")),
     ("blindfold", |h| of_model(h, "blindfold_pls")),
+    ("regress", |h| {
+        example(h);
+        run(h, "select_variables", json!({ "variables": ["SAT1", "TRUST1"] }));
+        run(h, "open_dialog", json!({ "dialog": "regress" }));
+    }),
+    ("regress again", |h| {
+        regression(h);
+        run(h, "open_dialog", json!({ "dialog": "regress" }));
+        press(h, "More settings");
+    }),
+    ("choose what is explained", |h| {
+        example(h);
+        run(h, "open_dialog", json!({ "dialog": "regress" }));
+        press(h, "Dependent variable");
+    }),
+    ("bootstrap a regression", |h| {
+        regression(h);
+        run(h, "open_dialog", json!({ "dialog": "bootstrap_regression" }));
+    }),
+    ("regress logistic", |h| {
+        logistic(h);
+        run(h, "open_dialog", json!({ "dialog": "regress_logistic" }));
+    }),
+    ("find necessary conditions", |h| {
+        example(h);
+        run(h, "open_dialog", json!({ "dialog": "find_necessary_conditions" }));
+        press(h, "More settings");
+    }),
+    ("regression", regression),
+    ("regression model", |h| {
+        regression(h);
+        run(h, "open_results", json!({ "section": "Model" }));
+    }),
+    ("coefficients with intervals", |h| {
+        regression(h);
+        run(h, "open_results", json!({ "section": "Coefficients", "page": "Charts" }));
+    }),
+    ("residuals", |h| {
+        regression(h);
+        run(h, "open_results", json!({ "section": "Residuals", "page": "Charts" }));
+    }),
+    ("roc curve", |h| {
+        logistic(h);
+        run(h, "open_results", json!({ "section": "ROC curve", "page": "Charts" }));
+    }),
+    ("predicted outcomes", |h| {
+        logistic(h);
+        run(h, "open_results", json!({ "section": "Predictions", "page": "Charts" }));
+    }),
+    ("necessary conditions", necessary),
+    ("ceiling lines", |h| {
+        necessary(h);
+        run(h, "open_results", json!({ "section": "Ceiling lines", "page": "Charts" }));
+    }),
+    ("bottlenecks", |h| {
+        necessary(h);
+        run(h, "open_results", json!({ "section": "Bottlenecks" }));
+    }),
+    ("sensitivity of necessary conditions", |h| {
+        necessary(h);
+        run(h, "open_results", json!({ "section": "Sensitivity", "page": "Charts" }));
+    }),
     ("rename results", |h| {
         calculated(h);
         run(h, "open_dialog", json!({ "dialog": "rename_results" }));
@@ -587,6 +649,22 @@ fn calculated(h: &mut Headless) {
 fn section(h: &mut Headless, title: &str, page: Option<&str>) {
     calculated(h);
     run(h, "open_results", json!({ "section": title, "page": page }));
+}
+
+/// A regression on the example's data.
+fn regression(h: &mut Headless) {
+    example(h);
+    run(h, "regress", json!({ "dependent": "LOY1", "independent": ["SAT1", "TRUST1", "QUAL1"], "categories": ["region"] }));
+}
+
+fn logistic(h: &mut Headless) {
+    example(h);
+    run(h, "regress_logistic", json!({ "dependent": "customer", "independent": ["SAT1", "LOY1", "age"] }));
+}
+
+fn necessary(h: &mut Headless) {
+    example(h);
+    run(h, "find_necessary_conditions", json!({ "dependent": "LOY1", "independent": ["SAT1", "TRUST1"], "permutations": 200, "seed": 1 }));
 }
 
 fn moderated(h: &mut Headless) {

@@ -10,9 +10,11 @@ mod excel;
 mod groups;
 mod html;
 mod more;
+mod necessity;
 mod parts;
 mod pls;
 mod predict;
+mod regression;
 mod segments;
 mod together;
 
@@ -22,19 +24,22 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub use cbsem::{cb_bootstrap_report, cbsem_report};
-pub use chart::{Chart, Drawn, Spot};
+pub use chart::{Chart, Drawn, Spot, Trace};
 pub use excel::{excel, sheet_names};
 pub use groups::{multigroup_report, permutation_report};
 pub use html::html;
 pub use more::{blindfold_report, components_report, ipma_report, tetrads_report};
+pub use necessity::necessity_report;
 pub use parts::About;
 pub use pls::{bootstrap_report, pls_report, rows_for};
 pub use predict::{predict_report, versus_report};
+pub use regression::{logistic_report, regression_bootstrap_report, regression_report};
 pub use segments::{fimix_report, pos_report};
 pub use together::{cb_groups_report, fit_report, invariance_report};
 
 /// Later versions that write reports older ones can't read count this up.
-pub const FORMAT: u32 = 2;
+/// Results that need nothing new are still written as before.
+pub const FORMAT: u32 = 3;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -42,7 +47,11 @@ pub struct Report {
     pub format: u32,
     /// What was done, such as "Bootstrapping".
     pub method: String,
-    /// The names of the model and of its data at that time.
+    /// What it is called, if that isn't just the model and the method.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    /// The names of the model and of its data at that time. Empty if the
+    /// results are of data alone.
     pub model_name: String,
     pub data_name: String,
     /// What to know before reading it, such as samples that failed.
@@ -212,6 +221,8 @@ pub enum Rule {
     Below,
     /// A p value at this significance level.
     P(f64),
+    /// The p value of a test that a method needs not to be significant at this level.
+    Holds(f64),
 }
 
 /// How good a result is.
@@ -234,6 +245,7 @@ impl Rule {
             Self::Above => (value > 0.0, value <= 0.0),
             Self::Below => (value < 0.0, value >= 0.0),
             Self::P(level) => (value <= level, value > level),
+            Self::Holds(level) => (value > level, value <= level),
         };
         if good { Some(Tint::Good) } else { bad.then_some(Tint::Bad) }
     }
@@ -250,6 +262,7 @@ impl Rule {
             Self::Above => "Green above 0, red below".into(),
             Self::Below => "Green below 0, red above".into(),
             Self::P(level) => format!("Green up to {}, red above", mimamsa_data::short(level)),
+            Self::Holds(level) => format!("Green above {}, red below", mimamsa_data::short(level)),
         }
     }
 
@@ -261,7 +274,7 @@ impl Rule {
             Self::F2 => Some(0.15),
             Self::Htmt => Some(0.85),
             Self::Vif => Some(3.0),
-            Self::Above | Self::Below | Self::Residual | Self::P(_) => None,
+            Self::Above | Self::Below | Self::Residual | Self::P(_) | Self::Holds(_) => None,
         }
     }
 }
@@ -364,7 +377,12 @@ impl Report {
 
     /// What the report is called until someone names it.
     pub fn name(&self) -> String {
-        format!("{}, {}", self.model_name, self.method)
+        if self.title.is_empty() { format!("{}, {}", self.model_name, self.method) } else { self.title.clone() }
+    }
+
+    /// Whether there is a model to show the numbers on.
+    pub fn has_picture(&self) -> bool {
+        !self.model.constructs.is_empty()
     }
 
     /// The model as its picture shows it.

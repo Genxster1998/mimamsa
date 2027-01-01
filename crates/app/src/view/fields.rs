@@ -92,6 +92,41 @@ pub(super) fn pick_variable_or(ui: &mut egui::Ui, id: egui::Id, name: &str, widt
     false
 }
 
+/// Chooses any number of variables from a list that drops down.
+pub(super) fn pick_variables(ui: &mut egui::Ui, id: egui::Id, name: &str, width: f32, variables: &[Kept], chosen: &mut Vec<String>, fits: impl Fn(&Variable) -> bool) {
+    let shown = if chosen.is_empty() { "None".into() } else { listed(chosen) };
+    let list = ui::select(id, name).selected_text(shown).width(width).truncate().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    list.show_ui(ui, |ui| {
+        ui.set_min_width(width.max(ui::width::INPUT_MD));
+        kept_text(ui, id.with("words"), |ui, words| {
+            if variables.len() > MANY {
+                ui::search_field(ui, words, "Search variables", f32::INFINITY);
+            }
+            let found = search(variables, words, fits);
+            if found.is_empty() {
+                ui.label(ui::hint("No variable fits."));
+            }
+            ui::Scroll::vertical().max_height(GRID_ROW * 11.0).show(ui, |ui| check_rows(ui, variables, &found, chosen));
+        });
+    });
+}
+
+/// Variables that can be switched on and off.
+fn check_rows(ui: &mut egui::Ui, variables: &[Kept], found: &[usize], chosen: &mut Vec<String>) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ui::virtual_rows(ui, GRID_ROW, found.len(), |ui, i| {
+        let v = &variables[found[i]].variable;
+        let at = chosen.iter().position(|c| *c == v.name);
+        let row = IconRow { icon: if at.is_some() { "square-check" } else { "square" }, text: &v.name, note: &v.label, selected: at.is_some(), ..Default::default() };
+        if ui::icon_row(ui, row).clicked() {
+            match at {
+                Some(at) => drop(chosen.remove(at)),
+                None => chosen.push(v.name.clone()),
+            }
+        }
+    });
+}
+
 /// Chooses any number of variables, in the order in which they were pressed.
 pub(super) fn choose_variables(ui: &mut egui::Ui, salt: &str, variables: &[Kept], chosen: &mut Vec<String>, fits: impl Fn(&Variable) -> bool) {
     let id = ui.scope_id().with(("choose", salt));
@@ -108,21 +143,10 @@ pub(super) fn choose_variables(ui: &mut egui::Ui, salt: &str, variables: &[Kept]
         egui::Frame::new().fill(ui.visuals().extreme_bg_color).stroke(ui.visuals().widgets.noninteractive.bg_stroke).corner_radius(ui::radius::M).inner_margin(space::XS).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui::Scroll::vertical().id_salt(id).max_height(GRID_ROW * 7.0).auto_shrink([false, true]).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
                 if found.is_empty() {
                     ui.label(ui::hint("No variable fits."));
                 }
-                ui::virtual_rows(ui, GRID_ROW, found.len(), |ui, i| {
-                    let v = &variables[found[i]].variable;
-                    let at = chosen.iter().position(|c| *c == v.name);
-                    let row = IconRow { icon: if at.is_some() { "square-check" } else { "square" }, text: &v.name, note: &v.label, selected: at.is_some(), ..Default::default() };
-                    if ui::icon_row(ui, row).clicked() {
-                        match at {
-                            Some(at) => drop(chosen.remove(at)),
-                            None => chosen.push(v.name.clone()),
-                        }
-                    }
-                });
+                check_rows(ui, variables, &found, chosen);
             });
         });
     });

@@ -14,7 +14,7 @@ use crate::board::ZOOM;
 use crate::command::{Command, Effect};
 use crate::image::{self, Image, Painter};
 use crate::jobs::Later;
-use crate::project::Calculation;
+use crate::project::{Calculation, ResultSet};
 use crate::results::{CHARTS, DECIMALS, MODEL};
 use crate::tabs::Which;
 
@@ -71,14 +71,19 @@ pub(super) fn list() -> Vec<Command> {
             "open_results",
             "Open results",
             Effect::Changes,
-            "Brings results to the front of the window, and turns to a section of them if you name one. `Model` shows the model with its numbers.",
+            "Brings results to the front of the window, and turns to a section of them if you name one. `Model` shows the model with its numbers, if there is one.",
             |app, a: OpenResults| {
                 let id = app.chosen_result(&a.results)?;
                 let report = app.report_of(id)?;
                 let wanted = match a.section.as_deref().map(str::trim) {
                     None if a.page.is_none() => None,
                     None => Some(app.binder_for(id)?.section),
-                    Some(title) if title.eq_ignore_ascii_case(MODEL) => Some(None),
+                    Some(title) if title.eq_ignore_ascii_case(MODEL) => {
+                        if !report.has_picture() {
+                            return Err("These results have no model to show.".into());
+                        }
+                        Some(None)
+                    }
                     Some(title) => {
                         let found = report.section(title)?;
                         Some(report.sections.iter().position(|s| s.title == found.title))
@@ -176,7 +181,7 @@ pub(super) fn list() -> Vec<Command> {
             "add_scores_to_data",
             "Add scores to the data",
             Effect::Changes,
-            "Adds the scores of the constructs to the data that results are of, as new variables named after the constructs. To go on working with them, such as in other models.",
+            "Adds what results say about each row to their data, as new variables: the scores of the constructs of a model, the predictions and residuals of a regression, or the probabilities of a logistic regression. To go on working with them, such as in other models.",
             |app, a: OneResults| {
                 let id = app.chosen_result(&a.results)?;
                 app.add_scores(id, |variables| VariableList { variables })
@@ -340,7 +345,7 @@ struct ReadResults {
 
 /// The sections that are read if nobody says which.
 fn main_sections<'a>(report: &'a Report, how: &Calculation) -> Vec<&'a str> {
-    if how.analysis.is_some() {
+    if how.analysis.is_some() || how.procedure.is_some() {
         // What they are about comes first.
         return report.sections.iter().take(2).map(|s| s.title.as_str()).collect();
     }
@@ -363,18 +368,18 @@ pub(super) struct ResultsListed {
 
 pub(super) fn results_listed(app: &App) -> Vec<ResultsListed> {
     let Some(document) = app.project.as_ref().map(|p| &p.document) else { return Vec::new() };
-    let one =
-        |r: &crate::project::ResultSet| ResultsListed { name: r.name.clone(), method: r.method.clone(), model: document.model(r.model).map(|m| m.name.clone()), made: crate::when::exact(r.when()) };
+    let one = |r: &ResultSet| ResultsListed { name: r.name.clone(), method: r.method.clone(), model: document.model(r.model).map(|m| m.name.clone()), made: crate::when::exact(r.when()) };
     document.results.iter().map(one).collect()
 }
 
 /// What there is to know about results, except their numbers.
 #[derive(Serialize, JsonSchema)]
-pub(super) struct ResultsStatus {
+pub(crate) struct ResultsStatus {
     name: String,
     method: String,
-    /// The names of the model and the data at that time.
-    model: String,
+    /// The name that the model had then. There is none if the method only works on data.
+    model: Option<String>,
+    /// The name that the data had then.
     data: String,
     /// The group or the filter, unless all rows were used.
     rows: Option<String>,
@@ -426,12 +431,12 @@ fn written(report: &Report, chosen: Chosen) -> [Written; 3] {
 
 impl App {
     /// Whether the model of results isn't any more as it was then.
-    pub(crate) fn has_changed(&self, model: u64, then: &Model) -> bool {
-        self.model(model).map_or(true, |now| !now.model.calculates_as(then))
+    pub(crate) fn has_changed(&self, set: &ResultSet, then: &Model) -> bool {
+        set.how.procedure.is_none() && self.model(set.model).map_or(true, |now| !now.model.calculates_as(then))
     }
 }
 
-pub(super) fn results_status(app: &mut App, id: u64) -> Result<ResultsStatus, String> {
+pub(crate) fn results_status(app: &mut App, id: u64) -> Result<ResultsStatus, String> {
     let report = app.report_of(id)?;
     let set = app.result(id)?;
     let binder = app.binders.iter().find(|s| s.result == id);
@@ -443,12 +448,12 @@ pub(super) fn results_status(app: &mut App, id: u64) -> Result<ResultsStatus, St
     Ok(ResultsStatus {
         name: set.name.clone(),
         method: set.method.clone(),
-        model: report.model_name.clone(),
+        model: Some(report.model_name.clone()).filter(|m| !m.is_empty()),
         data: report.data_name.clone(),
         rows: set.how.rows(),
         made: crate::when::exact(set.when()),
         notes: report.notes.clone(),
-        model_changed: app.has_changed(set.model, &report.model),
+        model_changed: app.has_changed(set, &report.model),
         sections: report.sections.iter().map(listed).collect(),
         shown,
     })
@@ -603,6 +608,9 @@ fn export(app: &mut App, a: ExportResults) -> Result<Later<ResultsExported>, Str
     let report = app.report_of(id)?;
     let path = file(&a.path)?;
     let kind = Export::of(&path)?;
+    if matches!(kind, Export::Picture(_)) && !report.has_picture() {
+        return Err("These results have no model to make a picture of. Export them as .xlsx or .html.".into());
+    }
     if path.is_dir() {
         return Err(format!("{} is a folder. Add a name for the file.", path.display()));
     }

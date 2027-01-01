@@ -54,6 +54,7 @@ impl App {
         if let Some(set) = self.binder().and_then(|b| document.result(b.result)) {
             if let Ok(report) = self.report_of(set.id) {
                 let all = [report.method.as_str(), &report.model_name, &report.data_name];
+                let all: Vec<&str> = all.into_iter().filter(|a| !a.is_empty()).collect();
                 ui.add(egui::Label::new(ui::hint(all.join(" · "))).truncate());
             }
             return;

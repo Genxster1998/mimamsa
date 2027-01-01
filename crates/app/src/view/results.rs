@@ -9,7 +9,7 @@ use mimamsa_report::{Cell, Chart, Mark, Report, Section, Table, Tint};
 use mimamsa_ui::{self as ui, GRID_ROW, Grid, GridColumn, GridState, IconRow, Look, Status, space};
 use serde_json::{Value as Json, json};
 
-use super::actions::{ADD_SCORES, ADD_SEGMENTS, Action, BOOTSTRAP, ESTIMATE, EXPORT_RESULTS, MULTIGROUP, NEW_MODEL, PREDICT, RENAME_RESULTS, made_by};
+use super::actions::{ADD_SCORES, ADD_SEGMENTS, Action, BOOTSTRAP, ESTIMATE, EXPORT_RESULTS, MULTIGROUP, NEW_MODEL, PREDICT, RENAME_RESULTS, action_for, made_by};
 use super::canvas::{dots, paint, zoom_bar};
 use super::details::fact;
 use super::moves::View;
@@ -44,22 +44,25 @@ enum Line {
 
 pub(super) fn results_icon(set: &ResultSet) -> &'static str {
     match &set.how {
-        how if how.analysis.is_some() => made_by(how).icon,
+        how if how.analysis.is_some() || how.procedure.is_some() => made_by(how).icon,
         how if how.bootstrap.is_some() => BOOTSTRAP.icon,
         _ => "chart-column",
     }
 }
 
 /// What people usually do after such a calculation.
-fn next(how: &Calculation) -> &'static [&'static Action] {
+fn next(how: &Calculation) -> Vec<&'static Action> {
+    if let Some(procedure) = &how.procedure {
+        return procedure.offer().map(|o| o.next).unwrap_or_default().iter().filter_map(|name| action_for(name)).collect();
+    }
     match &how.analysis {
-        Some(Analysis::Fimix(_) | Analysis::Pos(_)) => &[&ADD_SEGMENTS],
-        Some(Analysis::Permutation { .. } | Analysis::Invariance { .. }) => &[&MULTIGROUP],
-        Some(_) => &[],
-        None if how.cbsem.is_some() && how.bootstrap.is_none() => &[&BOOTSTRAP],
-        None if how.cbsem.is_some() => &[],
-        None if how.bootstrap.is_none() => &[&BOOTSTRAP, &PREDICT],
-        None => &[&PREDICT],
+        Some(Analysis::Fimix(_) | Analysis::Pos(_)) => vec![&ADD_SEGMENTS],
+        Some(Analysis::Permutation { .. } | Analysis::Invariance { .. }) => vec![&MULTIGROUP],
+        Some(_) => Vec::new(),
+        None if how.cbsem.is_some() && how.bootstrap.is_none() => vec![&BOOTSTRAP],
+        None if how.cbsem.is_some() => Vec::new(),
+        None if how.bootstrap.is_none() => vec![&BOOTSTRAP, &PREDICT],
+        None => vec![&PREDICT],
     }
 }
 
@@ -101,7 +104,9 @@ impl App {
             lines.extend((0..document.results.len()).rev().map(Line::Results));
         }
         if let Some(report) = &report {
-            lines.push(Line::Section(None));
+            if report.has_picture() {
+                lines.push(Line::Section(None));
+            }
             let mut at = 0;
             for group in report.sections.chunk_by(|a, b| a.group == b.group) {
                 let id = format!("list-results-{}", group[0].group);
@@ -113,7 +118,7 @@ impl App {
                 at += group.len();
             }
         }
-        let shown = open.and_then(|(_, section)| section);
+        let shown = open.and_then(|(_, section)| section).or(report.as_ref().filter(|r| !r.has_picture()).map(|_| 0));
         ui::Scroll::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui::virtual_rows(ui, GRID_ROW, lines.len(), |ui, i| match &lines[i] {
                 Line::Heading { id, title, count } => heading(ui, id, title, *count),
@@ -161,6 +166,8 @@ impl App {
             }
         };
         let Some((section, page)) = self.binder().map(|b| (b.section, b.page)) else { return };
+        // Without a model to show, the first section is what there is.
+        let section = section.or((!report.has_picture()).then_some(0));
         match section.and_then(|s| report.sections.get(s)) {
             None => self.numbers_page(ui, &report),
             Some(section) => self.section_page(ui, section, page),
@@ -236,6 +243,9 @@ impl App {
                 for (name, argument, marks, now) in
                     [("Constructs", "constructs", &m.constructs, chosen.constructs), ("Paths", "paths", &m.paths, chosen.paths), ("Indicators", "indicators", &m.indicators, chosen.indicators)]
                 {
+                    if marks.is_empty() {
+                        continue;
+                    }
                     if let Some(next) = bar.piece(|ui| choose_mark(ui, name, marks, now)) {
                         self.ask("choose_numbers", json!({ argument: next }));
                     }
@@ -252,7 +262,7 @@ impl App {
         }
         let mut view = View { room, centre: binder.centre, zoom: binder.zoom };
         let r = ui.allocate_rect(room, Sense::CLICK | Sense::DRAG);
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Canvas, true, format!("{} with its numbers", report.model_name)));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Canvas, true, format!("{} with its numbers", if report.model_name.is_empty() { &report.title } else { &report.model_name })));
         let before = view;
         if r.contains_pointer() {
             let (zoom, scroll, pointer) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta(), i.pointer.hover_pos()));
@@ -293,7 +303,9 @@ impl App {
             }
         });
         fact(ui, "Method", &report.method);
-        fact(ui, "Model", &report.model_name);
+        if !report.model_name.is_empty() {
+            fact(ui, "Model", &report.model_name);
+        }
         fact(ui, "Data", &report.data_name);
         if let Some(rows) = set.how.rows() {
             fact(ui, "Rows", &rows);
@@ -301,15 +313,23 @@ impl App {
         fact(ui, "Made", &when::ago(set.when()));
         ui.add_space(space::S);
         let model = self.model(set.model).map(|m| m.name.clone());
-        if self.has_changed(set.model, &report.model) {
+        if self.has_changed(&set, &report.model) {
             let text = if model.is_ok() { "The model was changed since. These results are of the model as it was." } else { "The model was deleted since." };
             ui::notice_small(ui, Status::Warning, text);
             ui.add_space(space::S);
         }
-        if let Ok(model) = model {
+        let data = self.set(set.data).ok().filter(|_| set.how.procedure.is_some()).map(|d| d.name.clone());
+        if model.is_ok() || data.is_some() {
             ui.horizontal_wrapped(|ui| {
-                if ui.button(ui::icons::with("waypoints", "Open model")).clicked() {
+                if let Ok(model) = model
+                    && ui.button(ui::icons::with("waypoints", "Open model")).clicked()
+                {
                     self.ask("open_model", json!({ "model": model }));
+                }
+                if let Some(data) = data
+                    && ui.button(ui::icons::with("database", "Open data")).clicked()
+                {
+                    self.ask("open_data", json!({ "data": data }));
                 }
                 if ui.button(ui::icons::with("refresh-cw", "Recalculate…")).clicked() {
                     self.press(made_by(&set.how));
@@ -328,7 +348,11 @@ impl App {
             self.large(ui, action);
         }
         self.large(ui, &EXPORT_RESULTS);
-        self.large(ui, &ADD_SCORES);
+        match set.how.procedure.as_ref().and_then(|p| p.offer().ok()) {
+            None => self.large(ui, &ADD_SCORES),
+            Some(offer) if offer.adds.is_empty() => {}
+            Some(offer) => self.large_as(ui, &ADD_SCORES, offer.adds),
+        }
     }
 }
 

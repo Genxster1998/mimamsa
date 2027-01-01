@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use crate::analysis::Analysis;
 use crate::app::{App, Front};
 use crate::board::Tool;
+use crate::procedures::{BootstrapRegression, Logistic, Necessity, Procedure, Regression, opening};
 use crate::project::Calculation;
 use crate::settings::View;
 use crate::tabs::Page;
@@ -44,6 +45,10 @@ pub(crate) enum Needs {
     Results,
     /// Results with segments.
     Segments,
+    /// Results that say something about each row.
+    Scores,
+    /// Rows of answers, in front or behind what is in front.
+    Rows,
     Undo,
     Redo,
 }
@@ -251,8 +256,27 @@ pub(crate) const MORE: Action = Action {
     ..PLAIN
 };
 
+/// The button for a method that works on data.
+const fn method<T: Procedure>() -> Action {
+    Action { icon: T::ICON, title: T::TITLE, also: T::ALSO, needs: Needs::Rows, runs: opening::<T>, ..PLAIN }
+}
+const REGRESSION: Action = method::<Regression>();
+const BOOTSTRAP_REGRESSION: Action = method::<BootstrapRegression>();
+const LOGISTIC: Action = method::<Logistic>();
+const NECESSITY: Action = method::<Necessity>();
+pub(crate) const ANALYZE: Action = Action { icon: "calculator", title: "Analyze data", needs: Needs::Rows, opens: &[&[&REGRESSION, &BOOTSTRAP_REGRESSION, &LOGISTIC], &[&NECESSITY]], ..PLAIN };
+
+/// The button for the method that works on data and has this command.
+pub(crate) fn action_for(command: &str) -> Option<&'static Action> {
+    let title = crate::procedures::offer(command)?.title;
+    ANALYZE.opens.iter().copied().flatten().copied().find(|a| a.title == title)
+}
+
 /// What made these results, to do it again.
 pub(crate) fn made_by(how: &Calculation) -> &'static Action {
+    if let Some(procedure) = &how.procedure {
+        return action_for(&procedure.name).unwrap_or(&ANALYZE);
+    }
     match &how.analysis {
         None if how.bootstrap.is_some() => &BOOTSTRAP,
         None => &ESTIMATE,
@@ -272,8 +296,14 @@ pub(crate) fn made_by(how: &Calculation) -> &'static Action {
 pub(crate) const EXPORT_RESULTS: Action =
     Action { icon: "file-up", title: "Export results", also: "save report excel html picture tables", needs: Needs::Results, runs: |_| dialog("export_results"), ..PLAIN };
 pub(crate) const RENAME_RESULTS: Action = Action { icon: "pencil", title: "Rename results", needs: Needs::Results, runs: |_| dialog("rename_results"), ..PLAIN };
-pub(crate) const ADD_SCORES: Action =
-    Action { icon: "between-vertical-end", title: "Add scores to the data", also: "latent variable construct scores", needs: Needs::Results, runs: |_| ("add_scores_to_data", json!({})), ..PLAIN };
+pub(crate) const ADD_SCORES: Action = Action {
+    icon: "between-vertical-end",
+    title: "Add scores to the data",
+    also: "latent variable construct scores predictions residuals probabilities",
+    needs: Needs::Scores,
+    runs: |_| ("add_scores_to_data", json!({})),
+    ..PLAIN
+};
 const RENAME_PROJECT: Action = Action { icon: "pencil", title: "Rename project", needs: Needs::Project, runs: |_| dialog("rename_project"), ..PLAIN };
 const DELETE_PROJECT: Action = Action { icon: "trash-2", title: "Delete project", also: "remove trash", needs: Needs::Project, runs: |_| dialog("delete_project"), ..PLAIN };
 const CLOSE_PROJECT: Action = Action { icon: "folder", title: "Close project", needs: Needs::Project, runs: |_| ("close_project", json!({})), ..PLAIN };
@@ -312,20 +342,21 @@ fn covariance_based(app: &App) -> bool {
 }
 
 /// The toolbar, in groups.
-pub(crate) const TOOLBAR: &[&[&Action]] = &[&[&NEW_PROJECT, &IMPORT, &EXPORT], &[&UNDO, &REDO], &[&FILTER, &SORT, &MAKE_GROUPS, &LABELS], &[&REVERSE, &RECODE, &COMBINE, &DUMMIES], &[&CORRELATIONS]];
+pub(crate) const TOOLBAR: &[&[&Action]] =
+    &[&[&NEW_PROJECT, &IMPORT, &EXPORT], &[&UNDO, &REDO], &[&FILTER, &SORT, &MAKE_GROUPS, &LABELS], &[&REVERSE, &RECODE, &COMBINE, &DUMMIES], &[&ANALYZE, &CORRELATIONS]];
 
 /// The same while a model is in front.
 pub(crate) const MODEL_TOOLBAR: &[&[&Action]] = &[
     &[&NEW_MODEL, &IMPORT, &EXPORT_MODEL],
     &[&UNDO, &REDO],
-    &[&ESTIMATE, &BOOTSTRAP, &MORE],
+    &[&ESTIMATE, &BOOTSTRAP, &MORE, &ANALYZE],
     &[&TOOL_SELECT, &TOOL_CONSTRUCT, &TOOL_CONNECT, &TOOL_COVARY, &TOOL_NOTE],
     &[&HIGHER_ORDER, &ARRANGE],
     ALIGNMENTS,
 ];
 
 /// While results are in front.
-pub(crate) const RESULTS_TOOLBAR: &[&[&Action]] = &[&[&NEW_MODEL, &IMPORT, &EXPORT_RESULTS], &[&UNDO, &REDO], &[&ESTIMATE, &BOOTSTRAP, &MORE], &[&ADD_SCORES, &ADD_SEGMENTS]];
+pub(crate) const RESULTS_TOOLBAR: &[&[&Action]] = &[&[&NEW_MODEL, &IMPORT, &EXPORT_RESULTS], &[&UNDO, &REDO], &[&ESTIMATE, &BOOTSTRAP, &MORE, &ANALYZE], &[&ADD_SCORES, &ADD_SEGMENTS]];
 pub(crate) const ALIGNMENTS: &[&Action] = &[&LEFTS, &CENTERS, &RIGHTS, &TOPS, &MIDDLES, &BOTTOMS, &ACROSS, &DOWN];
 
 /// Everything that can be searched for, the most usual first.
@@ -345,6 +376,10 @@ pub(crate) const ALL: &[&Action] = &[
     &TETRADS,
     &COMPONENTS,
     &BLINDFOLD,
+    &REGRESSION,
+    &BOOTSTRAP_REGRESSION,
+    &LOGISTIC,
+    &NECESSITY,
     &EXPORT,
     &EXPORT_MODEL,
     &EXPORT_RESULTS,
@@ -483,13 +518,17 @@ impl App {
         let calculated = || self.to_calculate(&None).and_then(|id| self.model(id)).ok().map(|m| &m.model);
         let pls = |m: &Model| m.kind == Kind::PlsSem;
         let segments = || self.binder().and_then(|b| self.result(b.result).ok()).is_some_and(|r| matches!(r.how.analysis, Some(Analysis::Fimix(_) | Analysis::Pos(_))));
+        let method = || self.result(self.binder()?.result).ok()?.how.procedure.as_ref()?.offer().ok();
+        let nothing_to_add = || method().is_some_and(|o| o.adds.is_empty());
         match action.needs {
             Needs::Undo if steps().0.is_none() => Some("There is nothing to undo."),
             Needs::Redo if steps().1.is_none() => Some("There is nothing to redo."),
             Needs::Project if self.project.is_none() => Some("Open a project first."),
             Needs::Data | Needs::Answers if self.tab().is_none() => Some("Open some data first."),
             Needs::Tab if self.front.is_none() => Some("Open some data or a model first."),
-            Needs::Results | Needs::Segments if self.binder().is_none() => Some("Open some results first."),
+            Needs::Results | Needs::Segments | Needs::Scores if self.binder().is_none() => Some("Open some results first."),
+            Needs::Scores if nothing_to_add() => Some(crate::procedures::NOTHING_TO_ADD),
+            Needs::Rows if self.to_analyze(&None).is_err() => Some("Open some data with rows of answers first."),
             Needs::Segments if !segments() => Some("These results have no segments. FIMIX-PLS and PLS-POS look for them."),
             Needs::PlsSem | Needs::Higher | Needs::Invariance if calculated().is_none() => Some("Open a model first."),
             Needs::PlsSem | Needs::Higher if !calculated().is_some_and(pls) => Some("This is only for PLS-SEM models."),
@@ -585,7 +624,7 @@ mod tests {
                 assert!(keys.insert(action.keys), "{} is there twice", action.keys);
             }
         }
-        let menus = MORE.opens.iter().copied().flatten();
+        let menus = MORE.opens.iter().chain(ANALYZE.opens).copied().flatten();
         for action in TOOLBAR.iter().chain(MODEL_TOOLBAR).chain(RESULTS_TOOLBAR).copied().flatten().filter(|a| a.opens.is_empty()).chain(menus) {
             assert!(ALL.iter().any(|a| a.title == action.title), "{} can't be searched for", action.title);
         }

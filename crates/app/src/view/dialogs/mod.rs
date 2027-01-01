@@ -7,6 +7,7 @@ mod derive;
 mod files;
 mod models;
 mod names;
+mod procedures;
 mod results;
 mod rows;
 mod settings;
@@ -21,6 +22,7 @@ use serde_json::{Value, json};
 
 use super::search::Search;
 use crate::app::{App, Dialog};
+use crate::procedures::offer_of;
 use crate::project::Document;
 
 pub(crate) use files::Pick;
@@ -46,6 +48,7 @@ pub(crate) struct Drafts {
     pub results: results::Drafts,
     analyses: HashMap<Dialog, analyses::Draft>,
     together: HashMap<Dialog, together::Draft>,
+    procedures: HashMap<Dialog, procedures::Draft>,
     rows: rows::Drafts,
     derive: derive::Drafts,
 }
@@ -94,7 +97,10 @@ impl App {
             Dialog::NewModel | Dialog::RenameModel | Dialog::ExportModel => self.prepare_model(dialog)?,
             Dialog::EstimatePls | Dialog::BootstrapPls | Dialog::EstimateCbsem | Dialog::BootstrapCbsem | Dialog::RenameResults | Dialog::ExportResults => self.prepare_results(dialog)?,
             _ if dialog.is_together() => self.prepare_together(dialog)?,
-            _ => self.prepare_analysis(dialog)?,
+            _ => match offer_of(dialog) {
+                Some(offer) => self.prepare_procedure(dialog, offer)?,
+                None => self.prepare_analysis(dialog)?,
+            },
         }
         Ok(())
     }
@@ -118,6 +124,7 @@ impl App {
                 Dialog::AddSegments => self.segments_dialog(ctx),
                 _ if dialog.is_analysis() => self.analysis_dialog(ctx, dialog),
                 _ if dialog.is_together() => self.together_dialog(ctx, dialog),
+                _ if offer_of(dialog).is_some() => self.procedure_dialog(ctx, dialog),
                 _ => self.data_dialog(ctx, dialog),
             }
         }

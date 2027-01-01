@@ -23,14 +23,17 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::analysis::Analysis;
 use crate::board::Checked;
+use crate::procedures::Stored;
 use crate::tabs::Which;
 
 const FILE: &str = "project.json";
 /// Versions of the app that need another kind of file count this up. Models
 /// came with 2, results with 3, constraints and results of CB-SEM with 4, and
-/// Gaussian copulas and all that builds on PLS-SEM with 5. A project without
-/// them is still written as before, so that older versions can open it.
-const FORMAT: u32 = 6;
+/// Gaussian copulas and all that builds on PLS-SEM with 5, other estimators
+/// and several groups of CB-SEM with 6, and methods that need no model with 7.
+/// A project without them is still written as before, so that older versions
+/// can open it.
+const FORMAT: u32 = 7;
 /// How many steps can be undone.
 const STEPS: usize = 200;
 
@@ -62,7 +65,8 @@ pub struct ResultSet {
     pub file: u64,
     /// Such as "Bootstrapping".
     pub method: String,
-    /// The model and data it is of. They may have been deleted.
+    /// The model and data it is of. They may have been deleted. There is no
+    /// model 0: that is what methods have that only work on data.
     pub model: u64,
     pub data: u64,
     /// When it was calculated, in seconds since 1970.
@@ -84,6 +88,9 @@ pub struct Calculation {
     /// What was worked out from the model, if not its own results.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub analysis: Option<Analysis>,
+    /// The method that worked on the data alone, if there is no model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub procedure: Option<Stored>,
     /// Which rows were chosen, and what that meant then.
     #[serde(default)]
     pub which: Which,
@@ -464,7 +471,8 @@ impl Project {
         // Who reads only older ones would take another estimator for maximum likelihood.
         let estimates = |r: &ResultSet| r.how.cbsem.as_ref().is_some_and(|cb| cb.estimator != Estimator::Ml) || r.how.analysis.as_ref().is_some_and(Analysis::is_covariance_based);
         new.format = match (new.results.is_empty(), new.models.is_empty()) {
-            _ if new.results.iter().any(estimates) => FORMAT,
+            _ if new.results.iter().any(|r| r.how.procedure.is_some()) => FORMAT,
+            _ if new.results.iter().any(estimates) => 6,
             _ if new.results.iter().any(builds_on) || new.models.iter().any(copula) => 5,
             _ if new.results.iter().any(|r| r.how.cbsem.is_some()) || new.models.iter().any(laid_down) => 4,
             (false, _) => 3,

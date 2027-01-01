@@ -76,6 +76,14 @@ pub fn t_both(t: f64, freedom: f64) -> f64 {
     if t.is_nan() { f64::NAN } else { beta(freedom * 0.5, 0.5, freedom / (freedom + t * t)) }
 }
 
+/// How likely an F value is at least this large if there is no effect.
+pub fn f_above(f: f64, first: f64, second: f64) -> f64 {
+    if f.is_nan() || !(first > 0.0 && second > 0.0) {
+        return f64::NAN;
+    }
+    if f.is_infinite() { 0.0 } else { beta(second * 0.5, first * 0.5, second / (second + first * f.max(0.0))) }
+}
+
 /// Below which t value this part of all is, if there is no effect.
 pub fn t_quantile(p: f64, freedom: f64) -> f64 {
     if p < 0.5 {
