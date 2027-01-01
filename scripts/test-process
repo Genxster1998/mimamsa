@@ -1,0 +1,71 @@
+#!/usr/bin/env Rscript
+# Writes what R says about mediation and moderation with regressions on
+# examples/simulated-survey.csv, for the tests in crates/stats to compare with.
+# Takes about half a minute.
+#
+# Needs R with sandwich and jsonlite.
+suppressPackageStartupMessages({ library(sandwich); library(jsonlite) })
+here <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))))
+raw <- read.csv(file.path(here, "..", "examples", "simulated-survey.csv"))
+into <- file.path(here, "..", "crates", "stats", "tests", "right", "process.json")
+blocks <- list(QUAL = paste0("QUAL", 1:4), PRICE = paste0("PRICE", 1:3), TRUST = paste0("TRUST", 1:3), SAT = paste0("SAT", 1:3), SWITCH = paste0("SWITCH", 1:3), LOY = paste0("LOY", 1:4), customer = "customer")
+
+scores <- function(names, others = character()) {
+  d <- raw[complete.cases(raw[, c(unlist(blocks[names]), others)]), ]
+  out <- as.data.frame(lapply(blocks[names], function(items) rowMeans(d[, items, drop = FALSE])))
+  for (o in others) out[[o]] <- d[[o]]
+  out
+}
+# What a regression says, and how R² grows with its last term.
+fit <- function(m, v = vcov(m)) {
+  s <- summary(m); se <- sqrt(diag(v)); t <- coef(m) / se; free <- df.residual(m)
+  list(b = unname(coef(m)), se = unname(se), p = unname(2 * pt(-abs(t), free)), r2 = s$r.squared, f = unname(s$fstatistic[1]))
+}
+adds <- function(m, term) { less <- update(m, as.formula(paste(". ~ . -", term))); list(r2 = summary(m)$r.squared - summary(less)$r.squared, f = anova(less, m)$F[2], p = anova(less, m)[["Pr(>F)"]][2]) }
+# The sum of some coefficients, each times a number.
+mix <- function(m, parts, v = vcov(m)) {
+  g <- setNames(rep(0, length(coef(m))), names(coef(m))); g[names(parts)] <- parts
+  b <- sum(g * coef(m)); se <- sqrt(as.numeric(t(g) %*% v %*% g)); free <- df.residual(m)
+  list(value = b, se = se, p = 2 * pt(-abs(b / se), free), low = b - qt(0.975, free) * se, high = b + qt(0.975, free) * se)
+}
+spots <- function(x) c(mean(x) - sd(x), mean(x), mean(x) + sd(x))
+
+# SWITCH changes how SAT leads to LOY, and age is held constant.
+d <- scores(c("QUAL", "PRICE", "TRUST", "SAT", "SWITCH", "LOY"), "age")
+effects <- function(d, at) {
+  trust <- lm(TRUST ~ QUAL + age, d); sat <- lm(SAT ~ QUAL + PRICE + TRUST + age, d); loy <- lm(LOY ~ SAT + TRUST + SWITCH + SAT:SWITCH + age, d)
+  a <- coef(trust)[["QUAL"]]; s <- coef(sat); l <- coef(loy); w <- l[["SAT"]] + l[["SAT:SWITCH"]] * at
+  # QUAL>SAT>LOY at three values, its index, all indirect effects of QUAL on LOY, and one that depends on nothing.
+  c(s[["QUAL"]] * w, s[["QUAL"]] * l[["SAT:SWITCH"]], a * s[["TRUST"]] * w[2] + a * l[["TRUST"]] + s[["QUAL"]] * w[2], a * s[["TRUST"]])
+}
+at <- spots(d$SWITCH); loy <- lm(LOY ~ SAT + TRUST + SWITCH + SAT:SWITCH + age, d)
+set.seed(1)
+drawn <- replicate(10000, effects(d[sample(nrow(d), replace = TRUE), ], at))
+side <- function(w) { m <- mix(loy, c(SAT = 1, "SAT:SWITCH" = w)); abs(m$value / m$se) - qt(0.975, df.residual(loy)) }
+grid <- seq(min(d$SWITCH) - 20, max(d$SWITCH) + 20, length.out = 4001); signs <- sapply(grid, side)
+turns <- sapply(which(diff(sign(signs)) != 0), function(i) uniroot(side, grid[i + 0:1], tol = 1e-12)$root)
+second <- list(n = nrow(d), at = at, trust = fit(lm(TRUST ~ QUAL + age, d)), sat = fit(lm(SAT ~ QUAL + PRICE + TRUST + age, d)),
+  loy = fit(lm(LOY ~ SAT + TRUST + SWITCH + I(SAT * SWITCH) + age, d)), adds = adds(loy, "SAT:SWITCH"), slopes = lapply(at, function(w) mix(loy, c(SAT = 1, "SAT:SWITCH" = w))),
+  turns = turns, low = min(d$SWITCH), high = max(d$SWITCH), effects = unname(effects(d, at)), deviations = unname(apply(drawn, 1, sd)),
+  bounds = unname(t(apply(drawn, 1, quantile, c(0.025, 0.975)))))
+
+# Two kinds of customers change how QUAL leads to TRUST, with robust standard errors.
+d <- scores(c("QUAL", "TRUST", "LOY", "customer"))
+two <- range(d$customer) - mean(d$customer)
+d[] <- lapply(d, function(x) x - mean(x))
+trust <- lm(TRUST ~ QUAL + customer + I(QUAL * customer), d); loy <- lm(LOY ~ TRUST + QUAL, d); v <- vcovHC(trust, type = "HC3")
+slopes <- lapply(two, function(w) mix(trust, c(QUAL = 1, "I(QUAL * customer)" = w), v))
+b <- coef(loy)[["TRUST"]]
+first <- list(trust = fit(trust, v), loy = fit(loy, vcovHC(loy, type = "HC3")), adds = adds(trust, "I(QUAL * customer)")$r2, slopes = slopes,
+  indirect = b * sapply(slopes, `[[`, "value"), index = b * coef(trust)[["I(QUAL * customer)"]], total = b * coef(trust)[["QUAL"]] + coef(loy)[["QUAL"]])
+
+# PRICE and SWITCH together change how QUAL leads to SAT.
+d <- scores(c("QUAL", "PRICE", "SWITCH", "SAT", "LOY")); d <- as.data.frame(scale(d))
+sat <- lm(SAT ~ QUAL + PRICE + SWITCH + I(QUAL * PRICE) + I(QUAL * SWITCH) + I(PRICE * SWITCH) + I(QUAL * PRICE * SWITCH), d); loy <- lm(LOY ~ SAT, d)
+at <- function(x) unname(quantile(x, c(0.16, 0.5, 0.84)))
+places <- expand.grid(switch = at(d$SWITCH), price = at(d$PRICE))
+slopes <- lapply(seq_len(9), function(i) with(places[i, ], mix(sat, c(QUAL = 1, "I(QUAL * PRICE)" = price, "I(QUAL * SWITCH)" = switch, "I(QUAL * PRICE * SWITCH)" = price * switch))))
+three <- list(sat = fit(sat), price = places$price, switch = places$switch, slopes = slopes, adds = adds(sat, "I(QUAL * PRICE * SWITCH)"),
+  index = coef(loy)[["SAT"]] * coef(sat)[["I(QUAL * PRICE * SWITCH)"]])
+
+write_json(list(second = second, first = first, three = three), into, digits = NA, auto_unbox = TRUE, pretty = TRUE)

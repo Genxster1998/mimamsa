@@ -3,7 +3,7 @@
 
 use mimamsa_data::{Gaps, count, grouped};
 use mimamsa_model::Measurement;
-use mimamsa_stats::{Bootstrap, Fimix, Permutation, Pls, Pos, Predict, Units};
+use mimamsa_stats::{Bootstrap, Fimix, Interval, Metric, Permutation, Pls, Pos, Predict, Probe, Process, Robust, Units};
 use mimamsa_ui::{self as ui, Status, space};
 use serde_json::{Value, json};
 
@@ -14,7 +14,7 @@ use crate::app::{App, Dialog};
 use crate::project::{ModelSet, ResultSet};
 use crate::tabs::Which;
 use crate::view::actions::{self, Action};
-use crate::view::fields::{number_field, typed_number};
+use crate::view::fields::{number_field, pick_variables, typed_number};
 use crate::view::pages::gaps_name;
 
 /// What is filled in in one of them.
@@ -43,6 +43,7 @@ pub(crate) struct Draft {
     depth: String,
     keep: Option<u32>,
     distance: u32,
+    process: Process,
     name: String,
     /// The constructs that one of higher order stands for.
     parts: Vec<String>,
@@ -66,6 +67,7 @@ pub(super) fn window_of(analysis: &Analysis) -> Dialog {
         Analysis::Tetrads => Dialog::TestTetrads,
         Analysis::Components { .. } => Dialog::FindComponents,
         Analysis::Blindfold { .. } => Dialog::BlindfoldPls,
+        Analysis::Process(_) => Dialog::AnalyzePaths,
         Analysis::Groups { .. } => Dialog::CompareCbsemGroups,
         Analysis::Invariance { .. } => Dialog::TestInvariance,
         Analysis::Fit { .. } => Dialog::CompareCbsemModels,
@@ -86,6 +88,10 @@ fn words(dialog: Dialog) -> (&'static Action, &'static str) {
         Dialog::PosSegments => (&actions::POS, "Forms segments so that the model explains as much as possible in each. FIMIX-PLS helps to choose how many."),
         Dialog::TestTetrads => (&actions::TETRADS, "Whether constructs with four or more indicators can be reflective, or whether formative fits better."),
         Dialog::FindComponents => (&actions::COMPONENTS, "What the indicators measure, without the model: how many things, and which indicators belong together."),
+        Dialog::AnalyzePaths => (
+            &actions::PROCESS,
+            "Regressions for each construct of the model, as in Hayes's PROCESS. Shows what goes through mediators and how it depends on moderators. Constructs are the means of their indicators.",
+        ),
         _ => (&actions::BLINDFOLD, "Stone and Geisser's Q², to compare with older studies. PLSpredict has replaced it."),
     }
 }
@@ -168,6 +174,7 @@ impl App {
             Some(Analysis::Pos(p)) => (seed, d.depth, d.pos) = (p.seed, p.depth.map_or_else(String::new, |n| n.to_string()), p),
             Some(Analysis::Components { keep }) => d.keep = keep,
             Some(Analysis::Blindfold { distance }) => d.distance = distance,
+            Some(Analysis::Process(p)) => d.process = p,
             // Those of CB-SEM have windows of their own.
             Some(Analysis::Tetrads | Analysis::Groups { .. } | Analysis::Invariance { .. } | Analysis::Fit { .. }) | None => {}
         }
@@ -193,19 +200,25 @@ impl App {
             let lacks = app.main_settings(ui, dialog, &set, &mut d);
             let rows = set.data.filter(|d| app.set(*d).is_ok_and(|d| !d.is_matrix()));
             let two = matches!(dialog, Dialog::PermuteGroups | Dialog::CompareGroups);
+            // Its regressions only use rows with all answers, and have no weights to find.
+            let regressions = dialog == Dialog::AnalyzePaths;
             if let Some(data) = rows {
                 if !two {
                     ui::setting_row(ui, "Rows", Some("All of them, a group, or those that the filter leaves."), |ui| choose_rows(app, ui, "analysis", data, &mut d.which));
                 }
-                let about = "Mean replacement uses all rows. Casewise deletion leaves out rows that lack an answer to any indicator of the model.";
-                choice(ui, "Missing answers", about, &mut d.pls.missing, &Gaps::ALL, gaps_name);
+                if !regressions {
+                    let about = "Mean replacement uses all rows. Casewise deletion leaves out rows that lack an answer to any indicator of the model.";
+                    choice(ui, "Missing answers", about, &mut d.pls.missing, &Gaps::ALL, gaps_name);
+                }
             }
             let variables = rows.map(|id| app.numeric(id)).unwrap_or_default();
             ui.add_space(space::S);
             if dialog != Dialog::FindComponents {
                 ui::fold(ui, &format!("more-{dialog:?}"), "More settings", |ui| {
                     fine_settings(ui, dialog, &mut d);
-                    more(ui, &mut d.pls, two, &variables);
+                    if !regressions {
+                        more(ui, &mut d.pls, two, &variables);
+                    }
                 });
             }
             let ready = match lacks {
@@ -213,7 +226,9 @@ impl App {
                 Some(lacks) => Err(lacks),
                 None => asked(dialog, &d).map(|(command, own)| {
                     let mut all = which_arguments(&d.which, json!({ "model": set.name }));
-                    add(&mut all, json!(d.pls));
+                    if !regressions {
+                        add(&mut all, json!(d.pls));
+                    }
                     add(&mut all, own);
                     (command, arguments(all))
                 }),
@@ -330,6 +345,37 @@ impl App {
                 }
                 d.keep = chosen.then_some(keep);
                 None
+            }
+            Dialog::AnalyzePaths => {
+                let variables = set.data.filter(|d| self.set(*d).is_ok_and(|d| !d.is_matrix())).map(|id| self.numeric(id));
+                let own: Vec<&String> = set.model.constructs.iter().flat_map(|c| &c.indicators).map(|i| &i.name).collect();
+                d.process.controls.retain(|c| !own.contains(&c) && variables.iter().flatten().any(|v| v.variable.name == *c));
+                if let Some(variables) = &variables {
+                    ui::setting_row(ui, "Control variables", Some("Held constant in every regression, such as age or income. They aren't in the model."), |ui| {
+                        let id = ui.scope_id().with("controls");
+                        pick_variables(ui, id, "Control variables", ui::width::INPUT_SM, variables, &mut d.process.controls, |v| !own.contains(&&v.name));
+                    });
+                }
+                let about = "Mean-centred scores make the coefficient of a moderated path its effect at the moderator's mean. Conditional and indirect effects only change with standardized ones.";
+                choice(ui, "Units", about, &mut d.process.metric, &Metric::ALL, Metric::name);
+                choice(
+                    ui,
+                    "Standard errors",
+                    "Robust ones are also right if the residuals spread unevenly. HC3 is the best choice for most samples.",
+                    &mut d.process.errors,
+                    &Robust::ALL,
+                    Robust::name,
+                );
+                if !set.model.moderations.is_empty() {
+                    choice(ui, "Values of moderators", "For which the effects are worked out. Percentiles suit skewed moderators.", &mut d.process.probe, &Probe::ALL, Probe::name);
+                }
+                ui::setting_row(ui, "Samples", Some("For the intervals of indirect effects. 10,000 for what you publish."), |ui| {
+                    ui.add(ui::Number::new(&mut d.bootstrap.samples).range(100..=100_000).step(1000.0).width(ui::width::NUM_MD).name("Samples"));
+                });
+                match variables {
+                    None => Some("This needs data with rows of answers.".into()),
+                    Some(_) => explained.is_empty().then(|| "No path leads to any construct.".into()),
+                }
             }
             _ => {
                 ui::setting_row(ui, "Omission distance", Some("Every so many answers, one is taken out. The number of rows must not be divisible by it."), |ui| {
@@ -529,6 +575,15 @@ fn fine_settings(ui: &mut egui::Ui, dialog: Dialog, d: &mut Draft) {
             ui::setting_toggle(ui, &mut d.pos.weighted, "Segments count by their size", Some("Otherwise small segments count as much as large ones."));
             ui::setting_toggle(ui, &mut d.pos.first, "Sort everyone in at first", Some("Begins with the segment that fits each person best, and goes on one by one from there."));
         }
+        Dialog::AnalyzePaths => {
+            choice(ui, "Confidence intervals", "Of what is bootstrapped. Percentile is the usual choice. Studentized takes about 50 times as long.", &mut d.bootstrap.interval, &Interval::ALL, |i| {
+                match i {
+                    Interval::BiasCorrected => "Bias-corrected (BCa)",
+                    other => other.name(),
+                }
+            });
+            test(ui, &mut d.bootstrap.one_tailed, &mut d.bootstrap.level);
+        }
         Dialog::TestTetrads => {
             ui::setting_row(ui, "Test", None, |ui| {
                 ui::segmented(ui, "Test", &mut d.bootstrap.one_tailed, &[(false, "Two-tailed"), (true, "One-tailed")]);
@@ -580,6 +635,11 @@ fn asked(dialog: Dialog, d: &Draft) -> Result<(&'static str, Value), String> {
             ("pos_segments", json!(Pos { seed, depth, ..d.pos.clone() }))
         }
         Dialog::TestTetrads => ("test_tetrads", json!({ "samples": d.bootstrap.samples, "level": d.bootstrap.level, "one_tailed": d.bootstrap.one_tailed, "seed": seed })),
+        Dialog::AnalyzePaths => {
+            let mut all = json!(d.process);
+            add(&mut all, json!(Bootstrap { seed, ..d.bootstrap.clone() }));
+            ("analyze_paths", all)
+        }
         Dialog::FindComponents => ("find_components", json!({ "components": d.keep })),
         _ => ("blindfold_pls", json!({ "distance": d.distance })),
     })

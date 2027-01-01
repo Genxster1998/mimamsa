@@ -301,6 +301,11 @@ pub fn regress(data: &Data, rows: &Rows, how: &Regression, progress: &Progress) 
     Ok((out, table))
 }
 
+/// The same with variables that were read already, the dependent one first.
+pub(crate) fn fitted(how: &Regression, table: &Table) -> Result<Linear, String> {
+    Ok(describe(&Estimated::new(how, table)?, table, how))
+}
+
 /// What a regression predicts for each row that is used, and what is left.
 pub fn predictions(data: &Data, rows: &Rows, how: &Regression, progress: &Progress) -> Result<(Table, [Vec<f64>; 2]), String> {
     let table = read(data, rows, how, progress)?;

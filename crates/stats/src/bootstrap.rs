@@ -116,6 +116,10 @@ pub enum Part {
     IndirectStandardized,
     SpecificStandardized,
     SlopesStandardized,
+    /// Of PROCESS: indirect effects for some values of moderators, and how
+    /// much they change with these.
+    Conditional,
+    Index,
 }
 
 /// What the samples say about one result.

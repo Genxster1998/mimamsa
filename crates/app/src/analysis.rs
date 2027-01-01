@@ -5,11 +5,14 @@
 use std::hash::{BuildHasher, Hasher};
 use std::sync::Arc;
 
-use mimamsa_data::{Condition, Data, Group, Progress, Rows, describe_all};
+use mimamsa_data::{Condition, Data, Group, Progress, Rows, describe_all, matching};
 use mimamsa_model::{Kind, Model, Param};
-use mimamsa_report::{About, Report, blindfold_report, components_report, fimix_report, ipma_report, multigroup_report, permutation_report, pos_report, predict_report, tetrads_report, versus_report};
+use mimamsa_report::{
+    About, Report, blindfold_report, components_report, fimix_report, ipma_report, multigroup_report, permutation_report, pos_report, predict_report, process_report, tetrads_report, versus_report,
+};
 use mimamsa_stats::{
-    Alike, Bootstrap, Estimate, Fimix, Mat, Permutation, Plan, Pls, Pos, Predict, Sample, Units, blindfold, components, estimate, fimix, ipma, multigroup, permute, pos, predict, predict_both, tetrads,
+    Alike, Bootstrap, Estimate, Fimix, Mat, Permutation, Plan, Pls, Pos, Predict, Process, Sample, Units, blindfold, components, estimate, fimix, ipma, multigroup, permute, pos, predict,
+    predict_both, process, tetrads,
 };
 use serde::{Deserialize, Serialize};
 
@@ -59,6 +62,8 @@ pub enum Analysis {
     Blindfold {
         distance: u32,
     },
+    /// Mediation and moderation with regressions, which are bootstrapped.
+    Process(Process),
     /// Two or more groups in one model, which share some of its numbers.
     Groups {
         groups: Vec<Group>,
@@ -95,6 +100,7 @@ impl Analysis {
             Self::Tetrads => "Tetrad analysis",
             Self::Components { .. } => "Principal components",
             Self::Blindfold { .. } => "Blindfolding",
+            Self::Process(_) => "Mediation and moderation",
             Self::Groups { .. } => "Multigroup CB-SEM",
             Self::Invariance { .. } => "Measurement invariance",
             Self::Fit { .. } => "Comparison of fit",
@@ -253,6 +259,12 @@ pub(crate) fn work_out(about: &About, model: &Model, method: &Method, source: &S
                 Ok(multigroup_report(about, model, plan, both, pls, &names, &settings, &found))
             }
         };
+    }
+    if let Analysis::Process(settings) = analysis {
+        let Source::Rows(data) = source else { return Err(MATRIX.into()) };
+        let (drawn, rows) = (bootstrap(), matching(data, &how.conditions, progress)?);
+        let found = process(model, plan, data, &rows, settings, &drawn, seed(drawn.seed), progress)?;
+        return Ok(process_report(about, model, plan, settings, &drawn, &found));
     }
     let sample = sampled(&method.variables, source, how, progress)?;
     progress.check()?;

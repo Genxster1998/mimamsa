@@ -2,7 +2,7 @@
 
 use mimamsa_data::{Gaps, count, grouped, short};
 use mimamsa_model::Model;
-use mimamsa_stats::{Bootstrap, Bootstrapped, Part, Pls, Sample, Tested, Units};
+use mimamsa_stats::{Bootstrap, Bootstrapped, Part, Plan, Pls, Sample, Tested, Units};
 
 use crate::{Cell, Chart, Column, Mark, Marks, Report, Row, Rule, Section, Table};
 
@@ -144,15 +144,35 @@ pub(crate) fn findings(about: &About, method: &str, title: String, notes: Vec<St
     Report { format: 3, title, ..finished(about, &Model::default(), method, notes, Marks::default(), sections) }
 }
 
-/// The settings of such results.
+/// The settings of results that come from rows with all answers.
 pub(crate) fn settings(about: &About, rows: usize, all: Vec<(&str, String)>) -> Section {
     let mut s = section(DETAILS, "Settings", "What was calculated, and how.");
-    let mut lines = vec![("Data", about.data_name.clone())];
+    let model = Some(&about.model_name).filter(|m| !m.is_empty());
+    let mut lines: Vec<_> = model.map(|m| ("Model", m.clone())).into_iter().chain([("Data", about.data_name.clone())]).collect();
     lines.extend(about.group.iter().map(|group| ("Rows", group.clone())));
     lines.push(("Rows", grouped(rows)));
     lines.extend(all);
     s.tables.push(table("Settings", "Setting", vec![Column::new("Value")], lines.into_iter().map(|(name, value)| Row { name: name.into(), cells: vec![Cell::text(value)] }).collect()));
     s
+}
+
+/// Where the numbers of paths belong on the picture of a model: its paths, then
+/// its moderators.
+pub(crate) fn on_paths(model: &Model, plan: &Plan, of: impl Fn(usize, usize) -> f64) -> Vec<Option<f64>> {
+    let node = |name: &str| plan.names.iter().position(|n| n == name);
+    let some = |from: Option<usize>, to: &str| from.zip(node(to)).map(|(from, to)| of(from, to)).filter(|v| v.is_finite());
+    let paths = model.paths.iter().map(|p| some(node(&p.from), &p.to));
+    let products = model.moderations.iter().map(|m| {
+        let mut wanted: Vec<Option<usize>> = m.factors().map(|f| node(f)).collect();
+        wanted.sort_unstable();
+        let product = plan.products.iter().position(|p| {
+            let mut factors: Vec<Option<usize>> = p.factors.iter().copied().map(Some).collect();
+            factors.sort_unstable();
+            factors == wanted
+        });
+        some(product.map(|p| p + plan.constructs()), &m.to)
+    });
+    paths.chain(products).collect()
 }
 
 /// What to know about rows that lack an answer.

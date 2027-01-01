@@ -6,7 +6,7 @@ use std::time::SystemTime;
 use mimamsa_data::{Column, Condition, Data, Matrix, Progress, Rows, Scale, Variable, matching};
 use mimamsa_model::{Kind, Model, Point};
 use mimamsa_report::{About, Chosen, Report, bootstrap_report, cb_bootstrap_report, cbsem_report, pls_report};
-use mimamsa_stats::{Layout, Plan, Sample, Units, bootstrap, bootstrap_cb, estimate, estimate_cb, factor_scores, fit, scores};
+use mimamsa_stats::{Layout, Plan, Sample, Units, bootstrap, bootstrap_cb, estimate, estimate_cb, factor_scores, fit, mean_scores, scores};
 use mimamsa_ui::GridState;
 use serde::Serialize;
 
@@ -309,6 +309,7 @@ impl App {
             return Err(procedures::NOTHING_TO_ADD.into());
         }
         let model = self.report_of(result)?.model.clone();
+        let means = matches!(set.how.analysis, Some(Analysis::Process(_)));
         // Scores are those of the model itself, whatever was worked out from it.
         let set = ResultSet { how: Calculation { analysis: None, ..set.how }, ..set };
         let task = if of_data.is_some() { None } else { Some(Task::new(&model, None, &set.how)?) };
@@ -317,6 +318,10 @@ impl App {
         let cells = data.rows * task.as_ref().map_or(20, |t| t.variables().len()) * 2;
         let work = move |progress: &Progress| {
             let (new, columns) = match &task {
+                Some(Task::Pls(plan)) if means => {
+                    let (table, all) = mean_scores(plan, &data, &matching(&data, &set.how.conditions, progress)?, progress)?;
+                    as_variables(&data, &table.used, plan.names.iter().zip(all), &format!("From {}", set.name), progress)?
+                }
                 Some(task) => scored(&data, task, &set, progress)?,
                 None => procedures::additions(&data, &set, progress)?,
             };

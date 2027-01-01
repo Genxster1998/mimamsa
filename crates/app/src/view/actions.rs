@@ -236,6 +236,13 @@ pub(crate) const TETRADS: Action =
 pub(crate) const COMPONENTS: Action =
     Action { icon: "boxes", title: "Principal components (PCA)", also: "factor analysis eigenvalues scree plot dimensions", needs: Needs::Calculated, runs: |_| dialog("find_components"), ..PLAIN };
 pub(crate) const BLINDFOLD: Action = Action { icon: "eye-off", title: "Blindfolding", also: "q2 stone geisser redundancy omission distance", runs: |_| dialog("blindfold_pls"), ..METHOD };
+pub(crate) const PROCESS: Action = Action {
+    icon: "split",
+    title: "Mediation and moderation (PROCESS)",
+    also: "hayes regression conditional indirect effects moderated mediation index johnson neyman interaction",
+    runs: |_| dialog("analyze_paths"),
+    ..METHOD
+};
 pub(crate) const HIGHER_ORDER: Action = Action {
     icon: "layers-2",
     title: "Add a higher-order construct",
@@ -252,7 +259,7 @@ pub(crate) const MORE: Action = Action {
     icon: "flask-conical",
     title: "More calculations",
     needs: Needs::Calculated,
-    opens: &[&[&PREDICT, &COMPARE_MODELS], &[&PERMUTE, &INVARIANCE, &MULTIGROUP], &[&IMPORTANCE], &[&FIMIX, &POS], &[&TETRADS, &COMPONENTS, &BLINDFOLD], &[&TWO_STAGES]],
+    opens: &[&[&PREDICT, &COMPARE_MODELS], &[&PERMUTE, &INVARIANCE, &MULTIGROUP], &[&IMPORTANCE], &[&FIMIX, &POS], &[&PROCESS], &[&TETRADS, &COMPONENTS, &BLINDFOLD], &[&TWO_STAGES]],
     ..PLAIN
 };
 
@@ -291,6 +298,7 @@ pub(crate) fn made_by(how: &Calculation) -> &'static Action {
         Some(Analysis::Tetrads) => &TETRADS,
         Some(Analysis::Components { .. }) => &COMPONENTS,
         Some(Analysis::Blindfold { .. }) => &BLINDFOLD,
+        Some(Analysis::Process(_)) => &PROCESS,
     }
 }
 pub(crate) const EXPORT_RESULTS: Action =
@@ -376,6 +384,7 @@ pub(crate) const ALL: &[&Action] = &[
     &TETRADS,
     &COMPONENTS,
     &BLINDFOLD,
+    &PROCESS,
     &REGRESSION,
     &BOOTSTRAP_REGRESSION,
     &LOGISTIC,

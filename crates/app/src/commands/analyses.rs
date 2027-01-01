@@ -2,7 +2,7 @@
 
 use mimamsa_data::Group;
 use mimamsa_model::Param;
-use mimamsa_stats::{Alike, Bootstrap, CbSem, Fimix, Permutation, Pls, Pos, Predict};
+use mimamsa_stats::{Alike, Bootstrap, CbSem, Fimix, Permutation, Pls, Pos, Predict, Process};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -104,6 +104,17 @@ pub(super) fn list() -> Vec<Command> {
             |app, a: Run<BlindfoldPls>| a.start(app, |own| Analysis::Blindfold { distance: own.distance }),
         ),
         Command::long(
+            "analyze_paths",
+            "Calculate mediation and moderation (PROCESS)",
+            Effect::Changes,
+            "Works out a PLS-SEM model with ordinary regressions instead, as Hayes's PROCESS does, for any model that is drawn and not just for templates. Each construct is the mean of its indicators. Gives coefficients with standard errors, what moderation adds to R², how strong a moderated path is while the moderator is low or high and from where on it is significant (Johnson-Neyman), and bootstrapped indirect effects, conditional indirect effects and the index of moderated mediation. For mediation draw the ways over the mediators as paths, and for moderation use `add_moderators`. `controls` holds other variables constant. `add_scores_to_data` then saves the means.",
+            |app, a: AnalyzePaths| {
+                let model = app.to_calculate(&a.model)?;
+                let how = Calculation { bootstrap: Some(a.bootstrap), analysis: Some(Analysis::Process(a.process)), which: a.which, ..Calculation::default() };
+                app.calculate(model, a.name, how, results_status)
+            },
+        ),
+        Command::long(
             "test_invariance",
             "Test measurement invariance",
             Effect::Changes,
@@ -160,6 +171,23 @@ impl<T> Run<T> {
         let how = Calculation { pls: self.pls, bootstrap, analysis: Some(analysis(self.own)), which: self.which, ..Calculation::default() };
         app.calculate(model, self.name, how, results_status)
     }
+}
+
+/// Regressions have no weights to find, so this one doesn't need what PLS-SEM does.
+#[derive(Deserialize, JsonSchema)]
+struct AnalyzePaths {
+    /// The model. The one in front, if left out, or the one that the results in front are of.
+    #[serde(default)]
+    model: Option<String>,
+    /// What to call the results. The model and the method, if left out.
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(flatten)]
+    which: Which,
+    #[serde(flatten)]
+    process: Process,
+    #[serde(flatten)]
+    bootstrap: Bootstrap,
 }
 
 /// The same for those that build on CB-SEM.

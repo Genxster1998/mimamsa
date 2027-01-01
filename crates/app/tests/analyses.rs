@@ -241,3 +241,40 @@ fn a_person_finds_all_methods_in_a_menu() {
     run.long("estimate_pls", json!({}));
     assert_eq!(shown(&mut run)["section"], "Model");
 }
+
+#[test]
+fn paths_are_worked_out_with_regressions() {
+    let mut run = Run::example();
+    run.ask("open_model", json!({ "model": "Loyalty" }));
+    run.ask("add_moderators", json!({ "moderations": [{ "from": "SAT", "to": "LOY", "moderators": ["SWITCH"] }] }));
+    let done = patient(&mut run, "analyze_paths", json!({ "samples": 200, "seed": 3, "metric": "mean_centred", "errors": "hc3" }));
+    assert_eq!((&done["name"], &done["method"]), (&json!("Loyalty, Mediation and moderation"), &json!("Mediation and moderation")));
+    let all = titles(&done);
+    for title in ["Coefficients", "Model summary", "Moderated paths", "Regions of significance", "Indirect effects", "Conditional indirect effects", "Index of moderated mediation", "Total effects"] {
+        assert!(all.contains(&title), "{title} is missing in {all:?}");
+    }
+    // At the moderator's mean, the effect is the coefficient of mean-centred scores.
+    let whole = run.number(None, ["Coefficients", "LOY", "SAT", "Coefficient"]);
+    near(run.number(None, ["Moderated paths", "SAT → LOY by SWITCH", "SWITCH at its mean", "Effect"]), whole, 1e-9);
+    // The index is the product of the path before and that of the interaction.
+    let first = run.number(None, ["Coefficients", "SAT", "QUAL", "Coefficient"]);
+    let product = run.number(None, ["Coefficients", "LOY", "SAT × SWITCH", "Coefficient"]);
+    near(run.number(None, ["Index of moderated mediation", "Index of moderated mediation", "QUAL → SAT → LOY, by SAT × SWITCH", "Original sample (O)"]), first * product, 1e-9);
+
+    // The scores are the means of the indicators.
+    let added = run.long("add_scores_to_data", json!({}));
+    let named = added["variables"][0]["name"].as_str().unwrap().to_string();
+    let construct = named.trim_end_matches(" score").to_string();
+    let model = run.ask("read_model", json!({ "model": "Loyalty" }));
+    let of = model["constructs"].as_array().unwrap().iter().find(|c| c["name"] == construct.as_str()).unwrap();
+    let items: Vec<String> = of["indicators"].as_array().unwrap().iter().map(|i| i.as_str().or(i["variable"].as_str()).unwrap().to_string()).collect();
+    let mut asked = items.clone();
+    asked.push(named);
+    let read = run.ask("read_data", json!({ "variables": asked, "rows": 3 }));
+    let values: Vec<f64> = read["rows"][0]["values"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    near(values[..items.len()].iter().sum::<f64>() / items.len() as f64, values[items.len()], 1e-9);
+
+    assert!(run.fails("analyze_paths", json!({ "model": "Loyalty", "controls": ["SAT1"] })).contains("SAT1 is in the model already"));
+    run.ask("copy_model", json!({ "model": "Loyalty", "name": "Theory", "kind": "cb_sem" }));
+    assert!(run.fails("analyze_paths", json!({ "model": "Theory" })).contains("is a CB-SEM model"));
+}

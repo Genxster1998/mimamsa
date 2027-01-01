@@ -63,6 +63,7 @@ pub enum Dialog {
     TestTetrads,
     FindComponents,
     BlindfoldPls,
+    AnalyzePaths,
     TestInvariance,
     CompareCbsemGroups,
     CompareCbsemModels,
@@ -104,6 +105,7 @@ impl Dialog {
                 | Self::TestTetrads
                 | Self::FindComponents
                 | Self::BlindfoldPls
+                | Self::AnalyzePaths
         )
     }
 

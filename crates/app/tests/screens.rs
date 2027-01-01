@@ -391,6 +391,26 @@ const SCREENS: &[Screen] = &[
         run(h, "blindfold_pls", json!({}));
         run(h, "open_results", json!({ "section": "Cross-validated redundancy" }));
     }),
+    ("paths with regressions", |h| {
+        paths_analyzed(h);
+        run(h, "open_results", json!({ "section": "Coefficients" }));
+    }),
+    ("moderated paths", |h| {
+        paths_analyzed(h);
+        run(h, "open_results", json!({ "section": "Moderated paths", "page": "Charts" }));
+    }),
+    ("regions of significance", |h| {
+        paths_analyzed(h);
+        run(h, "open_results", json!({ "section": "Regions of significance", "page": "Charts" }));
+    }),
+    ("moderated mediation", |h| {
+        paths_analyzed(h);
+        run(h, "open_results", json!({ "section": "Conditional indirect effects" }));
+    }),
+    ("picture of paths", |h| {
+        paths_analyzed(h);
+        run(h, "open_results", json!({ "section": "Model" }));
+    }),
     ("sample size", |h| section(h, "Sample size", None)),
     ("endogeneity", |h| {
         copula(h);
@@ -452,6 +472,12 @@ const SCREENS: &[Screen] = &[
     ("test tetrads", |h| of_model(h, "test_tetrads")),
     ("find components", |h| of_model(h, "find_components")),
     ("blindfold", |h| of_model(h, "blindfold_pls")),
+    ("analyze paths", |h| {
+        model(h);
+        run(h, "add_moderators", json!({ "moderations": [{ "from": "SAT", "to": "LOY", "moderators": ["SWITCH"] }] }));
+        run(h, "open_dialog", json!({ "dialog": "analyze_paths" }));
+        press(h, "More settings");
+    }),
     ("regress", |h| {
         example(h);
         run(h, "select_variables", json!({ "variables": ["SAT1", "TRUST1"] }));
@@ -638,6 +664,13 @@ fn picked(h: &mut Headless, parts: Value) {
 fn of_model(h: &mut Headless, name: &str) {
     model(h);
     run(h, "open_dialog", json!({ "dialog": name }));
+}
+
+/// The example's model with a moderator, worked out with regressions.
+fn paths_analyzed(h: &mut Headless) {
+    model(h);
+    run(h, "add_moderators", json!({ "moderations": [{ "from": "SAT", "to": "LOY", "moderators": ["SWITCH"] }] }));
+    run(h, "analyze_paths", json!({ "samples": 500, "seed": 1 }));
 }
 
 /// The results of the example's model.

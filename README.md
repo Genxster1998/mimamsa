@@ -50,6 +50,9 @@ Other methods are still missing.
 - **Bootstrap both:** percentile, bias-corrected or studentized intervals, and
   the Bollen-Stine test for CB-SEM. 10,000 samples of a survey of 500 take about
   a second.
+- **Mediation and moderation with regressions,** as with PROCESS, for any model you
+  draw: conditional and indirect effects, regions of significance
+  (Johnson-Neyman) and the index of moderated mediation, all bootstrapped.
 - **Analyze data without a model:** linear regression with robust standard errors,
   categories and checks of the residuals, regression bootstrapping, logistic
   regression with ROC curves, and necessary conditions (NCA) with bottleneck

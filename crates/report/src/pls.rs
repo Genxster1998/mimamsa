@@ -5,7 +5,7 @@ use mimamsa_data::{count, grouped};
 use mimamsa_model::{Measurement, Model};
 use mimamsa_stats::{Bootstrap, Bootstrapped, Estimate, Fit, Mat, Part, Plan, Pls, Sample, Tested, Units, normality, scores};
 
-use crate::parts::{About, Judged, LARGE, QUALITY, RESULTS, algorithm, bars, details, drawing, finished, indicators, mark, missing, power_of_ten, row, section, table};
+use crate::parts::{About, Judged, LARGE, QUALITY, RESULTS, algorithm, bars, details, drawing, finished, indicators, mark, missing, on_paths, power_of_ten, row, section, table};
 use crate::{Cell, Chart, Column, Mark, Marks, Report, Row, Rule, Section, Table};
 
 /// Everything that tables are made from.
@@ -90,20 +90,7 @@ impl Made<'_> {
 
     /// Where the numbers of paths belong on the picture of the model.
     pub fn on_paths(&self, of: impl Fn(usize, usize) -> f64) -> Vec<Option<f64>> {
-        let node = |name: &str| self.plan.names.iter().position(|n| n == name);
-        let some = |from: Option<usize>, to: &str| from.zip(node(to)).map(|(from, to)| of(from, to)).filter(|v| v.is_finite());
-        let paths = self.model.paths.iter().map(|p| some(node(&p.from), &p.to));
-        let products = self.model.moderations.iter().map(|m| {
-            let mut wanted: Vec<Option<usize>> = m.factors().map(|f| node(f)).collect();
-            wanted.sort_unstable();
-            let product = self.plan.products.iter().position(|p| {
-                let mut factors: Vec<Option<usize>> = p.factors.iter().copied().map(Some).collect();
-                factors.sort_unstable();
-                factors == wanted
-            });
-            some(product.map(|p| p + self.plan.constructs()), &m.to)
-        });
-        paths.chain(products).collect()
+        on_paths(self.model, self.plan, of)
     }
 }
 
