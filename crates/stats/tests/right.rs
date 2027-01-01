@@ -6,7 +6,7 @@ mod common;
 use common::{model, right, same, survey};
 use mimamsa_data::{Data, Gaps, Progress, Rows};
 use mimamsa_model::Model;
-use mimamsa_stats::{Bootstrap, Bootstrapped, Estimate, Interval, Mat, Part, Plan, Pls, Sample, Scheme, Units, bootstrap, estimate, fit, scores};
+use mimamsa_stats::{Bootstrap, Bootstrapped, Estimate, Interval, Mat, Part, Plan, Pls, Sample, Scheme, StartingWeight, Units, bootstrap, estimate, fit, scores};
 use serde_json::Value;
 
 struct Done {
@@ -150,6 +150,97 @@ fn products_are_estimated_in_two_stages() {
         assert!((high - low - 2.0 * product * d.e.deviations[4]).abs() < 1e-9 && ((low + high) / 2.0 - middle).abs() < 1e-9);
         assert!((middle - b - product * d.e.means[4]).abs() < 1e-9);
     }
+}
+
+#[test]
+fn starting_weights_only_turn_constructs_around() {
+    let start = |of: &[(&str, &str, f64)]| of.iter().map(|(c, i, weight)| StartingWeight { construct: c.to_string(), indicator: i.to_string(), weight: *weight }).collect::<Vec<_>>();
+    let m = model(&["PRICE"]);
+    for scheme in [Scheme::Path, Scheme::Factor, Scheme::Gsca] {
+        let usual = run(&m, Pls { scheme, ..exact() });
+        // One indicator of loyalty decides, and as if it were worded the other way round.
+        let alone = start(&[("LOY", "LOY1", 0.0), ("LOY", "LOY2", -1.0), ("LOY", "LOY3", 0.0), ("LOY", "LOY4", 0.0)]);
+        let turned = run(&m, Pls { scheme, starting_weights: alone, ..exact() });
+        let sign = |c: usize| if usual.plan.names[c] == "LOY" { -1.0 } else { 1.0 };
+        for c in 0..usual.plan.constructs() {
+            let same = |a: &[f64], b: &[f64], by: &dyn Fn(usize) -> f64| {
+                a.iter().zip(b).enumerate().for_each(|(i, (a, b))| assert!((a * by(i) - b).abs() < 1e-7, "{scheme:?}, {}: {a} and {b}", usual.plan.names[c]))
+            };
+            same(&usual.e.weights[c], &turned.e.weights[c], &|_| sign(c));
+            same(&usual.e.loadings[c], &turned.e.loadings[c], &|_| sign(c));
+            same(&usual.e.paths[c], &turned.e.paths[c], &|i| sign(c) * sign(usual.plan.before[c][i]));
+            assert!(usual.e.r2[c].is_nan() || (usual.e.r2[c] - turned.e.r2[c]).abs() < 1e-7);
+        }
+    }
+    // Without any rounds, they stay what they were.
+    let sums = run(&m, Pls { iterations: 0, starting_weights: start(&[("LOY", "LOY1", 3.0), ("SAT", "SAT3", 0.0)]), ..Pls::default() });
+    let of = |name: &str| sums.e.weights[sums.plan.names.iter().position(|n| n == name).unwrap()].clone();
+    let (loyalty, satisfaction) = (of("LOY"), of("SAT"));
+    assert!((loyalty[0] / loyalty[1] - 3.0).abs() < 1e-12 && (loyalty[1] - loyalty[3]).abs() < 1e-12);
+    assert!(satisfaction[2] == 0.0 && (satisfaction[0] - satisfaction[1]).abs() < 1e-12);
+}
+
+#[test]
+fn an_index_says_how_much_an_indirect_effect_changes() {
+    let mut two = model(&[]);
+    two.moderate("SAT", "LOY", &["SWITCH".into()]).unwrap();
+    let mut three = two.clone();
+    three.connect("PRICE", "LOY").unwrap();
+    for by in [vec!["PRICE"], vec!["PRICE", "SWITCH"]] {
+        three.moderate("SAT", "LOY", &by.iter().map(|b| b.to_string()).collect::<Vec<_>>()).unwrap();
+    }
+    // The product of the two moderators came with that of all three.
+    for units in [Units::Standardized, Units::MeanCentered, Units::Unstandardized] {
+        for (m, indices, moderators) in [(&two, 1, 1), (&three, 7, 2)] {
+            let d = run(m, Pls { units, ..exact() });
+            let (plan, e) = (&d.plan, &d.e);
+            let way = |names: &[&str]| plan.chains.iter().position(|c| c.iter().map(|n| plan.node(*n)).eq(names.iter().copied())).unwrap();
+            let of = way(&["QUAL", "SAT", "LOY"]);
+            let at = plan.conditional.iter().position(|c| c.chain == of).unwrap();
+            let (way, effects) = (&plan.conditional[at], &e.conditional[at]);
+            assert_eq!((way.moderators.len(), effects.len()), (moderators, 3usize.pow(moderators as u32)));
+            // The effect where moderators are held, by the same order as theirs.
+            let effect = |off: &[f64]| effects[way.mixes.iter().position(|m| m == off).unwrap()];
+            if moderators == 1 {
+                // What R gives for the paths, put together by hand.
+                let (a, b, product) = (e.path(plan, 0, 3), e.path(plan, 3, 5), e.path(plan, 6, 5));
+                let index = plan.indices.iter().position(|i| i.chain == of).unwrap();
+                assert!((e.indices[index] - a * product).abs() < 1e-12);
+                assert!((effect(&[1.0]) - a * (b + product * (e.means[4] + e.deviations[4]))).abs() < 1e-12);
+            }
+            let own: Vec<usize> = (0..plan.indices.len()).filter(|i| plan.indices[*i].chain == of).collect();
+            assert_eq!(own.len(), indices, "{:?}", plan.indices);
+            for i in own {
+                let index = &plan.indices[i];
+                let place = |c: usize| way.moderators.iter().position(|m| *m == c).unwrap();
+                let mut off = vec![0.0; moderators];
+                index.held.iter().for_each(|(m, by)| off[place(*m)] = *by);
+                // By differences of the effect: of first order, or of second for two at once.
+                let (mut all, mut unit) = (vec![(off, 1.0)], 1.0);
+                for by in &index.by {
+                    unit *= 2.0 * e.deviations[*by];
+                    all = all
+                        .into_iter()
+                        .flat_map(|(off, sign)| [-1.0, 1.0].map(|to| (off.iter().enumerate().map(|(i, o)| if i == place(*by) { to } else { *o }).collect::<Vec<_>>(), sign * to)))
+                        .collect();
+                }
+                let rise = all.iter().map(|(off, sign)| sign * effect(off)).sum::<f64>() / unit;
+                assert!((rise - e.indices[i]).abs() < 1e-9, "{units:?}, {index:?}: {rise} and {}", e.indices[i]);
+            }
+        }
+    }
+    // Where more than one path on a way is moderated, no single number says it.
+    let mut both = two.clone();
+    both.moderate("QUAL", "SAT", &["SWITCH".into()]).unwrap();
+    let d = run(&both, exact());
+    let chain = |c: &usize| d.plan.chains[*c].len();
+    assert!(d.plan.indices.iter().all(|i| d.plan.chains[i.chain][..] != [0, 3, 5]) && d.plan.conditional.iter().any(|c| chain(&c.chain) == 3));
+    // The bootstrap tests all of them, and the moderation is real.
+    let d = run(&two, Pls::default());
+    let b = drawn(&d, &Bootstrap { samples: 300, ..Bootstrap::default() });
+    let index = b.part(Part::Index).unwrap();
+    assert_eq!((index.len(), b.part(Part::Conditional).unwrap().len()), (d.plan.indices.len(), 3 * d.plan.conditional.len()));
+    assert!(index.iter().zip(&d.plan.indices).filter(|(_, i)| d.plan.chains[i.chain][0] == 0).all(|(t, _)| t.original < 0.0 && t.interval[1] < 0.0), "{index:?}");
 }
 
 #[test]

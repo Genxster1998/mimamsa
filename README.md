@@ -18,18 +18,20 @@ methods of SPSS and Stata.
 - **Describe it:** scales, labels, missing values, statistics, charts and
   correlations.
 - **Prepare it:** groups, and new variables that are reversed, recoded,
-  combined or made into dummies. Changes to a project can be undone.
+  combined, calculated with a fixed number or made into dummies. Changes to a project can be undone.
 - **Export it** as CSV.
 - **Draw models** for PLS-SEM and CB-SEM: drag variables onto the canvas, connect
   constructs, and add moderators and quadratic effects. Constructs can be
   reflective or formative. The app lists what is still missing, and arranges the
   model tidily.
 - **Calculate PLS-SEM:** PLS and consistent PLS, with path, factor or PCA
-  weighting, or generalized structured component analysis (GSCA) instead. It gives direct, indirect and total effects, simple slopes,
-  reliability, AVE, HTMT, Fornell-Larcker, VIF, R², f² and model fit, in
-  SmartPLS's colours.
+  weighting, or generalized structured component analysis (GSCA) instead. It gives
+  direct, indirect and total effects, simple slopes, conditional indirect effects
+  and the index of moderated mediation, reliability, AVE, HTMT, Fornell-Larcker,
+  congruence, VIF, R², f² and model fit, in SmartPLS's colours.
 - **Predict:** PLSpredict and CVPAT say how well a model predicts people it wasn't
-  estimated from, and which of two models is the better one.
+  estimated from, and which of two models is the better one. Constructs are
+  predicted from their earliest or their direct antecedents.
 - **Compare groups:** permutation test with measurement invariance (MICOM), and
   multigroup analysis (PLS-MGA, parametric and Welch-Satterthwaite).
 - **Find segments** that nobody knew of, with FIMIX-PLS and PLS-POS, and save them

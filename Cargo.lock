@@ -2587,6 +2587,7 @@ dependencies = [
  "mimamsa-ui",
  "png 0.18.1",
  "pollster 0.4.0",
+ "rayon",
  "resvg",
  "rfd",
  "rmcp",

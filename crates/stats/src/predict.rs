@@ -8,10 +8,32 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::chance::{Random, t_both};
-use crate::matrix::{Cholesky, Mat};
+use crate::matrix::Cholesky;
 use crate::plan::Plan;
 use crate::pls::{Known, Pls, Units, lines, solve};
 use crate::sample::{BLOCK, Line, Moments, Sample};
+
+/// What a construct is predicted from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Antecedents {
+    /// Only the constructs that no path leads to. Those in between are predicted themselves, and that goes on from one to the next. The usual choice.
+    #[default]
+    Earliest,
+    /// The actual scores of the constructs right before it, also if paths lead to these. This says more about each single part of the model.
+    Direct,
+}
+
+impl Antecedents {
+    pub const ALL: [Self; 2] = [Self::Earliest, Self::Direct];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Earliest => "Earliest antecedents",
+            Self::Direct => "Direct antecedents",
+        }
+    }
+}
 
 /// How predictions are tested.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -23,13 +45,15 @@ pub struct Predict {
     /// How often this is done, each time with other parts.
     #[schemars(range(min = 1, max = 100))]
     pub repeats: u32,
+    /// What each construct is predicted from.
+    pub antecedents: Antecedents,
     /// The same seed makes the same parts. Left out, a new one is chosen and noted in the results.
     pub seed: Option<u64>,
 }
 
 impl Default for Predict {
     fn default() -> Self {
-        Self { folds: 10, repeats: 10, seed: None }
+        Self { folds: 10, repeats: 10, antecedents: Antecedents::Earliest, seed: None }
     }
 }
 
@@ -102,8 +126,8 @@ struct Trained {
     /// What a construct's score adds to each of its indicators.
     steps: Vec<Vec<f64>>,
     /// The benchmark: for each indicator that is predicted, an intercept and
-    /// what each of `Task::causes` adds.
-    linear: Option<Mat>,
+    /// what each of its construct's `Task::causes` adds.
+    linear: Option<Vec<Vec<f64>>>,
 }
 
 /// What is predicted from what.
@@ -112,17 +136,25 @@ struct Task<'a> {
     sample: &'a Sample,
     /// The indicators that are predicted, and their constructs.
     goals: Vec<(usize, usize, usize)>,
-    /// The indicators of the constructs that nothing leads to.
-    causes: Vec<usize>,
+    /// For each construct, the indicators of those that it is predicted from.
+    causes: Vec<Vec<usize>>,
+    from: Antecedents,
 }
 
 impl<'a> Task<'a> {
-    fn new(plan: &'a Plan, sample: &'a Sample) -> Self {
+    fn new(plan: &'a Plan, sample: &'a Sample, from: Antecedents) -> Self {
         let goals = plan.order.iter().filter(|c| plan.is_explained(**c)).flat_map(|c| plan.items[*c].iter().enumerate().map(|(i, v)| (*v, *c, i))).collect();
-        let mut causes: Vec<usize> = (0..plan.constructs()).filter(|c| !plan.is_explained(*c)).flat_map(|c| plan.items[c].clone()).collect();
-        causes.sort_unstable();
-        causes.dedup();
-        Self { plan, sample, goals, causes }
+        let of = |constructs: Vec<usize>| {
+            let mut items: Vec<usize> = constructs.into_iter().flat_map(|c| plan.items[c].clone()).collect();
+            items.sort_unstable();
+            items.dedup();
+            items
+        };
+        let causes = (0..plan.constructs()).map(|c| match from {
+            Antecedents::Earliest => of((0..plan.constructs()).filter(|c| !plan.is_explained(*c)).collect()),
+            Antecedents::Direct => of(plan.plain_before(c)),
+        });
+        Self { plan, sample, goals, causes: causes.collect(), from }
     }
 
     fn train(&self, how: &Pls, held: &[u16], fold: u16, all: &Moments, left: &Moments) -> Result<Trained, String> {
@@ -136,15 +168,18 @@ impl<'a> Task<'a> {
         let e = solve(self.plan, how, &known, &second, false)?;
         let lines = lines(self.plan, Units::Standardized, &e.weights, &known).0;
         let steps = self.plan.items.iter().zip(&e.loadings).map(|(items, loadings)| items.iter().zip(loadings).map(|(v, l)| l * deviations[*v]).collect()).collect();
-        let linear = Cholesky::new(&covariances.pick(&self.causes, &self.causes)).map(|solver| {
-            let mut out = Mat::zeros(self.goals.len(), self.causes.len() + 1);
-            for (row, (goal, ..)) in self.goals.iter().enumerate() {
-                let b = solver.solve(&self.causes.iter().map(|c| covariances[(*c, *goal)]).collect::<Vec<_>>());
-                out[(row, 0)] = means[*goal] - b.iter().zip(&self.causes).map(|(b, c)| b * means[*c]).sum::<f64>();
-                out.row_mut(row)[1..].copy_from_slice(&b);
+        // Indicators with the same causes stand one after the other.
+        let mut solver: Option<(&[usize], Cholesky)> = None;
+        let linear = self.goals.iter().map(|(goal, construct, _)| {
+            let causes = self.causes[*construct].as_slice();
+            if solver.as_ref().is_none_or(|(of, _)| *of != causes) {
+                solver = Some((causes, Cholesky::new(&covariances.pick(causes, causes))?));
             }
-            out
+            let b = solver.as_ref()?.1.solve(&causes.iter().map(|c| covariances[(*c, *goal)]).collect::<Vec<_>>());
+            let start = means[*goal] - b.iter().zip(causes).map(|(b, c)| b * means[*c]).sum::<f64>();
+            Some([&[start], &b[..]].concat())
         });
+        let linear = linear.collect();
         Ok(Trained { means, lines, paths: e.paths, intercepts: e.intercepts, steps, linear })
     }
 }
@@ -163,12 +198,14 @@ impl Trained {
     fn miss(&self, task: &Task, answers: &[f64], nodes: &mut [f64], out: &mut Missed) {
         let (plan, own) = (task.plan, &task.sample.deviations);
         let count = plan.constructs();
-        // Constructs that are explained are only known by what leads to them.
+        // Constructs that are explained are only known by what leads to them,
+        // unless those right before each one count.
         for &c in &plan.order {
             let actual = self.lines[c].shift + self.lines[c].parts.iter().map(|(v, w)| w * answers[*v]).sum::<f64>();
             out.actual[c] = actual;
             nodes[c] = if plan.is_explained(c) {
-                let value = |node: usize| if node < count { nodes[node] } else { plan.products[node - count].factors.iter().map(|f| nodes[*f]).product() };
+                let known: &[f64] = if task.from == Antecedents::Direct { &out.actual } else { &*nodes };
+                let value = |node: usize| if node < count { known[node] } else { plan.products[node - count].factors.iter().map(|f| known[*f]).product() };
                 self.intercepts[c] + plan.before[c].iter().zip(&self.paths[c]).map(|(b, p)| p * value(*b)).sum::<f64>()
             } else {
                 actual
@@ -179,8 +216,8 @@ impl Trained {
             out.pls[at] = own[v] * (answers[v] - self.means[v] - self.steps[c][i] * nodes[c]);
             out.mean[at] = own[v] * (answers[v] - self.means[v]);
             out.lm[at] = self.linear.as_ref().map_or(f64::NAN, |b| {
-                let b = b.row(at);
-                own[v] * (answers[v] - b[0] - task.causes.iter().zip(&b[1..]).map(|(c, b)| b * answers[*c]).sum::<f64>())
+                let b = &b[at];
+                own[v] * (answers[v] - b[0] - task.causes[c].iter().zip(&b[1..]).map(|(c, b)| b * answers[*c]).sum::<f64>())
             });
         }
     }
@@ -259,8 +296,8 @@ fn parts(rows: usize, settings: &Predict, seed: u64) -> Vec<Vec<u16>> {
 }
 
 impl<'a> Tested<'a> {
-    fn new(plan: &'a Plan, sample: &'a Sample, how: &Pls, held: &[Vec<u16>], folds: usize, progress: &Progress) -> Result<Self, String> {
-        let task = Task::new(plan, sample);
+    fn new(plan: &'a Plan, sample: &'a Sample, how: &Pls, held: &[Vec<u16>], settings: &Predict, progress: &Progress) -> Result<Self, String> {
+        let (task, folds) = (Task::new(plan, sample, settings.antecedents), settings.folds.clamp(2, 1000) as usize);
         if task.goals.is_empty() {
             return Err("No path leads to any construct, so there is nothing to predict.".into());
         }
@@ -328,7 +365,7 @@ pub fn predict(plan: &Plan, sample: &Sample, how: &Pls, settings: &Predict, seed
     let held = parts(sample.cases, settings, seed);
     let folds = settings.folds.clamp(2, 1000) as usize;
     progress.begin(held.len() as u64 + 1);
-    let tested = Tested::new(plan, sample, how, &held, folds, progress)?;
+    let tested = Tested::new(plan, sample, how, &held, settings, progress)?;
     let task = &tested.task;
     let constructs: Vec<usize> = plan.order.iter().copied().filter(|c| plan.is_explained(*c)).collect();
     let (goals, count, repeats) = (task.goals.len(), constructs.len(), held.len() as f64);
@@ -436,9 +473,8 @@ pub fn predict_both(plans: [&Plan; 2], sample: &Sample, variables: &[String], ho
         return Err("The two models can't be compared: they need at least one construct that paths lead to, with the same name and the same indicators in both.".into());
     }
     let held = parts(sample.cases, settings, seed);
-    let folds = settings.folds.clamp(2, 1000) as usize;
     progress.begin(held.len() as u64 * 2 + 1);
-    let both = [Tested::new(&a, sample, how, &held, folds, progress)?, Tested::new(&b, sample, how, &held, folds, progress)?];
+    let both = [Tested::new(&a, sample, how, &held, settings, progress)?, Tested::new(&b, sample, how, &held, settings, progress)?];
     let of: [Vec<usize>; 2] = [shared.iter().map(|s| s.0).collect(), shared.iter().map(|s| s.1).collect()];
     let repeats = held.len() as f64;
     let one = |out: &mut Tally, row: usize, answers: &[f64]| {

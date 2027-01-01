@@ -249,12 +249,18 @@ impl Data {
         Ok(Made { variable, column })
     }
 
-    /// Makes one variable from several.
-    pub fn combined(&self, variables: &[usize], how: Combine, with_gaps: bool, name: Option<&str>) -> Result<Made, String> {
+    /// Makes one variable from several, or from one and a fixed number, which
+    /// comes after the variables.
+    pub fn combined(&self, variables: &[usize], number: Option<f64>, how: Combine, with_gaps: bool, name: Option<&str>) -> Result<Made, String> {
         let names: Vec<&str> = variables.iter().map(|&v| self.variables[v].name.as_str()).collect();
         self.find_numbers(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>())?;
-        if variables.len() < 2 {
-            return Err("Choose at least two variables to combine.".into());
+        match number {
+            None if variables.len() < 2 => return Err("Choose at least two variables to combine, or one and a fixed number.".into()),
+            Some(_) if variables.is_empty() => return Err("Choose at least one variable.".into()),
+            Some(_) if how == Combine::Average => return Err("An average is only made of variables. Leave the fixed number out.".into()),
+            Some(n) if !n.is_finite() => return Err("The fixed number has to be a number.".into()),
+            Some(0.0) if how == Combine::Quotient => return Err("Nothing can be divided by 0.".into()),
+            _ => {}
         }
         if with_gaps && !matches!(how, Combine::Sum | Combine::Average) {
             return Err("Only a sum or an average can be made where some of the answers are missing.".into());
@@ -288,15 +294,24 @@ impl Data {
                     *v = f64::NAN;
                 } else if how == Combine::Average {
                     *v /= if with_gaps { f64::from(found) } else { answers.len() as f64 };
+                } else if let Some(number) = number {
+                    *v = match how {
+                        Combine::Sum | Combine::Average => *v + number,
+                        Combine::Difference => *v - number,
+                        Combine::Product => *v * number,
+                        Combine::Quotient => *v / number,
+                    };
                 }
             }
         });
+        let fixed = number.map(|n| if n < 0.0 { format!("({})", short(n)) } else { short(n) });
+        let all: Vec<&str> = names.iter().copied().chain(fixed.as_deref()).collect();
         let made = match how {
             Combine::Average => format!("Average of {}", all_listed(&names)),
-            Combine::Sum => names.join(" + "),
-            Combine::Difference => names.join(" − "),
-            Combine::Product => names.join(" × "),
-            Combine::Quotient => names.join(" ÷ "),
+            Combine::Sum => all.join(" + "),
+            Combine::Difference => all.join(" − "),
+            Combine::Product => all.join(" × "),
+            Combine::Quotient => all.join(" ÷ "),
         };
         let made = if with_gaps { format!("{made}, of the answers there are") } else { made };
         let name = self.new_name(name, &how.name_for(&names))?;
@@ -485,7 +500,7 @@ mod tests {
     #[test]
     fn variables_are_combined() {
         let d = sample();
-        let make = |how, with_gaps| back(&d.combined(&[0, 1], how, with_gaps, None).unwrap());
+        let make = |how, with_gaps| back(&d.combined(&[0, 1], None, how, with_gaps, None).unwrap());
         assert_eq!(make(Combine::Sum, false), [Some(5.0), None, Some(5.0), None, None]);
         assert_eq!(make(Combine::Sum, true), [Some(5.0), Some(2.0), Some(5.0), None, Some(2.0)]);
         assert_eq!(make(Combine::Average, false), [Some(2.5), None, Some(2.5), None, None]);
@@ -493,10 +508,18 @@ mod tests {
         assert_eq!(make(Combine::Difference, false), [Some(-3.0), None, Some(5.0), None, None]);
         assert_eq!(make(Combine::Product, false), [Some(4.0), None, Some(0.0), None, None]);
         assert_eq!(make(Combine::Quotient, false), [Some(0.25), None, None, None, None]);
-        let made = d.combined(&[0, 1], Combine::Average, false, None).unwrap().variable;
+        let made = d.combined(&[0, 1], None, Combine::Average, false, None).unwrap().variable;
         assert_eq!((made.name.as_str(), made.made.as_str()), ("q_average", "Average of q1 and q2"));
-        assert!(d.combined(&[0], Combine::Sum, false, None).is_err() && d.combined(&[0, 2], Combine::Sum, false, None).is_err());
-        assert!(d.combined(&[0, 1], Combine::Product, true, None).is_err());
+        assert!(d.combined(&[0], None, Combine::Sum, false, None).is_err() && d.combined(&[0, 2], None, Combine::Sum, false, None).is_err());
+        assert!(d.combined(&[0, 1], None, Combine::Product, true, None).is_err());
+        // With a fixed number.
+        let fixed = |variables: &[usize], number, how, with_gaps| d.combined(variables, Some(number), how, with_gaps, None);
+        let first = back(&fixed(&[0], 10.0, Combine::Product, false).unwrap());
+        assert_eq!(first, [Some(10.0), Some(20.0), Some(50.0), None, None]);
+        assert_eq!(back(&fixed(&[0, 1], -1.0, Combine::Sum, true).unwrap()), [Some(4.0), Some(1.0), Some(4.0), None, Some(1.0)]);
+        assert_eq!(back(&fixed(&[0, 1], 2.0, Combine::Quotient, false).unwrap())[0], Some(0.125));
+        assert_eq!(fixed(&[0], -2.5, Combine::Difference, false).unwrap().variable.made, "q1 − (-2.5)");
+        assert!(fixed(&[0], 0.0, Combine::Quotient, false).is_err() && fixed(&[0], 1.0, Combine::Average, false).is_err() && fixed(&[], 1.0, Combine::Sum, false).is_err());
     }
 
     #[test]

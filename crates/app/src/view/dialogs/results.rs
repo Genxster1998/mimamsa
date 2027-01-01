@@ -3,7 +3,7 @@
 
 use mimamsa_data::Gaps;
 use mimamsa_model::{Kind, Measurement, Model, Problem};
-use mimamsa_stats::{Bootstrap, CbSem, Estimator, Interval, Means, Pls, Products, Scale, Scheme, Start, Units};
+use mimamsa_stats::{Bootstrap, CbSem, Estimator, Interval, Means, Pls, Products, Scale, Scheme, Start, StartingWeight, Units};
 use mimamsa_ui::{self as ui, Status, space};
 use serde_json::{Value, json};
 
@@ -115,7 +115,7 @@ impl App {
             }
             let variables = rows.map(|id| app.numeric(id)).unwrap_or_default();
             let d_ref = &mut d;
-            let mut all = |ui: &mut egui::Ui| if covariance_based { more_cbsem(ui, &mut d_ref.cbsem, &set.model) } else { more(ui, &mut d_ref.pls, true, &variables) };
+            let mut all = |ui: &mut egui::Ui| if covariance_based { more_cbsem(ui, &mut d_ref.cbsem, &set.model) } else { more(ui, &mut d_ref.pls, &set.model, true, &variables) };
             if bootstrap {
                 ui.add_space(space::S);
                 ui::fold(ui, "bootstrap-more", "More settings", all);
@@ -279,14 +279,14 @@ pub(super) fn typed_seed(text: &str) -> Result<Option<u64>, String> {
 }
 
 /// What few people change. Not every method lets scores have other units.
-pub(super) fn more(ui: &mut egui::Ui, pls: &mut Pls, units: bool, variables: &[Kept]) {
+pub(super) fn more(ui: &mut egui::Ui, pls: &mut Pls, model: &Model, units: bool, variables: &[Kept]) {
     // Consistent PLS only knows how to correct weights of PLS-SEM.
     let schemes: Vec<Scheme> = Scheme::ALL.into_iter().filter(|s| *s != Scheme::Gsca || !pls.consistent).collect();
     choice(ui, "Weighting scheme", "How connected constructs shape each other's weights. Path is the usual choice.", &mut pls.scheme, &schemes, Scheme::name);
     if units {
         choice(ui, "Scores", "What paths and effects are measured in. Loadings and quality criteria are always standardized.", &mut pls.units, &Units::ALL, Units::name);
     }
-    ui::setting_row(ui, "Most iterations", Some("With 0, all indicators of a construct weigh the same (sum scores)."), |ui| {
+    ui::setting_row(ui, "Most iterations", Some("With 0, indicators keep the weights they start with (sum scores)."), |ui| {
         ui.add(ui::Number::new(&mut pls.iterations).range(0..=100_000).step(100.0).width(ui::width::NUM_MD).name("Most iterations"));
     });
     stop_at(ui, "Stop at a change below", &mut pls.stop, 1..=12, "The algorithm stops once the weights change by less than this.");
@@ -303,6 +303,48 @@ pub(super) fn more(ui: &mut egui::Ui, pls: &mut Pls, units: bool, variables: &[K
     }
     if pls.consistent {
         ui::setting_toggle(ui, &mut pls.connect_all, "Connect all constructs for the weights", Some("Can make consistent PLS steadier. The paths that are estimated stay those of the model."));
+    }
+    starting_weights(ui, pls, model);
+}
+
+/// What indicators weigh before the algorithm begins.
+fn starting_weights(ui: &mut egui::Ui, pls: &mut Pls, model: &Model) {
+    // Those of another model, or of indicators that are gone.
+    let several = || model.constructs.iter().filter(|c| c.indicators.len() > 1);
+    let all = || several().flat_map(|c| c.indicators.iter().map(|i| (c.name.as_str(), i.name.as_str())));
+    pls.starting_weights.retain(|s| all().any(|(c, i)| (c, i) == (s.construct.as_str(), s.indicator.as_str())));
+    if several().next().is_none() {
+        return;
+    }
+    let mut own = !pls.starting_weights.is_empty();
+    let about = "All 1 is the usual choice. With others, results only differ in their signs: a construct points in the direction of the indicators that count at the start.";
+    let changed = ui::setting_row(ui, "Starting weights", Some(about), |ui| ui::segmented(ui, "Starting weights", &mut own, &[(false, "All 1"), (true, "My own")]));
+    if changed {
+        let one = |(construct, indicator): (&str, &str)| StartingWeight { construct: construct.into(), indicator: indicator.into(), weight: 1.0 };
+        pls.starting_weights = if own { all().map(one).collect() } else { Vec::new() };
+    }
+    if !own {
+        return;
+    }
+    for construct in several() {
+        ui::group_title(ui, construct.name.clone(), None);
+        for indicator in &construct.indicators {
+            let name = &indicator.name;
+            let at = |s: &StartingWeight| s.construct == construct.name && s.indicator == *name;
+            if !pls.starting_weights.iter().any(at) {
+                pls.starting_weights.push(StartingWeight { construct: construct.name.clone(), indicator: name.clone(), weight: 1.0 });
+            }
+            let mut alone = false;
+            ui::setting_row(ui, name, None, |ui| {
+                alone = ui::row_icon(ui, "target", &format!("Start {} with {name} alone", construct.name)).clicked();
+                if let Some(s) = pls.starting_weights.iter_mut().find(|s| at(s)) {
+                    ui.add(ui::Number::new(&mut s.weight).range(-100.0..=100.0).step(1.0).width(ui::width::NUM_MD).name(format!("Starting weight of {name} for {}", construct.name)));
+                }
+            });
+            if alone {
+                pls.starting_weights.iter_mut().filter(|s| s.construct == construct.name).for_each(|s| s.weight = if s.indicator == *name { 1.0 } else { 0.0 });
+            }
+        }
     }
 }
 

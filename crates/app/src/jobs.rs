@@ -6,7 +6,7 @@
 
 use std::collections::VecDeque;
 use std::marker::PhantomData;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, LazyLock, mpsc};
 use std::time::Instant;
 
 use mimamsa_data::Progress;
@@ -18,6 +18,10 @@ use crate::app::App;
 
 /// Work on fewer cells than this is done at once.
 const SMALL: usize = 300_000;
+
+/// The threads that jobs beside the window share. What the window does itself
+/// has others: it would wait for as long as a job keeps all threads busy.
+static BESIDE: LazyLock<Option<rayon::ThreadPool>> = LazyLock::new(|| rayon::ThreadPoolBuilder::new().thread_name(|i| format!("job {i}")).build().ok());
 
 /// How many outcomes are kept for whoever asks for them later.
 const KEPT: usize = 8;
@@ -165,7 +169,10 @@ impl App {
             .name(title.clone())
             .spawn(move || {
                 // A job that breaks down must not leave others waiting for it.
-                let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&inside)));
+                let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &*BESIDE {
+                    Some(threads) => threads.install(|| work(&inside)),
+                    None => work(&inside),
+                }));
                 let end =
                     done.unwrap_or_else(|_| Err("Something went wrong inside Mimamsa. Your data is unchanged.".into())).map(|t| Box::new(move |app: &mut App| then(app, t).and_then(written)) as End);
                 let _ = send.send(end);
@@ -226,4 +233,37 @@ impl App {
 pub(crate) fn wake(ctx: &egui::Context) {
     ctx.request_repaint();
     ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::RequestPaintWhileHidden);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use rayon::prelude::*;
+
+    use super::*;
+    use crate::settings::Home;
+
+    #[test]
+    fn a_long_job_does_not_hold_up_a_short_one() {
+        let mut app = App::new(&egui::Context::default(), Home::passing());
+        let over = Arc::new(AtomicBool::new(false));
+        let busy = |over: &AtomicBool| {
+            let start = Instant::now();
+            while !over.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(20) {
+                std::hint::spin_loop();
+            }
+        };
+        // It has more to do than there are threads, and none of it ends soon.
+        let (all, until) = (rayon::current_num_threads() * 4, over.clone());
+        let long = app.start("Long", SMALL + 1, move |_| Ok((0..all).into_par_iter().map(|_| busy(&until)).count()), |_, count| Ok(count)).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let start = Instant::now();
+        let short = app.start("Short", 1, |_| Ok((0..10_000_u64).into_par_iter().sum::<u64>()), |_, sum| Ok(sum)).unwrap();
+        assert_eq!(app.jobs.outcome(short.job).unwrap().unwrap()["result"], json!(49_995_000));
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+        over.store(true, Ordering::Relaxed);
+        assert!(app.wait_for(long.job, Duration::from_secs(30)).unwrap().is_ok());
+    }
 }

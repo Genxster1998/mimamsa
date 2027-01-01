@@ -34,6 +34,8 @@ fn all(m: &Made, has: &dyn Fn(Part) -> bool) -> Vec<Compare> {
         (Part::Indirect, RESULTS, "Total indirect effects", "From and to", places(true)),
         (Part::Total, RESULTS, "Total effects", "From and to", places(false)),
         (Part::Slopes, RESULTS, "Simple slopes", "Path", every(slopes)),
+        (Part::Conditional, RESULTS, "Conditional indirect effects", "Way", every(m.conditional().into_iter().map(|(name, _)| name).collect())),
+        (Part::Index, RESULTS, "Index of moderated mediation", "Way", every(m.indices())),
         (Part::Loadings, RESULTS, "Outer loadings", "Indicator", every(m.arms())),
         (Part::Weights, RESULTS, "Outer weights", "Indicator", every(m.arms())),
         (Part::R2, QUALITY, "R-square", "Construct", every(explained.clone())),
@@ -43,7 +45,8 @@ fn all(m: &Made, has: &dyn Fn(Part) -> bool) -> Vec<Compare> {
         (Part::Alpha, QUALITY, "Cronbach's alpha", "Construct", every(plan.names.clone())),
         (Part::RhoA, QUALITY, "Composite reliability (rho_a)", "Construct", every(plan.names.clone())),
         (Part::RhoC, QUALITY, "Composite reliability (rho_c)", "Construct", every(plan.names.clone())),
-        (Part::Htmt, QUALITY, "Heterotrait-monotrait ratio (HTMT)", "Constructs", every(pairs)),
+        (Part::Htmt, QUALITY, "Heterotrait-monotrait ratio (HTMT)", "Constructs", every(pairs.clone())),
+        (Part::Congruence, QUALITY, "Congruence coefficient", "Constructs", every(pairs)),
     ];
     list.into_iter().filter(|(part, .., names)| has(*part) && !names.is_empty()).map(|(part, group, title, of, names)| Compare { part, group, title, of, names }).collect()
 }

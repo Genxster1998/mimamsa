@@ -6,7 +6,7 @@ use std::time::SystemTime;
 use mimamsa_data::{Column, Condition, Data, Matrix, Progress, Rows, Scale, Variable, matching};
 use mimamsa_model::{Kind, Model, Point};
 use mimamsa_report::{About, Chosen, Report, bootstrap_report, cb_bootstrap_report, cbsem_report, pls_report};
-use mimamsa_stats::{Layout, Plan, Sample, Scheme, Units, bootstrap, bootstrap_cb, estimate, estimate_cb, explained_by, factor_scores, fit, mean_scores, scores};
+use mimamsa_stats::{Layout, Plan, Pls, Sample, Scheme, Units, bootstrap, bootstrap_cb, estimate, estimate_cb, explained_by, factor_scores, fit, mean_scores, scores};
 use mimamsa_ui::GridState;
 use serde::Serialize;
 
@@ -216,6 +216,7 @@ impl App {
         }
         self.complete(&set)?;
         in_range(&how)?;
+        starts_fit(&set.model, &how.pls)?;
         let other = match how.analysis.as_ref().and_then(|a| a.other()) {
             Some(name) => Some(self.other_model(&set, name)?),
             None => None,
@@ -337,6 +338,24 @@ impl App {
             Ok(done(kept.into_iter().map(|k| k.variable).collect()))
         })
     }
+}
+
+/// Whether the starting weights are of indicators that are there.
+pub(crate) fn starts_fit(model: &Model, pls: &Pls) -> Result<(), String> {
+    for s in &pls.starting_weights {
+        let construct = model.constructs.iter().find(|c| c.name == s.construct).ok_or_else(|| format!("The model has no construct {}, so it can't have a starting weight.", s.construct))?;
+        if !construct.indicators.iter().any(|i| i.name == s.indicator) {
+            return Err(format!("{} has no indicator {}, so it can't have a starting weight.", s.construct, s.indicator));
+        }
+        if !s.weight.is_finite() {
+            return Err(format!("The starting weight of {} has to be a number.", s.indicator));
+        }
+        let of = |variable: &str| pls.starting_weights.iter().rfind(|s| s.construct == construct.name && s.indicator == variable).map_or(1.0, |s| s.weight);
+        if construct.indicators.iter().all(|i| of(&i.name) == 0.0) {
+            return Err(format!("At least one indicator of {} has to start with a weight other than 0.", construct.name));
+        }
+    }
+    Ok(())
 }
 
 fn in_range(how: &Calculation) -> Result<(), String> {

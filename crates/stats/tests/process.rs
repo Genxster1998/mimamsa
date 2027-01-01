@@ -148,8 +148,22 @@ fn a_moderated_moderation_is_that_of_r() {
     all("switch", &held(1), &right["switch"], 1e-9);
     let at = way(&found, &["QUAL", "SAT", "LOY"]);
     let indices: Vec<usize> = (0..found.indices.len()).filter(|i| found.indices[*i].way == at).collect();
-    assert_eq!(indices.len(), 1, "that of both moderators together");
-    same("index", found.tested.part(Part::Index).unwrap()[indices[0]].original, &right["index"], 1e-10);
+    assert_eq!(indices.len(), 7, "that of both moderators together, and of each where the other is held");
+    assert!(found.indices[indices[0]].by.len() == 2 && found.indices[indices[0]].held.is_none());
+    let (index, effects) = (found.tested.part(Part::Index).unwrap(), found.tested.part(Part::Conditional).unwrap());
+    same("index", index[indices[0]].original, &right["index"], 1e-10);
+    // Of one moderator, by how the effect changes with it while the other stays.
+    let before: usize = found.ways[..at].iter().map(|w| w.places.len()).sum();
+    let way = &found.ways[at];
+    for i in &indices[1..] {
+        let one = &found.indices[*i];
+        let (other, held) = one.held.as_ref().unwrap();
+        let place = |m: usize| way.moderators.iter().position(|w| *w == m).unwrap();
+        let places: Vec<(f64, f64)> = (0..way.places.len()).filter(|p| way.places[*p][place(*other)] == *held).map(|p| (way.places[p][place(one.by[0])].value, effects[before + p].original)).collect();
+        let (low, high) = (places[0], places[places.len() - 1]);
+        let rise = (high.1 - low.1) / (high.0 - low.0);
+        assert!((rise - index[*i].original).abs() < 1e-10, "{one:?}: {rise} and {}", index[*i].original);
+    }
 }
 
 #[test]

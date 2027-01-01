@@ -139,11 +139,15 @@ pub struct Way {
 }
 
 /// How much an indirect effect changes if a moderator rises by one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Index {
     pub way: usize,
-    /// The place of the product among `Processed::names`.
-    pub product: usize,
+    /// The only path on it that depends on something.
+    pub path: [usize; 2],
+    /// The moderator, or those whose joint rise it is about.
+    pub by: Vec<usize>,
+    /// Another moderator, and the value it has meanwhile.
+    pub held: Option<(usize, Held)>,
 }
 
 /// Two constructs of which one affects the other, directly or on some ways.
@@ -234,14 +238,30 @@ impl Frame {
         self.focal.iter().filter(|(from, to, _)| [*from, *to] == path).map(|(.., product)| *product).collect()
     }
 
+    /// What the start of this path is multiplied by in one of them.
+    fn others(&self, path: &[usize], product: usize) -> Vec<usize> {
+        let mut others = self.products[product - self.constructs].clone();
+        others.remove(others.iter().position(|f| *f == path[0]).unwrap_or(0));
+        others
+    }
+
+    /// How much the path of an index rises with its moderators.
+    fn gain(&self, b: &[Vec<f64>], index: &Index, at: &[f64]) -> f64 {
+        let Some(equation) = self.equations.iter().position(|(c, _)| *c == index.path[1]) else { return 0.0 };
+        let one = |product: usize| {
+            let others = self.others(&index.path, product);
+            let has = index.by.iter().all(|m| others.contains(m));
+            let term = self.equations[equation].1.iter().position(|t| *t == product).filter(|_| has);
+            term.map_or(0.0, |t| b[equation][t] * others.iter().filter(|o| !index.by.contains(o)).map(|o| at[*o]).product::<f64>())
+        };
+        self.moderates(&index.path).into_iter().map(one).sum()
+    }
+
     /// The constructs that it depends on.
     fn moderators(&self, path: &[usize]) -> Vec<usize> {
         let mut all: Vec<usize> = Vec::new();
         for product in self.moderates(path) {
-            // One of the factors is where the path starts.
-            let mut others = self.products[product - self.constructs].clone();
-            others.remove(others.iter().position(|f| *f == path[0]).unwrap_or(0));
-            others.into_iter().for_each(|m| {
+            self.others(path, product).into_iter().for_each(|m| {
                 if !all.contains(&m) {
                     all.push(m)
                 }
@@ -266,16 +286,10 @@ impl Frame {
         let specific: Vec<f64> = self.ways.iter().map(|w| self.along(b, &w.nodes, &self.centres)).collect();
         let places = |w: &Way| w.places.iter().map(|values| self.along(b, &w.nodes, &self.held(&w.moderators, values))).collect::<Vec<_>>();
         let index = |i: &Index| {
-            let factors = &self.products[i.product - self.constructs];
-            let whole = |p: &[usize]| {
-                let moderated = self.focal.iter().any(|(from, to, product)| (*from, *to, *product) == (p[0], p[1], i.product));
-                let equation = self.equations.iter().position(|(c, _)| *c == p[1]);
-                match equation.filter(|_| moderated && factors.contains(&p[0])) {
-                    Some(e) => self.equations[e].1.iter().position(|t| *t == i.product).map_or(0.0, |t| b[e][t]),
-                    None => self.partial(b, p[0], p[1], &self.centres),
-                }
-            };
-            self.ways[i.way].nodes.windows(2).map(whole).product()
+            let mut at = self.centres.clone();
+            i.held.iter().for_each(|(m, held)| at[*m] = held.value);
+            let path = |p: &[usize]| if p == i.path { self.gain(b, i, &at) } else { self.partial(b, p[0], p[1], &self.centres) };
+            self.ways[i.way].nodes.windows(2).map(path).product()
         };
         let indirect = |p: &Pair| {
             let sum: f64 = self.ways.iter().zip(&specific).filter(|(w, _)| (w.nodes[0], w.nodes[w.nodes.len() - 1]) == (p.from, p.to)).map(|(_, v)| v).sum();
@@ -421,12 +435,21 @@ pub fn process(model: &Model, plan: &Plan, data: &Data, rows: &Rows, how: &Proce
         let places = if all.is_empty() || many > MIXES { Vec::new() } else { mixes(&all, &needed) };
         too_many |= many > MIXES;
         // The index only says something if a single path depends on moderators.
-        let moderated: Vec<Vec<usize>> = nodes.windows(2).map(|p| frame.moderates(p)).filter(|m| !m.is_empty()).collect();
-        if let [only] = moderated.as_slice() {
-            let factors = |p: usize| &frame.products[p - count];
-            let largest = only.iter().map(|p| factors(*p).len()).max().unwrap_or(0);
-            let twice = |p: usize| factors(p).iter().enumerate().any(|(i, f)| factors(p)[..i].contains(f));
-            let new: Vec<Index> = only.iter().filter(|p| factors(**p).len() == largest && !twice(**p)).map(|p| Index { way: frame.ways.len(), product: *p }).collect();
+        let moderated: Vec<[usize; 2]> = nodes.windows(2).filter(|p| !frame.moderates(p).is_empty()).map(|p| [p[0], p[1]]).collect();
+        if let [path] = moderated[..] {
+            let by: Vec<Vec<usize>> = frame.moderates(&path).into_iter().map(|p| frame.others(&path, p)).collect();
+            let largest = by.iter().map(Vec::len).max().unwrap_or(0);
+            let twice = |by: &[usize]| by.contains(&path[0]) || by.iter().enumerate().any(|(i, f)| by[..i].contains(f));
+            let way = frame.ways.len();
+            let mut new = Vec::new();
+            for by in by.into_iter().filter(|by| by.len() == largest && !twice(by)) {
+                // That of each moderator, while the other one is held somewhere.
+                let others = if let [a, b] = by[..] { vec![(a, b), (b, a)] } else { Vec::new() };
+                new.push(Index { way, path, by, held: None });
+                for (one, other) in others {
+                    new.extend(needed[other].iter().map(|held| Index { way, path, by: vec![one], held: Some((other, held.clone())) }));
+                }
+            }
             frame.indices.extend(new);
         }
         frame.ways.push(Way { nodes: nodes.clone(), moderators: all, places });

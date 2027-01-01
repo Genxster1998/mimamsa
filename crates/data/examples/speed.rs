@@ -91,7 +91,7 @@ fn time(file: &Path) -> Result<(), Failure> {
     for gaps in Gaps::ALL {
         step(&format!("correlations of {} variables, {}", numbers.len(), gaps.name().to_lowercase()), || relations(&data, &numbers, &everything, gaps, false, &progress))?;
     }
-    step("average of all numbers", || data.combined(&numbers, Combine::Average, true, None))?;
+    step("average of all numbers", || data.combined(&numbers, None, Combine::Average, true, None))?;
     step("take the filtered rows out", || Ok::<_, String>(data.taken(&some)))?;
     let csv = file.with_extension("written.csv");
     step("write all of it as CSV", || export(&data, &everything, &(0..data.variables.len()).collect::<Vec<_>>(), Written::default(), &csv, &progress))?;

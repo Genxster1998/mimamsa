@@ -403,6 +403,20 @@ const SCREENS: &[Screen] = &[
         of_model(h, "estimate_pls");
         press(h, "Method: GSCA");
     }),
+    ("calculate with starting weights", |h| {
+        of_model(h, "estimate_pls");
+        press(h, "Starting weights: My own");
+    }),
+    ("index of moderated mediation", |h| {
+        moderated(h);
+        run(h, "bootstrap_pls", json!({ "samples": 200, "seed": 1 }));
+        run(h, "open_results", json!({ "section": "Index of moderated mediation" }));
+    }),
+    ("conditional indirect effects", |h| {
+        moderated(h);
+        run(h, "bootstrap_pls", json!({ "samples": 200, "seed": 1 }));
+        run(h, "open_results", json!({ "section": "Conditional indirect effects" }));
+    }),
     ("paths with regressions", |h| {
         paths_analyzed(h);
         run(h, "open_results", json!({ "section": "Coefficients" }));
@@ -756,6 +770,10 @@ const SCREENS: &[Screen] = &[
     ("reverse variables", |h| of_some(h, "reverse_variables")),
     ("recode variables", |h| of_some(h, "recode_variables")),
     ("combine variables", |h| of_some(h, "combine_variables")),
+    ("combine with a fixed number", |h| {
+        of_some(h, "combine_variables");
+        press(h, "Combine as: Product");
+    }),
     ("make dummies", |h| dialog(h, "make_dummies")),
     ("several dialogs", |h| {
         of_some(h, "combine_variables");

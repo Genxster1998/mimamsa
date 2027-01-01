@@ -107,6 +107,7 @@ pub enum Part {
     ItemVif,
     /// Between each construct and those before it in the model.
     Htmt,
+    Congruence,
     Correlations,
     /// Of CB-SEM: all of `Layout::numbers`, as they are and standardized.
     Numbers,
@@ -116,8 +117,8 @@ pub enum Part {
     IndirectStandardized,
     SpecificStandardized,
     SlopesStandardized,
-    /// Of PROCESS: indirect effects for some values of moderators, and how
-    /// much they change with these.
+    /// Indirect effects for some values of moderators, and how much they
+    /// change with these: of `Plan::conditional` and `Plan::indices`, or of PROCESS.
     Conditional,
     Index,
 }
@@ -191,6 +192,8 @@ pub(crate) fn collect(plan: &Plan, e: &Estimate, complete: bool) -> Vec<(Part, V
         (Part::Indirect, table(&e.indirect)),
         (Part::Specific, e.specific.clone()),
         (Part::Slopes, e.slopes.concat()),
+        (Part::Conditional, e.conditional.concat()),
+        (Part::Index, e.indices.clone()),
         (Part::Loadings, e.loadings.concat()),
         (Part::Weights, e.weights.concat()),
     ];
@@ -207,6 +210,7 @@ pub(crate) fn collect(plan: &Plan, e: &Estimate, complete: bool) -> Vec<(Part, V
             (Part::Vif, e.vif.concat()),
             (Part::ItemVif, e.item_vif.concat()),
             (Part::Htmt, pairs(&e.htmt)),
+            (Part::Congruence, pairs(&e.congruence)),
             (Part::Correlations, pairs(&e.correlations)),
         ]);
     }

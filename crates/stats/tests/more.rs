@@ -9,8 +9,8 @@ use common::{model, right, same, survey};
 use mimamsa_data::{Column, Data, Gaps, Progress, Rows, Variable};
 use mimamsa_model::Model;
 use mimamsa_stats::{
-    Bootstrap, Compared, Fimix, Part, Permutation, Plan, Pls, Pos, Predict, Sample, akaike_weights, blindfold, components, estimate, fimix, ipma, multigroup, normality, permute, pos, predict,
-    predict_both, scores, tetrads,
+    Antecedents, Bootstrap, Compared, Fimix, Part, Permutation, Plan, Pls, Pos, Predict, Sample, akaike_weights, blindfold, components, estimate, fimix, ipma, multigroup, normality, permute, pos,
+    predict, predict_both, scores, tetrads,
 };
 
 fn exact() -> Pls {
@@ -39,12 +39,17 @@ fn alike<T: std::fmt::Debug + Send>(work: impl Fn() -> T + Send + Sync) -> T {
 
 #[test]
 fn predictions_are_those_of_seminr() {
-    let right = &right("more.json")["predict"];
+    predicts_as("predict", Antecedents::Earliest);
+    predicts_as("direct", Antecedents::Direct);
+}
+
+fn predicts_as(name: &str, antecedents: Antecedents) {
+    let right = &right("more.json")[name];
     let (data, how) = (survey(), Pls { stop: 10, ..Pls::default() });
     let plan = Plan::new(&model(&[])).unwrap();
     let sample = sample(&data, &plan, &how);
     // With as many parts as rows, chance has no say.
-    let found = alike(|| predict(&plan, &sample, &how, &Predict { folds: 500, repeats: 1, seed: None }, 1, &go()).unwrap());
+    let found = alike(|| predict(&plan, &sample, &how, &Predict { folds: 500, repeats: 1, antecedents, seed: None }, 1, &go()).unwrap());
     assert_eq!(found.items.len(), 10);
     for item in &found.items {
         let name = &plan.variables[item.variable];
@@ -74,6 +79,20 @@ fn predictions_are_those_of_seminr() {
 }
 
 #[test]
+fn congruence_and_goodness_of_fit_are_those_of_r() {
+    let right = right("more.json");
+    let (data, how) = (survey(), exact());
+    let plan = Plan::new(&model(&[])).unwrap();
+    let e = estimate(&plan, &sample(&data, &plan, &how), &how).unwrap();
+    for (a, name) in plan.names.iter().enumerate() {
+        for (b, other) in plan.names.iter().enumerate() {
+            same(&format!("congruence of {name} and {other}"), e.congruence[(a, b)], &right["congruence"][name][other], 1e-7);
+        }
+    }
+    same("GoF", e.gof(&plan), &right["gof"], 1e-7);
+}
+
+#[test]
 fn predictions_with_parts_are_close_to_those_without() {
     let data = survey();
     let how = Pls::default();
@@ -83,7 +102,7 @@ fn predictions_with_parts_are_close_to_those_without() {
     let with = |plan: &Plan, sample: &Sample, seed| predict(plan, sample, &how, &Predict::default(), seed, &go()).unwrap();
     let found = with(&plan, &whole, 1);
     assert_eq!((found.folds, found.repeats, found.seed), (10, 10, 1));
-    let alone = predict(&plan, &whole, &how, &Predict { folds: 500, repeats: 1, seed: None }, 1, &go()).unwrap();
+    let alone = predict(&plan, &whole, &how, &Predict { folds: 500, repeats: 1, ..Predict::default() }, 1, &go()).unwrap();
     for (a, b) in found.items.iter().zip(&alone.items) {
         assert!((a.pls.rmse / b.pls.rmse - 1.0).abs() < 0.01 && (a.lm.rmse / b.lm.rmse - 1.0).abs() < 0.01 && a.pls.rmse < a.lm.rmse, "{a:?} {b:?}");
         assert!(a.q2 > 0.05 && a.pls.mape > 10.0 && a.pls.mape < 60.0);

@@ -43,6 +43,39 @@ pub struct Moderated {
     pub product: usize,
 }
 
+/// A path that depends on other constructs: the product says how.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Focal {
+    pub from: usize,
+    pub to: usize,
+    /// The node of the product.
+    pub product: usize,
+}
+
+/// An indirect way whose effect depends on moderators (moderated mediation).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Conditional {
+    /// Its place among `Plan::chains`.
+    pub chain: usize,
+    pub moderators: Vec<usize>,
+    /// How many standard deviations each of them is above its mean, for every
+    /// mix of these. The last one changes first.
+    pub mixes: Vec<Vec<f64>>,
+}
+
+/// By how much an indirect effect rises if a moderator does by one: the index
+/// of moderated mediation (Hayes).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Indexed {
+    pub chain: usize,
+    /// The only path on the way that depends on something.
+    pub path: [usize; 2],
+    /// The moderator, or those whose joint rise it is about.
+    pub by: Vec<usize>,
+    /// Another moderator, and how many standard deviations it is above its mean.
+    pub held: Option<(usize, f64)>,
+}
+
 /// Nodes are the constructs, in the order of the model, then the products, and
 /// then the copulas.
 #[derive(Clone, Debug)]
@@ -66,7 +99,18 @@ pub struct Plan {
     /// There are more ways than `CHAINS`, so some are left out.
     pub more_chains: bool,
     pub moderated: Vec<Moderated>,
+    /// The same for products of any size, without quadratic effects.
+    pub focal: Vec<Focal>,
+    pub conditional: Vec<Conditional>,
+    pub indices: Vec<Indexed>,
+    /// Some ways that depend on moderators are left out, or depend on too many.
+    pub more_conditional: bool,
 }
+
+/// What moderators are held at, in standard deviations from their means.
+pub const LEVELS: [f64; 3] = [-1.0, 0.0, 1.0];
+/// More values of moderators than this aren't mixed for one way, nor for all.
+const MIXES: [usize; 2] = [27, 3000];
 
 /// More indirect ways than this are of no use to anyone.
 const CHAINS: usize = 5000;
@@ -100,7 +144,7 @@ impl Plan {
         for p in &model.paths {
             lead(model.find(&p.from)?, model.find(&p.to)?);
         }
-        let (mut products, mut terms, mut moderated) = (Vec::<Product>::new(), Vec::new(), Vec::new());
+        let (mut products, mut terms, mut moderated, mut focal) = (Vec::<Product>::new(), Vec::new(), Vec::new(), Vec::new());
         for m in &model.moderations {
             let factors = m.factors().map(|f| model.find(f)).collect::<Result<Vec<_>, _>>()?;
             let to = model.find(&m.to)?;
@@ -117,6 +161,9 @@ impl Plan {
                 products.len() - 1
             });
             terms.push((count + at, to));
+            if !factors[1..].contains(&factors[0]) {
+                focal.push(Focal { from: factors[0], to, product: count + at });
+            }
             if let [from, moderator] = factors[..] {
                 moderated.push(Moderated { from, to, moderator, product: count + at });
             }
@@ -143,6 +190,10 @@ impl Plan {
             copulas,
             before,
             moderated,
+            focal,
+            conditional: Vec::new(),
+            indices: Vec::new(),
+            more_conditional: false,
         };
         while plan.order.len() < count {
             let ready = |c: &usize| !plan.order.contains(c) && plan.before[*c].iter().all(|b| *b >= count || plan.order.contains(b));
@@ -150,6 +201,7 @@ impl Plan {
             plan.order.push(next);
         }
         plan.find_chains();
+        plan.find_conditional();
         Ok(plan)
     }
 
@@ -187,7 +239,7 @@ impl Plan {
     /// The same model without products and copulas.
     pub(crate) fn plain(&self) -> Self {
         let before = (0..self.constructs()).map(|c| self.plain_before(c)).collect();
-        Self { products: Vec::new(), copulas: Vec::new(), before, chains: Vec::new(), moderated: Vec::new(), ..self.clone() }
+        Self { products: Vec::new(), copulas: Vec::new(), before, chains: Vec::new(), moderated: Vec::new(), focal: Vec::new(), conditional: Vec::new(), indices: Vec::new(), ..self.clone() }
     }
 
     /// Whether paths lead to this construct.
@@ -198,6 +250,54 @@ impl Plan {
     /// The constructs, without products, whose paths lead to this one.
     pub fn plain_before(&self, construct: usize) -> Vec<usize> {
         self.before[construct].iter().copied().filter(|b| *b < self.constructs()).collect()
+    }
+
+    /// The products that say how this path depends on others, each with the
+    /// constructs that it is multiplied by there.
+    pub(crate) fn moderators(&self, path: [usize; 2]) -> impl Iterator<Item = (usize, Vec<usize>)> + '_ {
+        let own = self.focal.iter().filter(move |f| [f.from, f.to] == path);
+        own.map(move |f| (f.product, self.products[f.product - self.constructs()].factors.iter().copied().filter(|c| *c != path[0]).collect()))
+    }
+
+    /// The ways that depend on moderators.
+    fn find_conditional(&mut self) {
+        let (mut conditional, mut indices, mut left, mut more) = (Vec::new(), Vec::new(), MIXES[1], false);
+        for (chain, way) in self.chains.iter().enumerate().filter(|(_, way)| way[0] < self.constructs()) {
+            let steps: Vec<([usize; 2], Vec<Vec<usize>>)> =
+                way.windows(2).map(|p| [p[0], p[1]]).map(|p| (p, self.moderators(p).map(|(_, others)| others).collect::<Vec<_>>())).filter(|(_, by)| !by.is_empty()).collect();
+            let mut moderators: Vec<usize> = Vec::new();
+            for one in steps.iter().flat_map(|(_, by)| by).flatten() {
+                if !moderators.contains(one) {
+                    moderators.push(*one);
+                }
+            }
+            if moderators.is_empty() {
+                continue;
+            }
+            let many = LEVELS.len().saturating_pow(moderators.len() as u32);
+            if many > MIXES[0].min(left) {
+                more = true;
+                continue;
+            }
+            left -= many;
+            let mixes = moderators.iter().fold(vec![Vec::new()], |all, _| all.iter().flat_map(|one: &Vec<f64>| LEVELS.map(|l| [&one[..], &[l]].concat())).collect());
+            conditional.push(Conditional { chain, moderators, mixes });
+            // If more than one path depends on something, the effect doesn't
+            // rise along a line, and no single number says how much.
+            let [(path, by)] = &steps[..] else { continue };
+            let new = |by: Vec<usize>, held| Indexed { chain, path: *path, by, held };
+            let most = by.iter().map(Vec::len).max().unwrap_or(0);
+            let twice = |by: &[usize]| by.iter().enumerate().any(|(i, c)| by[..i].contains(c));
+            let largest: Vec<&Vec<usize>> = by.iter().filter(|b| b.len() == most && !twice(b)).collect();
+            indices.extend(largest.iter().map(|b| new(b.to_vec(), None)));
+            // That of each moderator, while the other one is held somewhere.
+            for pair in largest.iter().filter(|b| b.len() == 2) {
+                for (one, other) in [(pair[0], pair[1]), (pair[1], pair[0])] {
+                    indices.extend(LEVELS.map(|l| new(vec![one], Some((other, l)))));
+                }
+            }
+        }
+        (self.conditional, self.indices, self.more_conditional) = (conditional, indices, more);
     }
 
     fn find_chains(&mut self) {

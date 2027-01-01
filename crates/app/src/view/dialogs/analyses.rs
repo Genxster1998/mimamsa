@@ -3,7 +3,7 @@
 
 use mimamsa_data::{Gaps, count, grouped};
 use mimamsa_model::Measurement;
-use mimamsa_stats::{Bootstrap, Fimix, Interval, Metric, Permutation, Pls, Pos, Predict, Probe, Process, Robust, Scheme, Units};
+use mimamsa_stats::{Antecedents, Bootstrap, Fimix, Interval, Metric, Permutation, Pls, Pos, Predict, Probe, Process, Robust, Scheme, Units};
 use mimamsa_ui::{self as ui, Status, space};
 use serde_json::{Value, json};
 
@@ -217,7 +217,7 @@ impl App {
                 ui::fold(ui, &format!("more-{dialog:?}"), "More settings", |ui| {
                     fine_settings(ui, dialog, &mut d);
                     if !regressions {
-                        more(ui, &mut d.pls, two, &variables);
+                        more(ui, &mut d.pls, &set.model, two, &variables);
                     }
                 });
             }
@@ -253,6 +253,10 @@ impl App {
                 });
                 ui::setting_row(ui, "Repetitions", Some("How often this is done, each time with other parts."), |ui| {
                     ui.add(ui::Number::new(&mut d.predict.repeats).range(1..=100).width(ui::width::NUM_MD).name("Repetitions"));
+                });
+                let about = "Earliest: the constructs that no path leads to, and from there step by step. Direct: the actual scores of the constructs right before each one.";
+                ui::setting_row(ui, "Predicted from", Some(about), |ui| {
+                    ui::segmented(ui, "Predicted from", &mut d.predict.antecedents, &[(Antecedents::Earliest, "Earliest"), (Antecedents::Direct, "Direct")]);
                 });
                 lacks
             }
@@ -504,7 +508,7 @@ impl App {
             let variables = set.data.map(|id| app.numeric(id)).unwrap_or_default();
             ui::fold(ui, "stages-more", "More settings", |ui| {
                 choice(ui, "Missing answers", "For the scores. Rows that casewise deletion leaves out get none.", &mut d.pls.missing, &Gaps::ALL, gaps_name);
-                more(ui, &mut d.pls, false, &variables);
+                more(ui, &mut d.pls, &set.model, false, &variables);
             });
             let ready = if !problems.is_empty() {
                 Err("The model isn't complete yet.".into())

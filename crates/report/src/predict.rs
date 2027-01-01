@@ -2,7 +2,7 @@
 
 use mimamsa_data::{count, grouped};
 use mimamsa_model::Model;
-use mimamsa_stats::{Against, Errors, Estimate, Plan, Pls, Predict, Predictions, Sample, Versus, akaike_weights};
+use mimamsa_stats::{Against, Antecedents, Errors, Estimate, Plan, Pls, Predict, Predictions, Sample, Versus, akaike_weights};
 
 use crate::parts::{About, QUALITY, RESULTS, bars, details, finished, mark, missing, plain, row, section, table};
 use crate::pls::Made;
@@ -12,7 +12,7 @@ const LEVEL: f64 = 0.05;
 
 fn settings_of(settings: &Predict, seed: u64, how: &Pls) -> Vec<(&'static str, String)> {
     let mut all = plain(how);
-    all.extend([("Folds", settings.folds.to_string()), ("Repetitions", grouped(settings.repeats as usize)), ("Seed", seed.to_string())]);
+    all.extend([("Predicted from", settings.antecedents.name().into()), ("Folds", settings.folds.to_string()), ("Repetitions", grouped(settings.repeats as usize)), ("Seed", seed.to_string())]);
     all
 }
 
@@ -41,10 +41,16 @@ pub fn predict_report(about: &About, model: &Model, plan: &Plan, sample: &Sample
     let linear = p.items.iter().any(|i| i.lm.rmse.is_finite());
     let mut sections = Vec::new();
 
+    let causes = match settings.antecedents {
+        Antecedents::Earliest => "that no path leads to",
+        Antecedents::Direct => "right before its own",
+    };
     let mut s = section(
         RESULTS,
         "Indicator predictions",
-        "How far off the model is when it predicts answers of people it was not estimated from (PLSpredict). With a Q²predict above 0, it is better than the average answer. Then compare its errors with those of a linear model (LM) that regresses each indicator on all indicators of the constructs that no path leads to. Use RMSE, or MAE if the errors are far from being evenly spread around zero.",
+        &format!(
+            "How far off the model is when it predicts answers of people it was not estimated from (PLSpredict). With a Q²predict above 0, it is better than the average answer. Then compare its errors with those of a linear model (LM) that regresses each indicator on all indicators of the constructs {causes}. Use RMSE, or MAE if the errors are far from being evenly spread around zero."
+        ),
     );
     let mut columns = vec![Column::with("Q²predict", Rule::Above), Column::new("PLS-SEM RMSE"), Column::new("PLS-SEM MAE")];
     if linear {

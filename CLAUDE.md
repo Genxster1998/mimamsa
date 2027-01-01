@@ -96,7 +96,8 @@ Actions checks each push to `main` too, and builds the Mac app.
 
 ## Data and projects
 - Anything that goes through many answers runs with `App::start`, never in the
-  window's own thread. Results must not depend on the number of threads.
+  window's own thread. Results must not depend on the number of threads. Jobs
+  share threads that the window doesn't use, or it would wait for them.
 - Data files are written once and never changed; `project.json` says which are
   used. The person's own files are only read.
 - Results keep the model and settings they were made with. Calculating again adds

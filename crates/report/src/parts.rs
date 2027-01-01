@@ -120,6 +120,18 @@ pub(crate) fn algorithm(how: &Pls) -> Vec<(&'static str, String)> {
     if let Some(weight) = &how.weight {
         all.push(("Rows are weighted by", weight.clone()));
     }
+    // By value, as most constructs have one indicator that counts and others that don't.
+    let mut starts: Vec<(f64, Vec<&str>)> = Vec::new();
+    for s in how.starting_weights.iter().filter(|s| s.weight != 1.0) {
+        match starts.iter_mut().find(|(w, _)| *w == s.weight) {
+            Some((_, names)) => names.push(&s.indicator),
+            None => starts.push((s.weight, vec![&s.indicator])),
+        }
+    }
+    if !starts.is_empty() {
+        let of = |(weight, names): (f64, Vec<&str>)| format!("{} for {}", short(weight), names.join(", "));
+        all.push(("Starting weights", format!("{}; 1 for all others", starts.into_iter().map(of).collect::<Vec<_>>().join("; "))));
+    }
     all.push(("Results", how.units.name().into()));
     all
 }

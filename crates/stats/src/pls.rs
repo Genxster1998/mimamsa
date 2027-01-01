@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::gsca::weigh;
 use crate::matrix::{Cholesky, Mat, eigen};
-use crate::plan::{Moderated, Plan, Product, Weights};
+use crate::plan::{Conditional, Indexed, LEVELS, Plan, Product, Weights};
 use crate::sample::{Line, Moments, Sample};
 
 /// How constructs that are connected shape each other's weights.
@@ -66,6 +66,14 @@ impl Units {
     }
 }
 
+/// What an indicator weighs before the algorithm begins.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct StartingWeight {
+    pub construct: String,
+    pub indicator: String,
+    pub weight: f64,
+}
+
 /// How a path model is estimated.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -78,7 +86,7 @@ pub struct Pls {
     pub connect_all: bool,
     /// What paths and effects are measured in. Loadings, weights and quality criteria are always standardized.
     pub units: Units,
-    /// The most rounds the algorithm may take. With 0, all indicators of a construct weigh the same (sum scores).
+    /// The most rounds the algorithm may take. With 0, indicators keep the weights they start with, which are the same for all indicators of a construct unless `starting_weights` changes them (sum scores).
     pub iterations: u32,
     /// The algorithm stops once the weights change by less than 10 to the power of minus this.
     #[schemars(range(min = 1, max = 12))]
@@ -88,11 +96,25 @@ pub struct Pls {
     /// A variable that says how much each row counts, such as a survey weight (weighted PLS). Left out, all count the same.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub weight: Option<String>,
+    /// What indicators weigh before the algorithm begins, where that isn't 1. Results only differ in their signs: a construct points in the direction of the indicators that count at the start. To let one indicator of a construct decide, give it 1 (or -1 if it is worded the other way round) and all others of the construct 0.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub starting_weights: Vec<StartingWeight>,
+}
+
+impl Pls {
+    /// What the indicators of a construct weigh at the start.
+    pub(crate) fn begin(&self, plan: &Plan, construct: usize) -> Vec<f64> {
+        let of = |item: &usize| {
+            let set = |s: &&StartingWeight| s.construct == plan.names[construct] && s.indicator == plan.variables[*item];
+            self.starting_weights.iter().rfind(set).filter(|_| plan.weights[construct] != Weights::Same).map_or(1.0, |s| s.weight)
+        };
+        plan.items[construct].iter().map(of).collect()
+    }
 }
 
 impl Default for Pls {
     fn default() -> Self {
-        Self { scheme: Scheme::Path, consistent: false, connect_all: false, units: Units::Standardized, iterations: 3000, stop: 7, missing: Gaps::Mean, weight: None }
+        Self { scheme: Scheme::Path, consistent: false, connect_all: false, units: Units::Standardized, iterations: 3000, stop: 7, missing: Gaps::Mean, weight: None, starting_weights: Vec::new() }
     }
 }
 
@@ -120,6 +142,10 @@ pub struct Estimate {
     /// For each of `Plan::moderated`: the path where the moderator is one
     /// standard deviation below its mean, at it, and above it.
     pub slopes: Vec<[f64; 3]>,
+    /// The effects of each of `Plan::conditional`, one for each mix.
+    pub conditional: Vec<Vec<f64>>,
+    /// For `Plan::indices`.
+    pub indices: Vec<f64>,
     pub r2: Vec<f64>,
     pub r2_adjusted: Vec<f64>,
     /// How much each path adds to the explained variance.
@@ -131,6 +157,8 @@ pub struct Estimate {
     pub rho_c: Vec<f64>,
     pub ave: Vec<f64>,
     pub htmt: Mat,
+    /// How alike two constructs are in how they go together with all constructs.
+    pub congruence: Mat,
     /// Between the constructs. Corrected for measurement error if the paths are.
     pub correlations: Mat,
     pub bic: Vec<f64>,
@@ -225,7 +253,7 @@ pub(crate) fn score(plan: &Plan, how: &Pls, r: &Mat) -> Result<Scored, String> {
         _ => Ok(None),
     });
     let solvers = solvers.collect::<Result<Vec<_>, String>>()?;
-    let mut weights = (0..count).map(|c| scaled(c, vec![1.0; plan.items[c].len()])).collect::<Result<Vec<_>, _>>()?;
+    let mut weights = (0..count).map(|c| scaled(c, how.begin(plan, c))).collect::<Result<Vec<_>, _>>()?;
     if how.scheme == Scheme::Pca && how.iterations > 0 {
         for c in (0..count).filter(|c| plan.weights[*c] != Weights::Same) {
             let (_, vectors) = eigen(&blocks[c]).ok_or("The principal components can't be found.")?;
@@ -403,20 +431,36 @@ pub(crate) fn solve(plan: &Plan, how: &Pls, known: &Known, second: &dyn Fn(&[Lin
         }
     }
     let specific = plan.chains.iter().map(|way| way.windows(2).map(|step| path(step[0], step[1])).product()).collect();
-    // How much a construct changes with another one, while a moderator has some
-    // value and all others are at their means.
-    let slope = |m: &Moderated, off: f64| {
-        let value = |c: usize| means[c] + if c == m.moderator { off * deviations[c] } else { 0.0 };
+    // How much a construct changes with another one, while some are so many
+    // standard deviations above their means and all others are at theirs.
+    type Off<'a> = &'a [(usize, f64)];
+    let value = |c: usize, off: Off| means[c] + off.iter().find(|(o, _)| *o == c).map_or(0.0, |(_, by)| by * deviations[c]);
+    let slope = |from: usize, to: usize, off: Off| {
         let product = |p: &Product| -> f64 {
-            let change = |skip: usize| p.factors.iter().enumerate().filter(|(i, _)| *i != skip).map(|(_, f)| value(*f)).product::<f64>();
-            p.factors.iter().enumerate().filter(|(_, f)| **f == m.from).map(|(i, _)| change(i)).sum()
+            let change = |skip: usize| p.factors.iter().enumerate().filter(|(i, _)| *i != skip).map(|(_, f)| value(*f, off)).product::<f64>();
+            p.factors.iter().enumerate().filter(|(_, f)| **f == from).map(|(i, _)| change(i)).sum()
         };
-        path(m.from, m.to) + plan.products.iter().enumerate().map(|(i, p)| path(count + i, m.to) * product(p)).sum::<f64>()
+        path(from, to) + plan.products.iter().enumerate().map(|(i, p)| path(count + i, to) * product(p)).sum::<f64>()
     };
-    let slopes = plan.moderated.iter().map(|m| [-1.0, 0.0, 1.0].map(|off| slope(m, off)));
-    let slopes = slopes.collect();
+    let slopes = plan.moderated.iter().map(|m| LEVELS.map(|by| slope(m.from, m.to, &[(m.moderator, by)]))).collect();
+    let conditional = |c: &Conditional| {
+        let along = |mix: &Vec<f64>| {
+            let off: Vec<(usize, f64)> = c.moderators.iter().copied().zip(mix.iter().copied()).collect();
+            plan.chains[c.chain].windows(2).map(|p| slope(p[0], p[1], &off)).product()
+        };
+        c.mixes.iter().map(along).collect()
+    };
+    let conditional = plan.conditional.iter().map(conditional).collect();
+    let index = |i: &Indexed| {
+        let off: Vec<(usize, f64)> = i.held.into_iter().collect();
+        // What the path itself gains, from each product that has all of these.
+        let gains = plan.moderators(i.path).filter(|(_, others)| i.by.iter().all(|b| others.contains(b)));
+        let gain: f64 = gains.map(|(p, others)| path(p, i.path[1]) * others.iter().filter(|o| !i.by.contains(o)).map(|o| value(*o, &off)).product::<f64>()).sum();
+        plan.chains[i.chain].windows(2).map(|p| if p == i.path { gain } else { slope(p[0], p[1], &[]) }).product()
+    };
+    let indices = plan.indices.iter().map(index).collect();
 
-    let mut out = Estimate { iterations, settled, r2, r2_adjusted, intercepts, total, indirect, specific, slopes, paths, ..Estimate::default() };
+    let mut out = Estimate { iterations, settled, r2, r2_adjusted, intercepts, total, indirect, specific, slopes, conditional, indices, paths, ..Estimate::default() };
     if full {
         let factor = |c: usize| plan.reflective[c];
         let over = |c: usize, of: &dyn Fn(&[f64]) -> f64| if factor(c) { of(&loadings[c]) } else { f64::NAN };
@@ -426,6 +470,9 @@ pub(crate) fn solve(plan: &Plan, how: &Pls, known: &Known, second: &dyn Fn(&[Lin
         out.alpha = (0..count).map(|c| if factor(c) { alpha(&blocks[c]) } else { f64::NAN }).collect();
         out.item_vif = blocks.iter().map(|b| Cholesky::new(b).map_or(vec![f64::NAN; b.rows], |s| (0..b.rows).map(|i| s.inverse()[(i, i)]).collect())).collect();
         out.htmt = htmt(&plan.items, &plan.reflective, r);
+        // Each construct with itself as well as it is measured.
+        let own = |c: usize| [out.rho_a[c], out.rho_c[c]].into_iter().find(|v| v.is_finite()).unwrap_or(1.0);
+        out.congruence = congruence(&Mat::from_fn(count, count, |a, b| if a == b { own(a) } else { between[(a, b)] }));
         (out.f2, out.vif, out.bic) = (f2, vif, bic);
     }
     out.correlations = Mat::from_fn(count, count, |a, b| if a == b { 1.0 } else { between[(a, b)] / (quality[a] * quality[b]) });
@@ -434,6 +481,22 @@ pub(crate) fn solve(plan: &Plan, how: &Pls, known: &Known, second: &dyn Fn(&[Lin
     means.truncate(count);
     out.means = means;
     Ok(out)
+}
+
+/// The congruence coefficient of each two columns (Franke, Sarstedt and Danks).
+fn congruence(m: &Mat) -> Mat {
+    let with = |a: usize, b: usize| (0..m.rows).map(|i| m[(i, a)] * m[(i, b)]).sum::<f64>();
+    Mat::from_fn(m.rows, m.rows, |a, b| if a == b { 1.0 } else { with(a, b) / (with(a, a) * with(b, b)).sqrt() })
+}
+
+impl Estimate {
+    /// The goodness of fit index (Tenenhaus): the explained variance of the
+    /// indicators and of the constructs, as one number.
+    pub fn gof(&self, plan: &Plan) -> f64 {
+        let mean = |all: Vec<f64>| all.iter().sum::<f64>() / all.len() as f64;
+        let loadings = self.loadings.iter().filter(|l| l.len() > 1).flatten().map(|l| l * l).collect();
+        (mean(loadings) * mean((0..plan.constructs()).filter(|c| plan.is_explained(*c)).map(|c| self.r2[c]).collect())).sqrt()
+    }
 }
 
 /// Composite reliability, from standardized loadings.

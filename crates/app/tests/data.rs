@@ -219,6 +219,10 @@ fn variables_change_and_new_ones_are_made() {
     assert_eq!((names(&made["variables"]), &made["variables"][0]["made"]), (vec!["QUAL1_reversed", "QUAL2_reversed"], &json!("QUAL1 turned around, 1 to 7")));
     let made = run.long("combine_variables", json!({ "variables": ["TRUST1", "TRUST2", "TRUST3"], "how": "average" }));
     assert_eq!(made["variables"][0]["name"], "TRUST_average");
+    let made = run.long("combine_variables", json!({ "variables": ["years"], "number": 12, "how": "product", "name": "months" }));
+    assert_eq!((&made["variables"][0]["name"], &made["variables"][0]["made"]), (&json!("months"), &json!("years × 12")));
+    assert!(run.fails("combine_variables", json!({ "variables": ["years"], "how": "sum" })).contains("fixed number"));
+    run.ask("undo", json!({}));
     let made = run.long(
         "recode_variables",
         json!({ "variables": ["years"], "name": "age_group", "others": "missing", "rules": [

@@ -26,6 +26,7 @@ log.workspace = true
 mimalloc.workspace = true
 pollster.workspace = true
 png.workspace = true
+rayon.workspace = true
 resvg.workspace = true
 rfd.workspace = true
 rmcp.workspace = true

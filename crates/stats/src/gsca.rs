@@ -57,7 +57,7 @@ pub(crate) fn weigh(plan: &Plan, how: &Pls, r: &Mat) -> Result<Scored, String> {
     let solvers = (0..count)
         .map(|c| Cholesky::new(&blocks[c]).ok_or_else(|| format!("The indicators of {} are made up of each other, so their weights can't be told apart. Take one of them out.", plan.names[c])));
     let solvers = solvers.collect::<Result<Vec<_>, String>>()?;
-    let mut weights = (0..count).map(|c| scaled(plan, c, &blocks[c], vec![1.0; plan.items[c].len()])).collect::<Result<Vec<_>, _>>()?;
+    let mut weights = (0..count).map(|c| scaled(plan, c, &blocks[c], how.begin(plan, c))).collect::<Result<Vec<_>, _>>()?;
     let owners = owners(plan);
     let limit = 10f64.powi(-(how.stop.clamp(1, 12) as i32));
     let (mut cross, mut between) = score_of(plan, &weights, r);

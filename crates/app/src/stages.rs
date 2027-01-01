@@ -10,7 +10,7 @@ use serde::Serialize;
 use crate::app::App;
 use crate::jobs::Later;
 use crate::project::{Calculation, Kept, MATRIX};
-use crate::results::{Source, as_variables, sampled};
+use crate::results::{Source, as_variables, sampled, starts_fit};
 use crate::tabs::Page;
 
 /// Adds new variables to those there are, unless one of their names was taken
@@ -84,6 +84,7 @@ impl App {
         self.complete(&set)?;
         // In the embedded approach, the whole model is the first stage.
         let first = if embedded { set.model.clone() } else { set.model.first_stage()? };
+        starts_fit(&first, &pls)?;
         set.model.second_stage(&str::to_string, embedded)?;
         let higher = set.model.higher();
         let parts: Vec<String> = higher.iter().flat_map(|(_, lower)| lower.clone()).collect();

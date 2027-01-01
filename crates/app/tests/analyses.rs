@@ -43,6 +43,13 @@ fn predictions_are_tested() {
     // The same seed again only brings up what is there.
     patient(&mut run, "predict_pls", json!({ "repeats": 2, "seed": 5 }));
     assert_eq!(run.results().len(), 1);
+    // More is known about loyalty from satisfaction itself than from what leads to that.
+    let of = |run: &mut Run| run.number(None, ["Construct predictions", "Construct predictions", "LOY", "Q²predict"]);
+    let earliest = of(&mut run);
+    patient(&mut run, "predict_pls", json!({ "repeats": 2, "seed": 5, "antecedents": "direct" }));
+    assert!(of(&mut run) > earliest + 0.05, "{earliest}");
+    let settings = run.ask("read_results", json!({ "sections": ["Settings"] })).to_string();
+    assert!(settings.contains("Direct antecedents") && run.results().len() == 2, "{settings}");
     // What is read without naming a section is what such results are about.
     let read = run.ask("read_results", json!({}));
     assert_eq!(read["sections"][0]["title"], "Indicator predictions", "{read}");
@@ -259,7 +266,7 @@ fn paths_are_worked_out_with_regressions() {
     // The index is the product of the path before and that of the interaction.
     let first = run.number(None, ["Coefficients", "SAT", "QUAL", "Coefficient"]);
     let product = run.number(None, ["Coefficients", "LOY", "SAT × SWITCH", "Coefficient"]);
-    near(run.number(None, ["Index of moderated mediation", "Index of moderated mediation", "QUAL → SAT → LOY, by SAT × SWITCH", "Original sample (O)"]), first * product, 1e-9);
+    near(run.number(None, ["Index of moderated mediation", "Index of moderated mediation", "QUAL → SAT → LOY, by SWITCH", "Original sample (O)"]), first * product, 1e-9);
 
     // The scores are the means of the indicators.
     let added = run.long("add_scores_to_data", json!({}));

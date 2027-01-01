@@ -2,7 +2,7 @@
 
 use mimamsa_data::{grouped, listed};
 use mimamsa_model::Model;
-use mimamsa_stats::{Bootstrap, Coefficient, Held, Part, Plan, Probed, Process, Processed, Robust, Slope};
+use mimamsa_stats::{Bootstrap, Coefficient, Held, Index, Part, Plan, Probed, Process, Processed, Robust, Slope};
 
 use crate::parts::{About, Judged, QUALITY, RESULTS, drawing, finished, lacking, mark, on_paths, percent, row, section, settings, table};
 use crate::{Cell, Chart, Column, FORMAT, Mark, Marks, Report, Rule, Trace};
@@ -186,12 +186,17 @@ pub fn process_report(about: &About, model: &Model, plan: &Plan, how: &Process, 
             judged.add(&mut s, "Conditional indirect effects", "Way", &judged.named(Part::Conditional, &names), true);
             sections.push(s);
         }
-        let names: Vec<String> = p.indices.iter().map(|i| format!("{}, by {}", ways[i.way], w.name(i.product))).collect();
+        let index = |i: &Index| {
+            let by = i.by.iter().map(|m| w.name(*m)).collect::<Vec<_>>().join(" × ");
+            let held = i.held.as_ref().map(|(m, held)| format!(", {}", w.held(&[*m], std::slice::from_ref(held))));
+            format!("{}, by {by}{}", ways[i.way], held.unwrap_or_default())
+        };
+        let names: Vec<String> = p.indices.iter().map(index).collect();
         if !names.is_empty() {
             let mut s = section(
                 RESULTS,
                 "Index of moderated mediation",
-                "By how much an indirect effect changes if its moderator rises by one. If the interval leaves out zero, the mediation depends on the moderator (Hayes). For a product of three constructs, it is the index of moderated moderated mediation.",
+                "By how much an indirect effect changes if its moderator rises by one. If the interval leaves out zero, the mediation depends on the moderator (Hayes). With two moderators that also change each other, there is an index for both together (moderated moderated mediation), and one for each of them while the other is low, average or high (conditional moderated mediation).",
             );
             judged.add(&mut s, "Index of moderated mediation", "Way", &judged.named(Part::Index, &names), true);
             sections.push(s);

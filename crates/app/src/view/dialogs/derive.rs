@@ -45,6 +45,8 @@ struct Rule {
 struct Sum {
     variables: Vec<String>,
     how: Combine,
+    /// A fixed number that comes after the variables.
+    number: String,
     with_gaps: bool,
     name: String,
 }
@@ -156,7 +158,7 @@ impl App {
     pub(super) fn combine_dialog(&mut self, ctx: &egui::Context, on: &Subject) {
         self.sheet(ctx, Dialog::CombineVariables, "sigma", format!("Combine variables of {}", on.name()), ui::width::MODAL_MD, |app, ui| {
             let d = &mut app.drafts.derive.combine;
-            ui.label("Makes one new variable out of several.");
+            ui.label("Makes one new variable out of several, or out of one and a fixed number.");
             ui.add_space(space::S);
             choose_variables(ui, "combine", on.set().variables(), &mut d.variables, numbers);
             ui.add_space(space::S);
@@ -170,23 +172,42 @@ impl App {
                     }
                 });
             });
-            let [first, others @ ..] = d.variables.as_slice() else {
-                app.end("Combine", false, Err("Choose at least two variables.".into()));
+            let Some((first, others)) = d.variables.split_first() else {
+                app.end("Combine", false, Err("Choose at least one variable.".into()));
                 return;
             };
+            // An average is only made of answers.
+            let fixed = match d.how {
+                Combine::Average => None,
+                Combine::Sum => Some("Plus"),
+                Combine::Difference => Some("Less"),
+                Combine::Product => Some("Times"),
+                Combine::Quotient => Some("Divided by"),
+            };
+            if let Some(word) = fixed {
+                ui.add_space(space::S);
+                ui.horizontal(|ui| {
+                    ui.label(ui::field_label(word));
+                    number_field(ui, "Fixed number", &mut d.number, "A number");
+                });
+            }
+            let number = if fixed.is_some() { typed_number("The fixed number", &d.number) } else { Ok(None) };
+            let rest: Vec<String> = others.iter().cloned().chain(number.iter().flatten().map(|n| mimamsa_data::short(*n))).collect();
             match d.how {
-                Combine::Sum | Combine::Average => drop(ui.checkbox(&mut d.with_gaps, "Use the answers there are if some are missing")),
-                Combine::Difference => drop(ui.label(ui::hint(format!("{first} less {}", listed(others))))),
-                Combine::Quotient => drop(ui.label(ui::hint(format!("{first} divided by {}", listed(others))))),
-                Combine::Product => {}
+                Combine::Sum | Combine::Average if !others.is_empty() => drop(ui.checkbox(&mut d.with_gaps, "Use the answers there are if some are missing")),
+                Combine::Difference if !rest.is_empty() => drop(ui.label(ui::hint(format!("{first} less {}", listed(&rest))))),
+                Combine::Quotient if !rest.is_empty() => drop(ui.label(ui::hint(format!("{first} divided by {}", listed(&rest))))),
+                _ => {}
             }
             heading(ui, "Name of the new variable");
             ui.add(ui::TextEdit::singleline(&mut d.name).name("Name of the new variable").hint_text(d.how.name_for(&d.variables)).desired_width(f32::INFINITY));
-            let ready = if others.is_empty() {
-                Err("Choose at least two variables.".into())
-            } else {
-                let gaps = d.with_gaps && matches!(d.how, Combine::Sum | Combine::Average);
-                Ok(("combine_variables", arguments(json!({ "data": on.name(), "variables": d.variables, "how": d.how, "with_gaps": gaps, "name": or_null(&d.name) }))))
+            let ready = match number {
+                Err(problem) => Err(problem),
+                Ok(None) if others.is_empty() => Err(if fixed.is_some() { "Choose another variable, or type a fixed number." } else { "Choose at least two variables." }.into()),
+                Ok(number) => {
+                    let gaps = d.with_gaps && !others.is_empty() && matches!(d.how, Combine::Sum | Combine::Average);
+                    Ok(("combine_variables", arguments(json!({ "data": on.name(), "variables": d.variables, "number": number, "how": d.how, "with_gaps": gaps, "name": or_null(&d.name) }))))
+                }
             };
             app.end("Combine", false, ready);
         });

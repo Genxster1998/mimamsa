@@ -3,7 +3,7 @@
 
 use mimamsa_data::{count, grouped};
 use mimamsa_model::{Measurement, Model};
-use mimamsa_stats::{Bootstrap, Bootstrapped, Estimate, Explained, Fit, Mat, Part, Plan, Pls, Sample, Scheme, Tested, Units, normality, scores};
+use mimamsa_stats::{Bootstrap, Bootstrapped, Conditional, Estimate, Explained, Fit, Indexed, LEVELS, Mat, Part, Plan, Pls, Sample, Scheme, Tested, Units, normality, scores};
 
 use crate::parts::{About, Judged, LARGE, QUALITY, RESULTS, algorithm, bars, details, drawing, finished, indicators, mark, method, missing, on_paths, power_of_ten, row, section, table};
 use crate::{Cell, Chart, Column, Mark, Marks, Report, Row, Rule, Section, Table};
@@ -88,6 +88,32 @@ impl Made<'_> {
         if m.from == m.moderator { self.arrow(m.from, m.to) } else { format!("{}, moderated by {}", self.arrow(m.from, m.to), self.plan.names[m.moderator]) }
     }
 
+    /// The ways that depend on moderators, for every mix of their values: the
+    /// name of each, and with the last moderator left out.
+    pub fn conditional(&self) -> Vec<(String, String)> {
+        let of = |c: &Conditional| {
+            let held = |m: &usize, by: &f64| format!("{} at {}", self.plan.names[*m], level(*by));
+            let one = |mix: &Vec<f64>| {
+                let (chain, all) = (self.chain(c.chain), c.moderators.iter().zip(mix).map(|(m, by)| held(m, by)).collect::<Vec<_>>());
+                let (last, others) = (&self.plan.names[c.moderators[all.len() - 1]], &all[..all.len() - 1]);
+                let with = if others.is_empty() { String::new() } else { format!(", with {}", others.join(", ")) };
+                (format!("{chain}, with {}", all.join(", ")), format!("{chain}, moderated by {last}{with}"))
+            };
+            c.mixes.iter().map(one).collect::<Vec<_>>()
+        };
+        self.plan.conditional.iter().flat_map(of).collect()
+    }
+
+    /// The names of `Plan::indices`.
+    pub fn indices(&self) -> Vec<String> {
+        let name = |c: &usize| self.plan.names[*c].as_str();
+        let one = |i: &Indexed| {
+            let held = i.held.map(|(m, by)| format!(", with {} at {}", name(&m), level(by)));
+            format!("{}, by {}{}", self.chain(i.chain), i.by.iter().map(name).collect::<Vec<_>>().join(" × "), held.unwrap_or_default())
+        };
+        self.plan.indices.iter().map(one).collect()
+    }
+
     /// Where the numbers of paths belong on the picture of the model.
     pub fn on_paths(&self, of: impl Fn(usize, usize) -> f64) -> Vec<Option<f64>> {
         on_paths(self.model, self.plan, of)
@@ -141,8 +167,13 @@ pub fn pls_report(about: &About, model: &Model, plan: &Plan, sample: &Sample, ho
     s.charts.push(bars("Total effects", all.iter().map(|(f, t)| (m.arrow(*f, *t), e.total[(*f, *t)])), None));
     sections.push(s);
 
-    if !plan.moderated.is_empty() {
+    if !(plan.moderated.is_empty() && plan.conditional.is_empty()) {
         sections.push(slopes(&m, how));
+    }
+    if !plan.indices.is_empty() {
+        let mut s = section(RESULTS, INDEX.0, INDEX.1);
+        s.tables.push(table(INDEX.0, "Way", vec![Column::new("Index")], m.indices().into_iter().zip(&e.indices).map(|(name, v)| row(name, [*v])).collect()));
+        sections.push(s);
     }
 
     sections.extend(higher(&m));
@@ -220,7 +251,7 @@ pub fn pls_report(about: &About, model: &Model, plan: &Plan, sample: &Sample, ho
     let mut s = section(
         QUALITY,
         "Discriminant validity",
-        "Whether constructs differ from each other. The heterotrait-monotrait ratio (HTMT) should be 0.85 or less, or 0.90 for constructs that are alike. By Fornell and Larcker, the square root of AVE, on the diagonal, should be more than the correlations beside and below it. By the cross loadings, each indicator should go together best with its own construct.",
+        "Whether constructs differ from each other. The heterotrait-monotrait ratio (HTMT) should be 0.85 or less, or 0.90 for constructs that are alike. By Fornell and Larcker, the square root of AVE, on the diagonal, should be more than the correlations beside and below it. By the cross loadings, each indicator should go together best with its own construct. A congruence coefficient close to 1 says that two constructs go together with all constructs in the same way, so that they may be the same thing.",
     );
     if factors.len() > 1 {
         s.tables.extend(m.half("Heterotrait-monotrait ratio (HTMT)", Some(Rule::Htmt), None, &e.htmt, &factors));
@@ -230,6 +261,9 @@ pub fn pls_report(about: &About, model: &Model, plan: &Plan, sample: &Sample, ho
         s.charts.push(bars("Heterotrait-monotrait ratio (HTMT)", pairs, Some(Rule::Htmt)));
     }
     s.tables.extend(m.half("Fornell-Larcker criterion", None, Some(&|c| e.ave[c].sqrt()), &e.correlations, &everyone));
+    if count_of > 2 {
+        s.tables.extend(m.half("Congruence coefficient", None, None, &e.congruence, &everyone));
+    }
     if plan.variables.len() * count_of <= 4000 {
         let columns = plan.names.iter().map(Column::new).collect();
         s.tables.push(table("Cross loadings", "Indicator", columns, plan.variables.iter().enumerate().map(|(v, name)| row(name, (0..count_of).map(|c| e.cross[(v, c)]))).collect()));
@@ -249,11 +283,14 @@ pub fn pls_report(about: &About, model: &Model, plan: &Plan, sample: &Sample, ho
         let mut s = section(
         QUALITY,
         "Model fit",
-        "How close the correlations that the model implies are to those in the data. An SRMR below 0.08 counts as a good fit, and an NFI above 0.90. Bootstrapping with all results tests SRMR, d_ULS and d_G. In the saturated model, all constructs go together freely.",
+        "How close the correlations that the model implies are to those in the data. An SRMR below 0.08 counts as a good fit, and an NFI above 0.90. Bootstrapping with all results tests SRMR, d_ULS and d_G. In the saturated model, all constructs go together freely. The GoF index can't tell right models from wrong ones, and only helps to compare groups.",
     );
     let fit = |name: &str, of: fn(&Fit) -> f64| row(name, [of(&fits[0]), of(&fits[1])]);
     let rows = vec![fit("SRMR", |f| f.srmr), fit("d_ULS", |f| f.d_uls), fit("d_G", |f| f.d_g), fit("Chi-square", |f| f.chi2), fit("NFI", |f| f.nfi)];
     s.tables.push(table("Model fit", "Measure", vec![Column::new("Saturated model"), Column::new("Estimated model")], rows));
+    if e.gof(plan).is_finite() {
+        s.tables.push(table("Goodness of fit index", "Measure", vec![Column::new("Estimated model")], vec![row("GoF", [e.gof(plan)])]));
+    }
         s
     });
     if !plan.products.is_empty() {
@@ -297,6 +334,7 @@ pub fn pls_report(about: &About, model: &Model, plan: &Plan, sample: &Sample, ho
     if plan.more_chains {
         notes.push(format!("There are more than {} indirect ways. Only these are listed one by one.", grouped(plan.chains.len())));
     }
+    notes.extend(unmixed(plan));
     notes.extend(missing(sample));
 
     let by_kind = |loading: bool| loadings.iter().zip(&weights).zip(&rules).map(|((l, w), r)| if *r == loading { *l } else { *w }).collect::<Vec<_>>();
@@ -440,6 +478,22 @@ fn copulas(m: &Made, sample: &Sample, how: &Pls) -> Option<Section> {
     Some(s)
 }
 
+/// The title of the index of moderated mediation, and what it says.
+const INDEX: (&str, &str) = (
+    "Index of moderated mediation",
+    "By how much an indirect effect changes if its moderator rises by one, which is one standard deviation if results are standardized (Hayes). Only for ways on which a single path is moderated. With two moderators that also change each other, there is an index for both together (moderated moderated mediation), and one for each of them while the other is low, average or high (conditional moderated mediation).",
+);
+
+/// Where a moderator is held, in words.
+fn level(by: f64) -> String {
+    if by == 0.0 { "its mean".into() } else { format!("{}{} SD", if by < 0.0 { "−" } else { "+" }, mimamsa_data::short(by.abs())) }
+}
+
+/// Says that not all ways that depend on moderators are listed.
+pub(crate) fn unmixed(plan: &Plan) -> Option<String> {
+    plan.more_conditional.then(|| "Some indirect effects depend on too many moderators, or there are too many of them, to list their conditional indirect effects.".into())
+}
+
 fn slopes(m: &Made, how: &Pls) -> Section {
     let (plan, e) = (m.plan, m.e);
     let mut s = section(
@@ -448,18 +502,12 @@ fn slopes(m: &Made, how: &Pls) -> Section {
         "How strong a path is while its moderator is one standard deviation below its mean, at its mean, and one above. Lines that aren't parallel show moderation. For a quadratic effect, it is how steep the curve is at these values of the construct itself.",
     );
     let columns = ["At −1 SD", "At the mean", "At +1 SD"].map(Column::new).to_vec();
-    s.tables.push(table("Conditional direct effects", "Path", columns.clone(), (0..plan.moderated.len()).map(|i| row(m.slope(i), e.slopes[i])).collect()));
-    // Ways that hold a moderated path, with the path as it is at each value.
-    let mut rows = Vec::new();
-    for (i, one) in plan.moderated.iter().enumerate().filter(|(_, one)| one.from != one.moderator) {
-        for (chain, effect) in plan.chains.iter().zip(&e.specific) {
-            let direct = e.path(plan, one.from, one.to);
-            if chain.windows(2).any(|w| w == [one.from, one.to]) && direct != 0.0 {
-                let name = format!("{}, moderated by {}", chain.iter().map(|n| plan.node(*n)).collect::<Vec<_>>().join(" → "), plan.names[one.moderator]);
-                rows.push(row(name, e.slopes[i].map(|slope| effect / direct * slope)));
-            }
-        }
+    if !plan.moderated.is_empty() {
+        s.tables.push(table("Conditional direct effects", "Path", columns.clone(), (0..plan.moderated.len()).map(|i| row(m.slope(i), e.slopes[i])).collect()));
     }
+    // The last moderator changes from column to column, others from row to row.
+    let effects = e.conditional.concat();
+    let rows: Vec<Row> = m.conditional().chunks(LEVELS.len()).zip(effects.chunks(LEVELS.len())).map(|(names, effects)| row(names[0].1.clone(), effects.iter().copied())).collect();
     if !rows.is_empty() {
         s.tables.push(table("Conditional indirect effects", "Way", columns, rows));
     }
@@ -528,6 +576,21 @@ pub fn bootstrap_report(about: &About, model: &Model, plan: &Plan, sample: &Samp
         judged.add(&mut s, "Conditional direct effects", "Path", &judged.named(Part::Slopes, &names), true);
         sections.push(s);
     }
+    if !plan.conditional.is_empty() {
+        let mut s = section(
+            RESULTS,
+            "Conditional indirect effects",
+            "The indirect effects while moderators are one standard deviation below their means, at their means, and one above. If some of them are there and others aren't, the mediation itself is moderated.",
+        );
+        let names: Vec<String> = m.conditional().into_iter().map(|(name, _)| name).collect();
+        judged.add(&mut s, "Conditional indirect effects", "Way", &judged.named(Part::Conditional, &names), true);
+        sections.push(s);
+    }
+    if !plan.indices.is_empty() {
+        let mut s = section(RESULTS, INDEX.0, &format!("{} If the interval leaves out zero, the mediation depends on the moderator.", INDEX.1));
+        judged.add(&mut s, INDEX.0, "Way", &judged.named(Part::Index, &m.indices()), true);
+        sections.push(s);
+    }
     let arms = m.arms();
     for (part, title, about) in [
         (Part::Loadings, "Outer loadings", "Whether each indicator goes together with its construct by more than chance."),
@@ -561,6 +624,9 @@ pub fn bootstrap_report(about: &About, model: &Model, plan: &Plan, sample: &Samp
             "Two constructs differ if the upper end of their HTMT interval is below 0.90, or below 0.85 if they are quite different things. This is best tested in one direction.",
         );
         judged.add(&mut s, "Heterotrait-monotrait ratio (HTMT)", "Constructs", &judged.named(Part::Htmt, &pairs), false);
+        if plan.constructs() > 2 {
+            judged.add(&mut s, "Congruence coefficient", "Constructs", &judged.named(Part::Congruence, &pairs), false);
+        }
         judged.add(&mut s, "Correlations of the constructs", "Constructs", &judged.named(Part::Correlations, &pairs), true);
         sections.push(s);
         let mut s = section(QUALITY, "Collinearity (VIF)", "How sure the variance inflation factors are.");

@@ -74,13 +74,13 @@ pub(super) fn list() -> Vec<Command> {
             "combine_variables",
             "Combine variables",
             Effect::Changes,
-            "Makes one new variable from several, such as the average of all questions about trust.",
+            "Makes one new variable from several, such as the average of all questions about trust, or from one and a fixed number, such as an income divided by 1000.",
             |app, a: CombineVariables| {
                 let id = app.chosen(&a.data)?;
                 let places = app.answers(id)?.find_numbers(&needed(a.variables)?)?;
                 let all = places.clone();
                 // Only the first one starts the work, which is for all of them.
-                app.make(id, vec![places[0]], "Combine", move |data, _| Ok(vec![data.combined(&all, a.how, a.with_gaps, a.name.as_deref())?]))
+                app.make(id, vec![places[0]], "Combine", move |data, _| Ok(vec![data.combined(&all, a.number, a.how, a.with_gaps, a.name.as_deref())?]))
             },
         ),
         Command::long(
@@ -197,8 +197,11 @@ struct CombineVariables {
     /// The data's name. The open data, if left out.
     #[serde(default)]
     data: Option<String>,
-    /// The variables to combine. For a difference or a quotient their order counts.
+    /// The variables to combine. For a difference or a quotient their order counts. One is enough with a `number`.
     variables: Vec<String>,
+    /// A fixed number that comes after the variables: it is added, subtracted, or what they are multiplied or divided by. Not for averages.
+    #[serde(default)]
+    number: Option<f64>,
     /// How they become one.
     how: Combine,
     /// Uses the answers there are if some are missing. Without it, one missing answer leaves the result empty. Only for sums and averages.

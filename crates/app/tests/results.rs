@@ -56,6 +56,25 @@ fn settings_change_what_comes_out() {
 }
 
 #[test]
+fn indicators_can_start_with_other_weights() {
+    let mut run = Run::example();
+    let start = |construct: &str, indicator: &str, weight: f64| json!({ "construct": construct, "indicator": indicator, "weight": weight });
+    run.long("estimate_pls", json!({}));
+    let usual = run.path("SAT → LOY");
+    // Loyalty is turned around, so that more of it means less.
+    let turned = json!([start("LOY", "LOY1", -1.0), start("LOY", "LOY2", 0.0), start("LOY", "LOY3", 0.0), start("LOY", "LOY4", 0.0)]);
+    run.long("estimate_pls", json!({ "starting_weights": turned }));
+    near(run.path("SAT → LOY"), -usual, 1e-6);
+    let settings = run.ask("read_results", json!({ "sections": ["Settings"] })).to_string();
+    assert!(settings.contains("-1 for LOY1; 0 for LOY2, LOY3, LOY4; 1 for all others"), "{settings}");
+    let fails = |run: &mut Run, weights: Value| run.fails("estimate_pls", json!({ "starting_weights": weights }));
+    assert!(fails(&mut run, json!([start("Happiness", "LOY1", 1.0)])).contains("no construct Happiness"));
+    assert!(fails(&mut run, json!([start("LOY", "SAT1", 1.0)])).contains("LOY has no indicator SAT1"));
+    let nothing = json!([start("SAT", "SAT1", 0.0), start("SAT", "SAT2", 0.0), start("SAT", "SAT3", 0.0)]);
+    assert!(fails(&mut run, nothing).contains("At least one indicator of SAT"));
+}
+
+#[test]
 fn bootstrapping_can_be_repeated_exactly() {
     let mut run = Run::example();
     let how = json!({ "samples": 500, "seed": 7 });

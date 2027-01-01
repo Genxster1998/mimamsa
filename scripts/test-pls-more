@@ -27,14 +27,17 @@ whole <- pls(filled)
 Y <- as.data.frame(unclass(whole$construct_scores)[, names(items)])
 
 # Each row is predicted by the model of all others, so chance has no part in it.
-predicted <- function() {
+# From the constructs that nothing leads to, or from those right before each one.
+predicted <- function(technique) {
+  direct <- identical(technique, predict_DA)
   goal <- unlist(items[endo], use.names = FALSE); from <- unlist(items[c("QUAL", "PRICE", "SWITCH")], use.names = FALSE)
   out <- list(pls = NULL, lm = NULL, ia = NULL, scores = NULL, actual = NULL)
   for (i in seq_len(nrow(filled))) {
     train <- filled[-i, ]; test <- filled[c(i, i), ] # seminr can't predict a single row
-    m <- pls(train); p <- quiet(predict(m, testData = test, technique = predict_EA)); first <- function(m, which) unlist(as.data.frame(unclass(m))[1, which])
+    m <- pls(train); p <- quiet(predict(m, testData = test, technique = technique)); first <- function(m, which) unlist(as.data.frame(unclass(m))[1, which])
     out$pls <- rbind(out$pls, first(p$predicted_items, goal)); out$scores <- rbind(out$scores, first(p$predicted_composite_scores, endo)); out$actual <- rbind(out$actual, sapply(endo, function(n) sum((unlist(test[1, items[[n]]]) - colMeans(train[items[[n]]])) / apply(train[items[[n]]], 2, sd) * m$outer_weights[items[[n]], n])))
-    l <- lm(as.matrix(train[goal]) ~ ., train[from]); out$lm <- rbind(out$lm, predict(l, test[from])[1, ])
+    lms <- lapply(endo, function(n) { x <- if (direct) unlist(items[before[[n]]], use.names = FALSE) else from; predict(lm(as.matrix(train[items[[n]]]) ~ ., train[x]), test[x])[1, ] })
+    out$lm <- rbind(out$lm, unlist(lms))
     out$ia <- rbind(out$ia, colMeans(train[goal]))
   }
   X <- as.matrix(filled[goal]); e <- lapply(out[c("pls", "lm", "ia")], function(p) X - p)
@@ -120,7 +123,13 @@ higher <- function(weights) {
   h <- pls(filled, m, s); list(paths = table(h$path_coef), r2 = table(h$rSquared), loadings = as.list(h$outer_loadings[c("QUAL", "PRICE"), "VALUE"]), weights = as.list(h$outer_weights[c("QUAL", "PRICE"), "VALUE"]))
 }
 
-all <- list(predict = predicted(), groups = groups(), fimix = list(two = segments(2), three = segments(3)), tetrads = list(QUAL = tetrads("QUAL"), LOY = tetrads("LOY")), ipma = importance("LOY"), components = components(),
-  copulas = list(one = corrected("LOY", "SAT"), two = corrected("LOY", c("SAT", "TRUST")), alone = corrected("TRUST", "QUAL"), normality = lapply(Y, normality)), blindfold = blindfold(),
+# One number for how much of the indicators and constructs is explained.
+goodness <- function() {
+  lines <- c(vapply(names(items), function(n) paste(n, "=~", paste(items[[n]], collapse = " + ")), ""), "TRUST ~ QUAL", "SAT ~ QUAL + PRICE + TRUST", "LOY ~ SAT + TRUST + SWITCH")
+  quiet(cSEM::calculateGoF(cSEM::csem(filled, paste(lines, collapse = "\n"), .disattenuate = FALSE, .PLS_weight_scheme_inner = "path", .tolerance = 1e-10)))
+}
+
+all <- list(predict = predicted(predict_EA), direct = predicted(predict_DA), groups = groups(), fimix = list(two = segments(2), three = segments(3)), tetrads = list(QUAL = tetrads("QUAL"), LOY = tetrads("LOY")), ipma = importance("LOY"), components = components(),
+  copulas = list(one = corrected("LOY", "SAT"), two = corrected("LOY", c("SAT", "TRUST")), alone = corrected("TRUST", "QUAL"), normality = lapply(Y, normality)), blindfold = blindfold(), congruence = table(congruence(whole)$congruence), gof = goodness(),
   higher = list(a = higher(correlation_weights), b = higher(regression_weights)), akaike = as.list(compute_itcriteria_weights(c(-10.2, -14.9, -13.3))))
 write(toJSON(all, digits = 12, auto_unbox = TRUE, na = "null"), file.path(into, "more.json"))
