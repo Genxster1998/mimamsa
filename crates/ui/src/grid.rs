@@ -369,11 +369,15 @@ impl<'a> Grid<'a> {
             state.x = x as f32;
         }
         if let Some(menu) = &mut self.cell_menu {
-            let at = if self.picked.is_some() { response.interact_pointer_pos().and_then(|p| frame.at(state, p, self.rows)) } else { state.cursor };
+            let at = response.interact_pointer_pos().and_then(|p| frame.at(state, p, self.rows));
+            // Asked before egui's memory is open: both need the same lock, and
+            // would wait for each other for ever.
+            let clicked = response.secondary_clicked();
             let kept = ui.data_mut(|d| {
                 let kept = d.get_temp_mut_or_default::<Option<Place>>(id.with("menu"));
-                if response.secondary_clicked() {
-                    *kept = at;
+                if clicked {
+                    // A row's number has nothing to offer.
+                    *kept = at.filter(|(_, column)| !self.numbered || *column > 0);
                 }
                 *kept
             });
