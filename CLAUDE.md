@@ -54,20 +54,22 @@ Actions checks each push to `main` too, and builds the Mac app.
   `basics.rs` (descriptions, frequencies, crosstabs, correlations, t-tests), `variance.rs`,
   `regression.rs`, `panel.rs`, `factors.rs` and `necessity.rs` write them from what `parts.rs`
   offers. `chart.rs` draws every chart once for the app, Excel and HTML. The app, Excel and HTML all show these.
+  `copied.rs` writes a table for the clipboard, so that Word and Excel paste it as one.
 - `crates/app`: the app. `command.rs` and `commands/` are what it can do,
   `app.rs` its state, `project.rs` projects on disk and undo, `tabs.rs` what is
   open, `board.rs` how an open model is shown, `image.rs` models as image files,
   `results.rs` calculating and which results are open, `analysis.rs` the methods
   that build on a model, `together.rs` those with several groups or models of
   CB-SEM, `stages.rs` what goes from results into the data, `jobs.rs` work in the
-  background, `window.rs` its window, `control/` how AI uses it.
+  background, `clipboard.rs` where copied tables go (not the computer's in tests),
+  `window.rs` its window, `control/` how AI uses it.
 - `crates/app/src/procedures/`: methods that need data but no model. Each describes
   itself as a `Procedure`, and its command, window, menu entry and results come from
   that. A new one needs that, a `Dialog` of the same name, a place in `OFFERS` and
   in `ANALYZE` in `view/actions.rs`, and its screens in the tests.
 - `crates/app/src/view/`: the screens. `mod.rs` arranges them, `actions.rs` lists
-  the buttons of the toolbar and search, `dialogs/` are the pop-ups. `canvas.rs`
-  is the model's canvas, `moves.rs` its geometry, tested on its own, and
+  the buttons of the toolbar and search, `dialogs/` are the pop-ups. `tab_row.rs` is
+  the row of open tabs, `canvas.rs` the model's canvas, `moves.rs` its geometry, tested on its own, and
   `results.rs` the pages of results.
 - `examples/`: a simulated survey and a simulated panel whose right results are
   known, to check with.

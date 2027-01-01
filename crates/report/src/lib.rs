@@ -7,6 +7,7 @@
 mod basics;
 mod cbsem;
 mod chart;
+mod copied;
 mod excel;
 mod factors;
 mod groups;
@@ -31,6 +32,7 @@ use serde::{Deserialize, Serialize};
 pub use basics::{Counts, correlations_report, crosstab_report, describe_report, frequencies_report, means_report};
 pub use cbsem::{cb_bootstrap_report, cbsem_report};
 pub use chart::{Boxed, Chart, Drawn, Spot, Trace};
+pub use copied::{Copied, Part};
 pub use excel::{excel, sheet_names};
 pub use factors::{factors_report, reliability_report};
 pub use groups::{multigroup_report, permutation_report};
@@ -345,20 +347,6 @@ impl Table {
             [one] => Some(format!("{}.", one.meaning())),
             all => Some(all.iter().map(|rule| format!("{}: {}.", mimamsa_data::listed(&of(*rule)), rule.meaning().replacen("Green", "green", 1))).collect::<Vec<_>>().join(" ")),
         }
-    }
-
-    /// As text with tabs, to paste into a sheet or a document.
-    pub fn tabs(&self, digits: usize) -> String {
-        let mut out = std::iter::once(self.of.as_str()).chain(self.columns.iter().map(|c| c.title.as_str())).collect::<Vec<_>>().join("\t");
-        for row in &self.rows {
-            out.push('\n');
-            out.push_str(&row.name);
-            for (column, cell) in self.columns.iter().zip(&row.cells) {
-                out.push('\t');
-                out.push_str(&column.show(cell, digits));
-            }
-        }
-        out
     }
 }
 

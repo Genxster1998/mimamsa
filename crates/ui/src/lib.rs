@@ -40,7 +40,7 @@ pub use headers::{
     collapsible, collapsible_with, fold, group_gap, group_title, indent_marked, info, more, more_text, panel_title, panel_title_with, section_after_rule, section_info_after_rule, section_rule,
     section_title, section_title_about, section_title_info, show_more,
 };
-pub use inputs::{Number, TextEdit, commit_field, copy_block, copy_button, ellipsize, flagged, search_field, text_viewer, unflagged};
+pub use inputs::{Number, TextEdit, commit_field, copy_block, copy_button, copy_pressed, ellipsize, flagged, search_field, text_viewer, unflagged};
 pub use layout::{Col, Flow, Scroll, ScrollOutputExt, SidePanel, col_width, contained, flow, left_panel, right_panel, scroll, table, virtual_rows, virtual_rows_to};
 pub use lists::{IconRow, RowOpts, drop_line, icon_row, list_row, list_row_actions, list_row_note, row, row_sized, row_with};
 pub use names::ReadableNames;

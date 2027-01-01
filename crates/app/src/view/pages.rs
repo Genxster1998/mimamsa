@@ -9,13 +9,11 @@ use serde_json::{Value as Json, json};
 
 use super::actions::{ADD_GROUP, ALL_ROWS, MAKE_GROUPS, PAGES};
 use super::dialogs::{choose_rows, which_arguments};
-use super::results::results_icon;
 use super::{bend, chance, end, percent, three};
 use crate::app::{App, Dialog, Front};
 use crate::project::{DataSet, Document};
 use crate::tabs::Page;
 
-const TABS: f32 = 28.0;
 /// The most cells that are copied at once.
 const COPIED: usize = 2_000_000;
 
@@ -72,48 +70,6 @@ impl App {
             Page::Correlations => self.correlations_page(ui, &data),
             Page::Groups => self.groups_page(ui, &open, &data),
         }
-    }
-
-    fn tab_row(&mut self, ui: &mut egui::Ui, document: &Document) {
-        let one = |tab: &Front| match tab {
-            Front::Data(id) => document.get(*id).map(|d| (d.name.clone(), if d.is_matrix() { "grid-3x3" } else { "table-2" })),
-            Front::Model(id) => document.model(*id).map(|m| (m.name.clone(), "waypoints")),
-            Front::Results(id) => document.result(*id).map(|r| (r.name.clone(), results_icon(r))),
-        };
-        let tabs: Vec<(Front, String, &str)> = self.row.iter().filter_map(|t| one(t).map(|(name, icon)| (*t, name, icon))).collect();
-        let front = self.front;
-        let bar = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), TABS));
-        ui.painter().rect_filled(bar, 0.0, ui::color::surface_window(ui));
-        let line = ui.visuals().widgets.noninteractive.bg_stroke;
-        ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, line);
-        ui.allocate_ui(bar.size(), |ui| {
-            ui.set_min_size(bar.size());
-            // What just came to the front comes into view.
-            let seen = ui.scope_id().with("tab in front");
-            let new = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default(seen), front) != front);
-            ui::Scroll::horizontal().without_bar().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    for (this, name, icon) in &tabs {
-                        let on = front == Some(*this);
-                        let (open, close, what) = match this {
-                            Front::Data(_) => ("open_data", "close_data", "data"),
-                            Front::Model(_) => ("open_model", "close_model", "model"),
-                            Front::Results(_) => ("open_results", "close_results", "results"),
-                        };
-                        let (shown, closed) = tab(ui, icon, name, on);
-                        if on && new {
-                            shown.scroll_to_me(None);
-                        }
-                        if closed || shown.middle_clicked() {
-                            self.ask(close, json!({ what: name }));
-                        } else if shown.clicked() && !on {
-                            self.ask(open, json!({ what: name }));
-                        }
-                    }
-                });
-            });
-        });
     }
 
     /// The pages of the data, and what can be set on this one.
@@ -639,39 +595,6 @@ fn matrix_text(names: &[String], values: &[Vec<f64>], high: std::ops::RangeInclu
     let number = |v: f64| if v.is_nan() { String::new() } else { mimamsa_data::exact(v) };
     let lines = high.filter(|r| *r < names.len()).map(|r| wide.clone().map(|c| if c == 0 { names[r].clone() } else { number(values[r][c - 1]) }).collect::<Vec<_>>().join("\t"));
     lines.collect::<Vec<_>>().join("\n")
-}
-
-/// A tab, and whether its cross was pressed.
-fn tab(ui: &mut egui::Ui, icon: &str, name: &str, on: bool) -> (egui::Response, bool) {
-    let font = egui::FontId::proportional(ui::size::LABEL);
-    let ink = if on { ui::color::ink_primary(ui) } else { ui::color::ink_secondary(ui) };
-    let mut job = egui::text::LayoutJob::simple_singleline(ui::icons::with(icon, name), font, ink);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(200.0);
-    let text = ui.fonts_mut(|f| f.layout_job(job));
-    let width = text.size().x + space::M + space::S + ui::ROW;
-    let (rect, r) = ui.allocate_exact_size(egui::vec2(width, TABS), egui::Sense::click());
-    ui::names::name_choice(&r, on, name);
-    let line = ui.visuals().widgets.noninteractive.bg_stroke;
-    if on {
-        ui.painter().rect_filled(rect, 0.0, ui.visuals().panel_fill);
-        ui.painter().hline(rect.x_range(), rect.top() + 1.0, egui::Stroke::new(2.0, ui::color::accent_indicator(ui)));
-    } else if r.hovered() {
-        ui.painter().rect_filled(rect, 0.0, ui::color::row_hover(ui));
-    }
-    ui.painter().vline(rect.right() - 0.5, rect.y_range(), line);
-    let at = egui::pos2(rect.left() + space::M, rect.center().y - text.size().y / 2.0);
-    ui.painter().galley(at, text, ink);
-    let cross = egui::Rect::from_center_size(egui::pos2(rect.right() - ui::ROW / 2.0, rect.center().y), egui::Vec2::splat(18.0));
-    let close = ui.interact(cross, r.id.with("close"), egui::Sense::click());
-    let close = ui::names::named(close, &format!("Close {name}"));
-    if on || r.hovered() || close.hovered() || close.has_focus() {
-        if close.hovered() {
-            ui.painter().rect_filled(cross, ui::radius::S, ui.visuals().widgets.hovered.weak_bg_fill);
-        }
-        ui.painter().text(cross.center(), egui::Align2::CENTER_CENTER, ui::icons::icon("x"), egui::FontId::proportional(ui::size::SMALL), ink);
-    }
-    let closed = close.clicked();
-    (r, closed)
 }
 
 /// Something that holds now, and goes away when it is pressed.

@@ -9,6 +9,7 @@ use egui_inspection::protocol::{Request, Response};
 use egui_inspection_tools::{BoxFuture, Transport};
 
 use super::{Answer, Ask, GONE, headless::Headless};
+use crate::clipboard::Clipboard;
 use crate::settings;
 
 /// How to reach the app.
@@ -70,7 +71,11 @@ pub async fn ask(link: Arc<dyn Link>, ask: Ask) -> Result<Answer, String> {
 
 pub fn connect(way: Way) -> Result<Arc<dyn Link>, String> {
     match way {
-        Way::NoWindow => Ok(Here::new(Headless::new(settings::Home::usual()))),
+        Way::NoWindow => {
+            let mut app = Headless::new(settings::Home::usual());
+            app.app.clipboard = Clipboard::computers();
+            Ok(Here::new(app))
+        }
         #[cfg(unix)]
         Way::Window => match unix::join() {
             Some(link) => Ok(link),

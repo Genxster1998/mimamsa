@@ -170,6 +170,13 @@ pub(super) fn list() -> Vec<Command> {
                 status(app)
             },
         ),
+        Command::new(
+            "copy_table",
+            "Copy a table",
+            Effect::Changes,
+            "Copies a table of results to the clipboard, for the person to paste into Word, Excel or another app as a table. What was on the clipboard is gone then, so only do it if they want to paste something. `read_results` gives you the numbers, and `export_results` writes all tables to a file.",
+            copy,
+        ),
         Command::long(
             "export_results",
             "Export results",
@@ -296,6 +303,48 @@ struct OpenResults {
     /// The title of one of the section's tables, or `Charts`. The first table, if left out.
     #[serde(default)]
     page: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct CopyTable {
+    /// The name of the results. Those in front, if left out.
+    #[serde(default)]
+    results: Option<String>,
+    /// The title of a section, such as `R-square`. The one that is shown, if left out.
+    #[serde(default)]
+    section: Option<String>,
+    /// The title of one of the section's tables. The one that is shown, or else the first, if left out.
+    #[serde(default)]
+    table: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct TableCopied {
+    section: String,
+    table: String,
+    /// How many there are, without the titles of the columns and the names of the rows.
+    rows: usize,
+    columns: usize,
+}
+
+fn copy(app: &mut App, a: CopyTable) -> Result<TableCopied, String> {
+    let id = app.chosen_result(&a.results)?;
+    let report = app.report_of(id)?;
+    let shown = app.binders.iter().find(|b| b.result == id).and_then(|b| Some((report.sections.get(b.section?)?, b.page)));
+    let (section, page) = match &a.section {
+        Some(title) => {
+            let section = report.section(title)?;
+            (section, shown.filter(|(s, _)| s.title == section.title).map_or(0, |(_, page)| page))
+        }
+        None => shown.ok_or("Say which section the table is in, such as `Path coefficients`.")?,
+    };
+    let titles = || section.tables.iter().map(|t| t.title.as_str()).collect::<Vec<_>>().join(", ");
+    let table = match &a.table {
+        Some(title) => section.tables.iter().find(|t| t.title.eq_ignore_ascii_case(title.trim())).ok_or_else(|| format!("{} has no table called {title}. It has: {}.", section.title, titles()))?,
+        None => section.tables.get(page).ok_or_else(|| format!("This page has no table. {} has: {}.", section.title, titles()))?,
+    };
+    app.clipboard.put(table.copied(&table.all(), usize::from(app.settings.decimals)))?;
+    Ok(TableCopied { section: section.title.clone(), table: table.title.clone(), rows: table.rows.len(), columns: table.columns.len() })
 }
 
 #[derive(Deserialize, JsonSchema)]

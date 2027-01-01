@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::board::Board;
+use crate::clipboard::Clipboard;
 use crate::command::{self, Object, Reply};
 use crate::glance::Glances;
 use crate::jobs::{Jobs, Who};
@@ -191,6 +192,7 @@ pub struct App {
     pub ai: Ai,
     pub quitting: bool,
     pub message: Option<Message>,
+    pub clipboard: Clipboard,
     /// The toolbar is the window's title bar too, as on a Mac.
     pub(crate) in_title_bar: bool,
     /// Where there is only room for one sidebar, it is the right one.
@@ -231,6 +233,7 @@ impl App {
             ai: Ai::default(),
             quitting: false,
             message: None,
+            clipboard: Clipboard::default(),
             in_title_bar: false,
             right_first: false,
             ctx: ctx.clone(),

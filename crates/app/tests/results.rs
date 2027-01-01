@@ -114,6 +114,26 @@ fn results_are_kept_apart_from_what_is_drawn() {
 }
 
 #[test]
+fn tables_are_copied_by_name() {
+    let mut run = Run::example();
+    run.long("estimate_pls", json!({}));
+    // Nothing is in front of the window yet but the model with its numbers.
+    assert!(run.fails("copy_table", json!({})).contains("Say which section"));
+    run.ask("set_decimals", json!({ "decimals": 2 }));
+    let answer = run.ask("copy_table", json!({ "section": "r-square" }));
+    assert_eq!((&answer["section"], &answer["table"]), (&json!("R-square"), &json!("R-square")));
+    let kept = run.0.app.clipboard.kept().unwrap().clone();
+    assert!(kept.text.lines().any(|l| l.starts_with("LOY\t0.35")) && kept.html.contains(">0.35</td>"), "{}", kept.text);
+    assert_eq!(answer["rows"], kept.text.lines().count() - 1);
+    assert!(run.fails("copy_table", json!({ "section": "R-square", "table": "Nothing" })).contains("It has: R-square"));
+    // The one that is shown.
+    run.ask("open_results", json!({ "section": "Path coefficients" }));
+    assert_eq!(run.ask("copy_table", json!({}))["section"], "Path coefficients");
+    run.ask("open_results", json!({ "section": "R-square", "page": "charts" }));
+    assert!(run.fails("copy_table", json!({})).contains("no table"));
+}
+
+#[test]
 fn what_cant_be_calculated_says_why() {
     let mut run = Run::example();
     run.ask("copy_model", json!({ "name": "Theory", "kind": "cb_sem" }));

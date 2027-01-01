@@ -16,6 +16,7 @@ mod search;
 mod sidebar;
 mod start;
 mod status;
+mod tab_row;
 mod toolbar;
 
 use mimamsa_ui::{self as ui, space};

@@ -69,6 +69,8 @@ methods of SPSS and Stata.
   regression with ROC curves, and necessary conditions (NCA) with bottleneck
   tables.
 - **Export models** as PNG, SVG or PDF, and **results** as Excel or HTML.
+- **Copy any table of results,** or a part of it, and paste it into Word or Excel as
+  a table.
 - **Use the scores:** add the scores of constructs or factors to your data as new
   variables, or the predictions and residuals of a regression.
 

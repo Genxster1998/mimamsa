@@ -207,14 +207,23 @@ pub fn ellipsize(s: &str, n: usize) -> String {
 }
 
 pub fn copy_button(ui: &mut egui::Ui, id: egui::Id, tip: &str, text: impl FnOnce() -> String, add: impl FnOnce(&mut egui::Ui, &str, &str) -> egui::Response) {
+    if copy_pressed(ui, id, tip, add) {
+        ui.ctx().copy_text(text());
+    }
+}
+
+/// A button that says for a moment that something was copied. Whoever asks
+/// does the copying.
+pub fn copy_pressed(ui: &mut egui::Ui, id: egui::Id, tip: &str, add: impl FnOnce(&mut egui::Ui, &str, &str) -> egui::Response) -> bool {
     let now = ui.input(|i| i.time);
     let copied = ui.data(|d| d.get_temp::<f64>(id)).is_some_and(|t| now - t < 1.5);
     let (icon, tip) = if copied { ("check", "Copied") } else { ("copy", tip) };
-    if add(ui, icon, tip).clicked() {
-        ui.ctx().copy_text(text());
+    let pressed = add(ui, icon, tip).clicked();
+    if pressed {
         ui.data_mut(|d| d.insert_temp(id, now));
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(1600));
     }
+    pressed
 }
 
 /// Text to copy as a whole, such as a command. Long lines wrap.

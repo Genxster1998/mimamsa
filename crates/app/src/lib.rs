@@ -3,6 +3,7 @@
 pub mod analysis;
 pub mod app;
 pub mod board;
+pub mod clipboard;
 pub mod command;
 mod commands;
 pub mod control;

@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use egui::{Sense, vec2};
 use mimamsa_model::Point;
-use mimamsa_report::{Cell, Chart, Mark, Report, Section, Table, Tint};
-use mimamsa_ui::{self as ui, GRID_ROW, Grid, GridColumn, GridState, IconRow, Look, Status, space};
+use mimamsa_report::{Cell, Chart, Mark, Part, Report, Section, Table, Tint};
+use mimamsa_ui::{self as ui, Cells, GRID_ROW, Grid, GridColumn, GridState, IconRow, Look, Status, space};
 use serde_json::{Value as Json, json};
 
 use super::actions::{ADD_SCORES, ADD_SEGMENTS, Action, BOOTSTRAP, ESTIMATE, EXPORT_RESULTS, MULTIGROUP, NEW_MODEL, PREDICT, RENAME_RESULTS, action_for, made_by};
@@ -195,9 +195,9 @@ impl App {
             ui.spacing_mut().item_spacing.y = space::XS;
             title(ui, "", &section.title, |ui| {
                 if let Some(table) = table
-                    && ui::row_icon(ui, "copy", "Copy this table").clicked()
+                    && ui::copy_pressed(ui, egui::Id::unique(("copy table", &section.title, page)), "Copy this table", ui::row_icon)
                 {
-                    ui.ctx().copy_text(table.tabs(usize::from(self.settings.decimals)));
+                    self.ask("copy_table", json!({ "section": section.title, "table": table.title }));
                 }
                 self.decimals(ui);
             });
@@ -223,9 +223,14 @@ impl App {
             Some(table) => {
                 let Some(binder) = self.binder_mut() else { return };
                 let mut state = std::mem::take(&mut binder.grid);
-                show_table(ui, table, digits, &mut state);
+                let copied = show_table(ui, table, digits, &mut state);
                 if let Some(binder) = self.binder_mut() {
                     binder.grid = state;
+                }
+                if let Some(part) = copied
+                    && let Err(problem) = self.clipboard.put(table.copied(&part, digits))
+                {
+                    self.report(problem);
                 }
             }
             None => show_charts(ui, section, digits),
@@ -396,7 +401,8 @@ fn page_name(section: &str, table: &str) -> String {
     }
 }
 
-fn show_table(ui: &mut egui::Ui, table: &Table, digits: usize, state: &mut GridState) {
+/// The table, and which part of it is to be copied.
+fn show_table(ui: &mut egui::Ui, table: &Table, digits: usize, state: &mut GridState) -> Option<Part> {
     let font = egui::FontId::proportional(ui::size::BODY);
     let wide = |ui: &egui::Ui, texts: &mut dyn Iterator<Item = &str>| {
         // The longest one is the widest, or nearly so.
@@ -421,21 +427,33 @@ fn show_table(ui: &mut egui::Ui, table: &Table, digits: usize, state: &mut GridS
         columns.push(GridColumn { title: column.title.clone(), width, right: !text, about: column.rule.map(|r| r.meaning()).unwrap_or_default(), ..Default::default() });
     }
     let (good, bad) = (ui::good(ui), ui::error(ui));
-    let shown = Grid::new(&table.title, table.rows.len(), &columns).frozen(1).two_lines().show(ui, state, |row, column, cell| {
+    let part = |(high, wide): &Cells, titled: bool| Part { rows: *high.start()..high.end() + 1, columns: *wide.start()..wide.end() + 1, titled };
+    let selected = state.selected();
+    let mut chosen = None;
+    let menu = |ui: &mut egui::Ui, at: (usize, usize)| {
+        // The selected cells if it is one of them that was pressed.
+        let cells = selected.clone().filter(|(high, wide)| high.contains(&at.0) && wide.contains(&at.1)).unwrap_or((at.0..=at.0, at.1..=at.1));
+        if ui.button(ui::icons::with("copy", "Copy")).clicked() {
+            chosen = Some(part(&cells, false));
+        }
+        if ui.button(ui::icons::with("table-properties", "Copy with titles")).clicked() {
+            chosen = Some(part(&cells, true));
+        }
+        ui.separator();
+        if ui.button(ui::icons::with("table-2", "Copy the whole table")).clicked() {
+            chosen = Some(table.all());
+        }
+    };
+    let shown = Grid::new(&table.title, table.rows.len(), &columns).frozen(1).two_lines().cell_menu(menu).show(ui, state, |row, column, cell| {
         let Some(row) = table.rows.get(row) else { return };
         let Some(at) = column.checked_sub(1) else { return cell.set(&row.name, Look::Plain) };
         let (Some(column), Some(value)) = (table.columns.get(at), row.cells.get(at)) else { return };
         cell.set(&column.show(value, digits), if matches!(value, Some(Cell::Text(_))) { Look::Plain } else { Look::Number });
         cell.ink = column.tint(value).map(|tint| if tint == Tint::Good { good } else { bad });
     });
-    if let Some((high, wide)) = shown.copy {
-        let one = |row: usize, column: usize| match column.checked_sub(1) {
-            None => table.rows[row].name.clone(),
-            Some(at) => table.columns[at].show(&table.rows[row].cells[at], digits),
-        };
-        let lines = high.take_while(|row| *row < table.rows.len()).map(|row| wide.clone().take_while(|c| *c <= table.columns.len()).map(|c| one(row, c)).collect::<Vec<_>>().join("\t"));
-        ui.ctx().copy_text(lines.collect::<Vec<_>>().join("\n"));
-    }
+    // All of it is pasted as a table of its own, a part often into another one.
+    let all = table.all();
+    chosen.or_else(|| shown.copy.map(|cells| part(&cells, false)).map(|p| if (&p.rows, &p.columns) == (&all.rows, &all.columns) { all } else { p }))
 }
 
 fn show_charts(ui: &mut egui::Ui, section: &Section, digits: usize) {

@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use crate::app::App;
+use crate::clipboard::Clipboard;
 use crate::settings;
 #[cfg(unix)]
 use crate::{
@@ -43,6 +44,7 @@ struct Window {
 impl Window {
     fn new(ctx: &egui::Context, own: Option<PathBuf>) -> Self {
         let mut app = App::new(ctx, settings::Home::usual());
+        app.clipboard = Clipboard::computers();
         app.in_title_bar = cfg!(target_os = "macos");
         app.open_last();
         let own = own.and_then(|path| open_door(&mut app, ctx, path));
@@ -73,6 +75,7 @@ fn open_door(app: &mut App, ctx: &egui::Context, path: PathBuf) -> Option<Door> 
 impl Window {
     fn new(ctx: &egui::Context, _: Option<PathBuf>) -> Self {
         let mut app = App::new(ctx, settings::Home::usual());
+        app.clipboard = Clipboard::computers();
         app.open_last();
         Self { app }
     }
