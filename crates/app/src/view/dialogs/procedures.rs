@@ -8,20 +8,19 @@ use mimamsa_ui::{self as ui, space};
 use serde_json::{Value, json};
 
 use super::results::stop_at;
-use super::{arguments, choose_rows, heading, picked, which_arguments};
+use super::{arguments, heading, picked, which};
 use crate::app::{App, Dialog};
 use crate::command::Object;
 use crate::glance::Shape;
 use crate::procedures::{Field, Kind, Offer, offer_of};
 use crate::project::{Kept, ResultSet};
-use crate::tabs::Which;
 use crate::view::fields::{choose_variables, pick_variable_or, pick_variables, value_name};
 
 /// What is filled in in one of them.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Draft {
     data: u64,
-    which: Which,
+    rows: which::Draft,
     /// The arguments of the command.
     settings: Object,
     /// What is typed in fields that aren't right or complete while typing.
@@ -88,8 +87,7 @@ impl App {
             if (offer.check)(&settings).is_ok() {
                 d.settings = settings;
             }
-            let there = |w: &Which| !w.filtered && w.group.as_ref().is_none_or(|g| set.groups().iter().any(|one| one.name == *g));
-            d.which = Some(r.how.which.clone()).filter(there).unwrap_or_default();
+            d.rows = which::Draft::like(&r.how, set.groups());
         } else if let Some((field, fits)) = offer.fields.iter().find_map(|f| if let Kind::Variables(fits) = f.kind { Some((f, fits)) } else { None }) {
             d.set(field.key, picked(self, data, |v| fits.has(v)));
         }
@@ -113,7 +111,8 @@ impl App {
                     lacks = lacks.or(app.procedure_field(ui, field, set.variables(), &mut d).err());
                 }
             }
-            ui::setting_row(ui, "Rows", Some("All of them, a group, or those that the filter leaves."), |ui| choose_rows(app, ui, "procedure", d.data, &mut d.which));
+            let data = d.data;
+            d.rows.choose(app, ui, "procedure", data, true);
             ui.add_space(space::S);
             if offer.fields.iter().any(|f| f.fine) {
                 ui::fold(ui, &format!("more-{}", offer.name), "More settings", |ui| {
@@ -124,10 +123,10 @@ impl App {
                     }
                 });
             }
-            let ready = match lacks {
+            let ready = match lacks.or(d.rows.lacks()) {
                 Some(lacks) => Err(lacks),
                 None => (offer.check)(&d.settings).map(|settings| {
-                    let mut all = which_arguments(&d.which, Value::Object(settings));
+                    let mut all = d.rows.arguments(Value::Object(settings));
                     all["data"] = json!(set.name);
                     (offer.name, arguments(all))
                 }),
@@ -233,7 +232,7 @@ impl App {
     /// Chooses one of the values that a variable has.
     fn choose_value(&mut self, ui: &mut egui::Ui, key: &'static str, title: &str, none: &str, variable: Option<&Variable>, d: &mut Draft) {
         let now: Option<Answer> = d.settings.get(key).and_then(|v| serde_json::from_value(v.clone()).ok());
-        let shape = variable.and_then(|v| self.shape(d.data, &v.name, &Which::default()));
+        let shape = variable.and_then(|v| self.shape(d.data, &v.name, &crate::tabs::Which::default()));
         let values: Vec<Answer> = match shape.as_deref() {
             Some(Shape::Values(tally)) => tally.values.iter().map(|c| c.value.clone()).collect(),
             _ => Vec::new(),

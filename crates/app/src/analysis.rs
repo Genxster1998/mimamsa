@@ -116,6 +116,12 @@ impl Analysis {
         }
     }
 
+    /// Whether it can be done for several groups one by one. Not if it compares
+    /// groups itself or looks for some.
+    pub fn is_for_each_group(&self) -> bool {
+        self.groups().is_empty() && !matches!(self, Self::Fimix(_) | Self::Pos(_))
+    }
+
     /// The name of the other model that it needs.
     pub fn other(&self) -> Option<&str> {
         if let Self::Compare { with, .. } | Self::Fit { with } = self { Some(with) } else { None }

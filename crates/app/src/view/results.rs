@@ -38,6 +38,8 @@ enum Line {
         count: usize,
     },
     Results(usize),
+    /// One of several groups, or all of them side by side.
+    Group(Option<usize>),
     /// A section of the results in front, or the model.
     Section(Option<usize>),
 }
@@ -98,11 +100,19 @@ impl App {
             return;
         }
         let open = self.binder().map(|b| (b.result, b.section));
-        let report = open.and_then(|(id, _)| self.report_of(id).ok());
+        let whole = open.and_then(|(id, _)| self.report_of(id).ok());
+        let report = open.and_then(|(id, _)| self.shown_report(id).ok());
+        let group = self.binder().and_then(|b| b.group);
         let mut lines = vec![Line::Heading { id: "list-results".into(), title: "Calculated".into(), count: document.results.len() }];
         if ui::is_open("list-results", true) {
             // The newest first.
             lines.extend((0..document.results.len()).rev().map(Line::Results));
+        }
+        if let Some(whole) = whole.as_ref().filter(|w| !w.groups.is_empty()) {
+            lines.push(Line::Heading { id: "list-shown-groups".into(), title: "Groups".into(), count: whole.groups.len() });
+            if ui::is_open("list-shown-groups", true) {
+                lines.extend(std::iter::once(None).chain((0..whole.groups.len()).map(Some)).map(Line::Group));
+            }
         }
         if let Some(report) = &report {
             if report.has_picture() {
@@ -124,6 +134,13 @@ impl App {
             ui::virtual_rows(ui, GRID_ROW, lines.len(), |ui, i| match &lines[i] {
                 Line::Heading { id, title, count } => heading(ui, id, title, *count),
                 Line::Results(at) => self.results_row(ui, &document, &document.results[*at]),
+                Line::Group(at) => {
+                    let name = at.and_then(|g| whole.as_ref()?.groups.get(g)).map(|g| g.name.as_str());
+                    let (icon, text) = name.map_or(("columns-2", "Side by side"), |name| ("users-round", name));
+                    if ui::icon_row(ui, IconRow { icon, text, selected: *at == group, depth: 1, ..Default::default() }).clicked() {
+                        self.ask("open_results", json!({ "group": name }));
+                    }
+                }
                 Line::Section(at) => {
                     let section = at.and_then(|s| report.as_ref()?.sections.get(s));
                     let (icon, text) = section.map_or(("waypoints", "Model with its numbers"), |s| (if s.tables.is_empty() { "chart-column" } else { "table-2" }, &s.title));
@@ -158,7 +175,7 @@ impl App {
 
     /// The middle while results are in front.
     pub(super) fn results_page(&mut self, ui: &mut egui::Ui, id: u64) {
-        let report = match self.report_of(id) {
+        let report = match self.shown_report(id) {
             Ok(report) => report,
             Err(problem) => {
                 ui.add_space(space::L);
@@ -297,7 +314,7 @@ impl App {
     /// The right sidebar: what these results are.
     pub(super) fn results_details(&mut self, ui: &mut egui::Ui) {
         let Some(id) = self.binder().map(|b| b.result) else { return };
-        let (Ok(report), Ok(set)) = (self.report_of(id), self.result(id).cloned()) else { return };
+        let (Ok(report), Ok(set)) = (self.shown_report(id), self.result(id).cloned()) else { return };
         title(ui, results_icon(&set), &set.name, |ui| {
             if ui::row_icon(ui, "trash-2", "Delete these results").clicked() {
                 self.ask("delete_results", json!({ "results": [set.name] }));

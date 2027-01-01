@@ -41,6 +41,22 @@ pub struct Which {
     pub filtered: bool,
 }
 
+/// Which rows a calculation is made from, or several groups one by one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Each {
+    #[serde(flatten)]
+    pub which: Which,
+    /// The names of several groups. Each of them is calculated by itself, and the results have them side by side. To test whether groups differ, use `permute_groups`, `compare_groups` or `compare_cbsem_groups` instead.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
+    /// Also calculates all rows together, beside `groups`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub with_all: bool,
+}
+
+/// What a page of results with all rows is called, beside those of groups.
+pub(crate) const ALL_ROWS: &str = "All rows";
+
 /// What stands for a missing answer to a variable.
 pub(crate) type Marks = (Vec<Value>, Option<[f64; 2]>);
 

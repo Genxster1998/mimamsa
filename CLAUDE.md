@@ -55,6 +55,7 @@ Actions checks each push to `main` too, and builds the Mac app.
   `regression.rs`, `panel.rs`, `factors.rs` and `necessity.rs` write them from what `parts.rs`
   offers. `chart.rs` draws every chart once for the app, Excel and HTML. The app, Excel and HTML all show these.
   `copied.rs` writes a table for the clipboard, so that Word and Excel paste it as one.
+  `beside.rs` puts the results of several groups side by side.
 - `crates/app`: the app. `command.rs` and `commands/` are what it can do,
   `app.rs` its state, `project.rs` projects on disk and undo, `tabs.rs` what is
   open, `board.rs` how an open model is shown, `image.rs` models as image files,

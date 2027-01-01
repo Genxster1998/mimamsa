@@ -8,7 +8,7 @@ use calamine::{Data as Value, Reader, Xlsx, open_workbook_from_rs};
 use common::{dot, model, survey, table, value, whole};
 use mimamsa_data::{Progress, Rows};
 use mimamsa_model::{Kind, Measurement, Model};
-use mimamsa_report::{About, Cell, Chart, Chosen, Report, bootstrap_report, cb_bootstrap_report, cbsem_report, excel, html, pls_report, sheet_names};
+use mimamsa_report::{About, Cell, Chart, Chosen, Grouped, Report, bootstrap_report, cb_bootstrap_report, cbsem_report, excel, html, pls_report, sheet_names, side_by_side};
 use mimamsa_stats::{Bootstrap, CbSem, Layout, Means, Plan, Pls, Sample, Units, bootstrap, bootstrap_cb, estimate, estimate_cb, fit};
 
 fn reports(m: &Model, how: &Pls, complete: bool) -> (Report, Report) {
@@ -188,6 +188,31 @@ fn excel_files_hold_every_table() {
             }
         }
     }
+}
+
+#[test]
+fn files_of_several_groups_hold_all_of_them() {
+    let (pls, _) = reports(&model(), &Pls::default(), false);
+    let groups = ["New customers: all", "Returning customers"].map(|name| Grouped { name: name.into(), report: std::sync::Arc::new(pls.clone()) });
+    let all = side_by_side(groups.into());
+    let each = pls.sections.len() + 1;
+    let names = sheet_names(&all);
+    assert_eq!(names.len(), all.sections.len() + 2 * each);
+    assert!(names.iter().all(|n| n.chars().count() <= 31) && names.iter().any(|n| n == "Path coefficient, New custom"), "{names:?}");
+    let bytes = excel(&all, Chosen::FIRST, 3, "Made with Mimamsa", &dot).unwrap();
+    let book: Xlsx<_> = open_workbook_from_rs(Cursor::new(bytes)).unwrap();
+    assert_eq!(book.sheet_names()[1..], names[..]);
+
+    let page = html(&all, Chosen::FIRST, 3, "Made with Mimamsa", "Mimamsa (2026).");
+    assert_eq!(page.matches("<figure class=\"model\">").count(), 2);
+    for (i, _) in page.match_indices("href=\"#") {
+        let id = page[i + 7..].split('"').next().unwrap();
+        assert_eq!(page.matches(&format!("id=\"{id}\"")).count(), 1, "{id}");
+    }
+
+    // They can be kept and read again.
+    let back: Report = serde_json::from_str(&serde_json::to_string(&all).unwrap()).unwrap();
+    assert_eq!(back, all);
 }
 
 #[test]

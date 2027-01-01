@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use mimamsa_data::{Column, Condition, Data, Matrix, Progress, Rows, Scale, Variable, matching};
 use mimamsa_model::{Kind, Model, Point};
-use mimamsa_report::{About, Chosen, Report, bootstrap_report, cb_bootstrap_report, cbsem_report, pls_report};
+use mimamsa_report::{About, Chosen, Grouped, Report, bootstrap_report, cb_bootstrap_report, cbsem_report, pls_report, side_by_side};
 use mimamsa_stats::{Layout, Plan, Pls, Sample, Scheme, Units, bootstrap, bootstrap_cb, estimate, estimate_cb, explained_by, factor_scores, fit, mean_scores, scores};
 use mimamsa_ui::GridState;
 use serde::Serialize;
@@ -30,6 +30,9 @@ pub const DECIMALS: u8 = 8;
 /// Results that are open.
 pub struct Binder {
     pub result: u64,
+    /// Which of several groups is shown, by its place. Without one, all of them
+    /// side by side.
+    pub group: Option<usize>,
     /// The section that is shown, by its place. Without one, it is the model.
     pub section: Option<usize>,
     /// Which of its tables is shown. After them come its charts.
@@ -45,7 +48,7 @@ pub struct Binder {
 
 impl Binder {
     fn new(result: u64) -> Self {
-        Self { result, section: None, page: 0, chosen: Chosen::FIRST, fit: true, zoom: 1.0, centre: Point::default(), grid: GridState::default() }
+        Self { result, group: None, section: None, page: 0, chosen: Chosen::FIRST, fit: true, zoom: 1.0, centre: Point::default(), grid: GridState::default() }
     }
 
     /// Turns to another page.
@@ -131,6 +134,31 @@ impl App {
         self.project_mut()?.report(id)
     }
 
+    /// What is shown of them: one of several groups, or else all there is.
+    pub(crate) fn shown_report(&mut self, id: u64) -> Result<Arc<Report>, String> {
+        let group = self.binders.iter().find(|b| b.result == id).and_then(|b| b.group);
+        let report = self.report_of(id)?;
+        Ok(group.and_then(|g| report.groups.get(g)).map_or_else(|| report.clone(), |g| g.report.clone()))
+    }
+
+    /// Turns to one of several groups, or to all of them side by side. Stays at
+    /// the same part, if that is there, too.
+    pub(crate) fn turn_to_group(&mut self, id: u64, name: Option<&str>) -> Result<(), String> {
+        let whole = self.report_of(id)?;
+        let group = name.map(|name| group_in(&whole, name)).transpose()?;
+        let before = self.shown_report(id)?;
+        let after = group.map_or_else(|| whole.clone(), |g| whole.groups[g].report.clone());
+        let binder = self.binder_for(id)?;
+        let title = binder.section.and_then(|s| before.sections.get(s)).map(|s| &s.title);
+        let section = title.and_then(|t| after.sections.iter().position(|s| s.title == *t));
+        let page = if section.is_some() { binder.page } else { 0 };
+        // Side by side, tables are wider, and a page may be a chart there.
+        let pages = section.and_then(|s| after.sections.get(s)).map_or(0, |s| s.tables.len() + usize::from(!s.charts.is_empty()));
+        binder.turn(section, if page < pages { page } else { 0 });
+        binder.group = group;
+        Ok(())
+    }
+
     /// The results in front.
     pub fn binder(&self) -> Option<&Binder> {
         let Front::Results(id) = self.front? else { return None };
@@ -181,10 +209,13 @@ impl App {
     pub(crate) fn show_result(&mut self, id: u64) -> Result<(), String> {
         // Who calculates again wants to see the same part as before.
         let method = self.result(id)?.method.clone();
-        let before = self.binder().filter(|s| self.result(s.result).is_ok_and(|r| r.method == method)).map(|s| (s.section, s.page, s.chosen));
+        let before = self.binder().filter(|s| self.result(s.result).is_ok_and(|r| r.method == method)).map(|s| (s.section, s.page, s.chosen, s.group));
         let new = !self.binders.iter().any(|s| s.result == id);
         let report = self.report_of(id)?;
-        let sections = report.sections.len();
+        let groups = report.groups.len();
+        // Side by side if it has several groups, unless one of them was shown.
+        let same = before.and_then(|(.., g)| g).filter(|g| *g < groups);
+        let sections = same.map_or(report.sections.len(), |g| report.groups[g].report.sections.len());
         // The methods that build on PLS-SEM have a finding of their own, which the
         // model doesn't show. A map is there to be looked at.
         let how = &self.result(id)?.how;
@@ -194,8 +225,12 @@ impl App {
         if let Some(page) = first.filter(|_| new) {
             (binder.section, binder.page) = (Some(0), page);
         }
-        if let Some((section, page, chosen)) = before.filter(|(section, ..)| new && section.is_none_or(|s| s < sections)) {
-            (binder.section, binder.page, binder.chosen) = (section, page, chosen);
+        if let Some((section, page, chosen, group)) = before.filter(|(section, ..)| new && section.is_none_or(|s| s < sections)) {
+            // The sections of one group aren't those of all of them.
+            if group.is_some() == same.is_some() {
+                (binder.section, binder.page) = (section, page);
+            }
+            (binder.chosen, binder.group) = (chosen, same);
         }
         self.front = Some(Front::Results(id));
         if matches!(self.settings.view, View::Data | View::Models) {
@@ -233,6 +268,7 @@ impl App {
         how.conditions = self.conditions(data, &how.which)?;
         // A filter that leaves everything is none.
         how.which.filtered &= how.which.group.is_some() || !how.conditions.is_empty();
+        self.find_groups(data, &mut how)?;
         let group = match (&how.which.group, &source) {
             (Some(group), _) => Some(group.clone()),
             (None, Source::Rows(data)) if how.which.filtered => Some(in_words(&how.conditions, data)),
@@ -241,7 +277,7 @@ impl App {
         let about = About { model_name: set.name.clone(), data_name: self.set(data)?.name.clone(), group };
         let task = Task::new(&set.model, other.as_ref(), &how)?;
         let rows = if let Source::Rows(data) = &source { data.rows } else { 0 };
-        let size = cells(rows, &how, task.variables().len());
+        let size = cells(rows, &how, task.variables().len()).saturating_mul(how.parts().len().max(1));
         let project = self.project_mut()?;
         let (files, folder) = (project.files(), project.folder().to_path_buf());
         let method = match &how.analysis {
@@ -257,7 +293,7 @@ impl App {
         }
         let of = how.clone();
         let work = move |progress: &Progress| {
-            let report = work_out(&about, &set.model, &task, &source, &of, progress)?;
+            let report = for_each(&about, &of, progress, |about, how| work_out(about, &set.model, &task, &source, how, progress))?;
             progress.check()?;
             Ok((files.save_report(&report)?, report))
         };
@@ -277,6 +313,34 @@ impl App {
             app.show_result(id)?;
             done(app, id)
         })
+    }
+
+    /// Looks up the groups that are calculated one by one. A single one is the
+    /// same as choosing its rows.
+    pub(crate) fn find_groups(&self, data: u64, how: &mut Calculation) -> Result<(), String> {
+        if how.groups.is_empty() {
+            how.with_all = false;
+            return Ok(());
+        }
+        if how.which.group.is_some() {
+            return Err("Choose a single `group`, or several `groups`, but not both.".into());
+        }
+        if how.analysis.as_ref().is_some_and(|a| !a.is_for_each_group()) {
+            return Err("This method looks at groups itself. Choose all rows, or a single group.".into());
+        }
+        if let Some(twice) = how.groups.iter().enumerate().find_map(|(i, g)| how.groups[..i].iter().any(|o| o.name == g.name).then_some(&g.name)) {
+            return Err(format!("{twice} is there twice. Choose each group once."));
+        }
+        let all = self.set(data)?.groups();
+        for group in &mut how.groups {
+            *group = all.iter().find(|g| g.name == group.name).cloned().ok_or_else(|| format!("There is no group called {}.", group.name))?;
+        }
+        if let ([one], false) = (how.groups.as_slice(), how.with_all) {
+            how.which.group = Some(one.name.clone());
+            how.conditions.splice(0..0, one.conditions.iter().cloned());
+            how.groups.clear();
+        }
+        Ok(())
     }
 
     /// Whether a model is ready to be calculated, or else what it lacks.
@@ -303,14 +367,22 @@ impl App {
     }
 
     /// Adds the scores of the constructs to the data that results are of, as new variables.
-    pub(crate) fn add_scores<O: Serialize + 'static>(&mut self, result: u64, done: fn(Vec<Variable>) -> O) -> Result<Later<O>, String> {
-        let set = self.result(result)?.clone();
+    /// Of several groups it is the one that is named, or else shown.
+    pub(crate) fn add_scores<O: Serialize + 'static>(&mut self, result: u64, group: Option<String>, done: fn(Vec<Variable>) -> O) -> Result<Later<O>, String> {
+        let mut set = self.result(result)?.clone();
+        let whole = self.report_of(result)?;
+        let shown = self.binders.iter().find(|b| b.result == result).and_then(|b| b.group);
+        let group = group.map(|name| group_in(&whole, &name)).transpose()?.or(shown);
+        if !set.how.groups.is_empty() {
+            let (name, how) = group.and_then(|g| set.how.parts().into_iter().nth(g)).ok_or("These results are of several groups. Turn to one of them first.")?;
+            (set.name, set.how) = (format!("{}, {name}", set.name), how);
+        }
         let data = self.answers(set.data).map_err(|e| if self.set(set.data).is_ok() { e } else { "The data of these results isn't in the project any more.".into() })?;
         let of_data = set.how.procedure.as_ref().map(|p| p.offer()).transpose()?;
         if of_data.is_some_and(|o| o.adds.is_empty()) {
             return Err(procedures::NOTHING_TO_ADD.into());
         }
-        let model = self.report_of(result)?.model.clone();
+        let model = whole.model.clone();
         let means = matches!(set.how.analysis, Some(Analysis::Process(_)));
         // Scores are those of the model itself, whatever was worked out from it.
         let set = ResultSet { how: Calculation { analysis: None, ..set.how }, ..set };
@@ -384,6 +456,33 @@ fn in_range(how: &Calculation) -> Result<(), String> {
         Some(b) if !(0.001..=0.5).contains(&b.level) => Err("The significance level has to be between 0.001 and 0.5.".into()),
         _ => Ok(()),
     }
+}
+
+/// The place of a group in a report of several.
+pub(crate) fn group_in(report: &Report, name: &str) -> Result<usize, String> {
+    let all = || mimamsa_data::listed(&report.groups.iter().map(|g| &g.name).collect::<Vec<_>>());
+    match report.groups.iter().position(|g| g.name.eq_ignore_ascii_case(name.trim())) {
+        Some(at) => Ok(at),
+        None if report.groups.is_empty() => Err("These results aren't of several groups.".into()),
+        None => Err(format!("These results have no group called {name}. They have {}.", all())),
+    }
+}
+
+/// Works something out once, or for each of several groups.
+pub(crate) fn for_each(about: &About, how: &Calculation, progress: &Progress, one: impl Fn(&About, &Calculation) -> Result<Report, String>) -> Result<Report, String> {
+    let parts = how.parts();
+    if parts.is_empty() {
+        return one(about, how);
+    }
+    progress.rounds(parts.len() as u64);
+    let mut groups = Vec::with_capacity(parts.len());
+    for (name, how) in parts {
+        let about = About { group: Some(name.clone()), ..about.clone() };
+        let report = one(&about, &how).map_err(|e| if progress.stopped() { e } else { format!("{name}: {e}") })?;
+        groups.push(Grouped { name, report: Arc::new(report) });
+        progress.round();
+    }
+    Ok(side_by_side(groups))
 }
 
 /// Conditions as a sentence.

@@ -81,7 +81,8 @@ impl App {
     pub(super) fn large_as(&mut self, ui: &mut egui::Ui, action: &'static Action, title: &str) {
         let keys = if action.keys.is_empty() { String::new() } else { ui::icons::shortcut(action.keys) };
         let button = egui::Button::new(ui::icons::with(action.icon, title)).shortcut_text(keys).min_size(egui::vec2(ui.available_width(), ui::control::ROW_TALL));
-        if ui.add(button).clicked() {
+        let lacks = self.lacks(action);
+        if ui.add_enabled(lacks.is_none(), button).on_disabled_hover_text(lacks.unwrap_or_default()).clicked() {
             self.press(action);
         }
         ui.add_space(space::S);

@@ -575,6 +575,7 @@ impl App {
         let segments = || self.binder().and_then(|b| self.result(b.result).ok()).is_some_and(|r| matches!(r.how.analysis, Some(Analysis::Fimix(_) | Analysis::Pos(_))));
         let regression = || self.binder().and_then(|b| self.result(b.result).ok()).and_then(|r| r.how.procedure.as_ref()?.regression()).is_some();
         let method = || self.result(self.binder()?.result).ok()?.how.procedure.as_ref()?.offer().ok();
+        let all_groups = || self.binder().is_some_and(|b| b.group.is_none() && self.result(b.result).is_ok_and(|r| !r.how.groups.is_empty()));
         let nothing_to_add = || method().is_some_and(|o| o.adds.is_empty());
         match action.needs {
             Needs::Undo if steps().0.is_none() => Some("There is nothing to undo."),
@@ -585,6 +586,7 @@ impl App {
             Needs::Results | Needs::Segments | Needs::Scores | Needs::Regression if self.binder().is_none() => Some("Open some results first."),
             Needs::Regression if !regression() => Some(crate::stages::NO_REGRESSION),
             Needs::Scores if nothing_to_add() => Some(crate::procedures::NOTHING_TO_ADD),
+            Needs::Scores if all_groups() => Some("Turn to one of the groups first."),
             Needs::Rows if self.to_analyze(&None).is_err() => Some("Open some data with rows of answers first."),
             Needs::Segments if !segments() => Some("These results have no segments. FIMIX-PLS and PLS-POS look for them."),
             Needs::PlsSem | Needs::Higher | Needs::Invariance if calculated().is_none() => Some("Open a model first."),

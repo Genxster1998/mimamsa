@@ -8,11 +8,10 @@ use mimamsa_ui::{self as ui, Status, space};
 use serde_json::{Value, json};
 
 use super::results::{add, choice, list_problems, more, samples, seed_row, stop_at, test, typed_seed};
-use super::{arguments, choose_rows, heading, or_null, which_arguments};
+use super::{arguments, heading, or_null, which};
 use crate::analysis::Analysis;
 use crate::app::{App, Dialog};
 use crate::project::{ModelSet, ResultSet};
-use crate::tabs::Which;
 use crate::view::actions::{self, Action};
 use crate::view::fields::{number_field, pick_variables, typed_number};
 use crate::view::pages::gaps_name;
@@ -21,7 +20,7 @@ use crate::view::pages::gaps_name;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Draft {
     model: u64,
-    which: Which,
+    rows: which::Draft,
     pls: Pls,
     /// Empty for any.
     seed: String,
@@ -52,6 +51,11 @@ pub(crate) struct Draft {
     /// The results with segments, and how many segments.
     result: u64,
     segments: usize,
+}
+
+/// Whether the method can go through several groups one by one.
+fn one_by_one(dialog: Dialog) -> bool {
+    !matches!(dialog, Dialog::PermuteGroups | Dialog::CompareGroups | Dialog::FimixSegments | Dialog::PosSegments)
 }
 
 /// The window for results of this kind.
@@ -132,7 +136,8 @@ impl App {
         let same_kind = |r: &&ResultSet| r.how.analysis.as_ref().is_some_and(|a| window_of(a) == dialog);
         let of_model = || document.results.iter().rev().filter(|r| r.model == model);
         let last = of_model().filter(same_kind).find(|r| Some(r.id) == front).or_else(|| of_model().find(same_kind));
-        let groups: Vec<&str> = set.data.and_then(|d| document.get(d)).map(|d| d.groups()).unwrap_or_default().iter().map(|g| g.name.as_str()).collect();
+        let all = set.data.and_then(|d| document.get(d)).map(|d| d.groups()).unwrap_or_default();
+        let groups: Vec<&str> = all.iter().map(|g| g.name.as_str()).collect();
         let two = |i: usize| groups.get(i).map(|g| g.to_string()).unwrap_or_default();
         let explained: Vec<&String> = set.model.constructs.iter().map(|c| &c.name).filter(|c| set.model.paths.iter().any(|p| p.to == **c)).collect();
         // Nothing depends on it but the paths to it: what a model is usually about.
@@ -141,7 +146,7 @@ impl App {
         let flexible = matches!(dialog, Dialog::PermuteGroups | Dialog::CompareGroups);
         let mut d = Draft {
             model,
-            which: like.map(|h| h.which.clone()).filter(|w| !w.filtered && w.group.as_ref().is_none_or(|g| groups.contains(&g.as_str()))).unwrap_or_default(),
+            rows: like.map(|h| which::Draft::like(h, all)).unwrap_or_default(),
             pls: like.map(|h| h.pls.clone()).unwrap_or_default(),
             groups: [two(0), two(1)],
             bootstrap: Bootstrap { level: if dialog == Dialog::TestTetrads { 0.1 } else { 0.05 }, ..Bootstrap::default() },
@@ -152,7 +157,10 @@ impl App {
         if !flexible {
             (d.pls.consistent, d.pls.units) = (false, Units::Standardized);
         } else {
-            d.which = Which::default();
+            d.rows = which::Draft::default();
+        }
+        if !one_by_one(dialog) {
+            d.rows = d.rows.single();
         }
         if let Some(b) = last.and_then(|r| r.how.bootstrap.clone()) {
             d.bootstrap = b;
@@ -204,7 +212,7 @@ impl App {
             let regressions = dialog == Dialog::AnalyzePaths;
             if let Some(data) = rows {
                 if !two {
-                    ui::setting_row(ui, "Rows", Some("All of them, a group, or those that the filter leaves."), |ui| choose_rows(app, ui, "analysis", data, &mut d.which));
+                    d.rows.choose(app, ui, "analysis", data, one_by_one(dialog));
                 }
                 if !regressions {
                     let about = "Mean replacement uses all rows. Casewise deletion leaves out rows that lack an answer to any indicator of the model.";
@@ -221,11 +229,11 @@ impl App {
                     }
                 });
             }
-            let ready = match lacks {
+            let ready = match lacks.or(d.rows.lacks()) {
                 _ if !problems.is_empty() => Err("The model isn't complete yet.".into()),
                 Some(lacks) => Err(lacks),
                 None => asked(dialog, &d).map(|(command, own)| {
-                    let mut all = which_arguments(&d.which, json!({ "model": set.name }));
+                    let mut all = d.rows.arguments(json!({ "model": set.name }));
                     if !regressions {
                         add(&mut all, json!(d.pls));
                     }

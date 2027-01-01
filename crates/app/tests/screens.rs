@@ -519,6 +519,29 @@ const SCREENS: &[Screen] = &[
         run(h, "regress", json!({ "dependent": "LOY1", "independent": ["SAT1", "TRUST1", "QUAL1"], "copulas": ["SAT1", "TRUST1"] }));
         run(h, "open_results", json!({ "section": "Endogeneity" }));
     }),
+    ("calculate several groups", |h| {
+        several(h);
+        run(h, "open_dialog", json!({ "dialog": "estimate_pls" }));
+    }),
+    ("groups side by side", |h| {
+        several(h);
+        run(h, "open_results", json!({ "section": "Path coefficients" }));
+    }),
+    ("bars of groups", |h| {
+        several(h);
+        run(h, "open_results", json!({ "section": "Path coefficients", "page": "Charts" }));
+    }),
+    ("model of one of several groups", |h| {
+        several(h);
+        let one = groups(h).into_iter().rfind(|g| g.starts_with("customer"));
+        run(h, "open_results", json!({ "results": "Loyalty by customer", "group": one, "section": "Model" }));
+    }),
+    ("regression of several groups", |h| {
+        example(h);
+        let two = two_groups(h);
+        run(h, "regress", json!({ "data": "Simulated survey", "dependent": "LOY1", "independent": ["SAT1", "TRUST1", "QUAL1"], "groups": two }));
+        run(h, "open_results", json!({ "section": "Coefficients" }));
+    }),
     ("make a model of a regression", |h| {
         regression(h);
         run(h, "open_dialog", json!({ "dialog": "make_model_of_regression" }));
@@ -960,6 +983,13 @@ fn invariant(h: &mut Headless) {
 
 fn two_groups(h: &mut Headless) -> Vec<String> {
     two_groups_of(h, "Loyalty")
+}
+
+/// The example's model for two groups and for all rows, side by side.
+fn several(h: &mut Headless) {
+    model(h);
+    let two = two_groups(h);
+    run(h, "estimate_pls", json!({ "groups": two, "with_all": true, "name": "Loyalty by customer" }));
 }
 
 /// Two groups of which nobody is in both, with this model in front.

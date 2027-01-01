@@ -9,12 +9,11 @@ use serde_json::{Value, json};
 
 use super::files::Pick;
 use super::names::name_field;
-use super::{arguments, choose_rows, new_name, which_arguments};
+use super::{arguments, new_name, which};
 use crate::app::{App, Dialog};
 use crate::commands::Export;
 use crate::project::Kept;
 use crate::settings::{expanded, shortened};
-use crate::tabs::Which;
 use crate::view::fields::pick_variable_or;
 use crate::view::pages::gaps_name;
 
@@ -25,7 +24,7 @@ const FEW: usize = 5;
 pub(crate) struct Drafts {
     /// The model that is calculated, and how.
     model: u64,
-    which: Which,
+    rows: which::Draft,
     pls: Pls,
     cbsem: CbSem,
     bootstrap: Bootstrap,
@@ -68,7 +67,7 @@ impl App {
         let groups = document.model(model).and_then(|m| document.get(m.data?)).map(|d| d.groups()).unwrap_or_default();
         let d = &mut self.drafts.results;
         d.model = model;
-        d.which = last.map(|r| r.how.which.clone()).filter(|w| !w.filtered && w.group.as_ref().is_none_or(|g| groups.iter().any(|one| one.name == *g))).unwrap_or_default();
+        d.rows = last.map(|r| which::Draft::like(&r.how, groups)).unwrap_or_default();
         d.pls = last.map(|r| r.how.pls.clone()).unwrap_or_default();
         d.cbsem = last.and_then(|r| r.how.cbsem.clone()).unwrap_or_default();
         d.bootstrap = bootstrap.unwrap_or_default();
@@ -106,7 +105,7 @@ impl App {
             };
             ui.add(egui::Label::new(ui::hint(about)).wrap());
             if let Some(data) = rows {
-                ui::setting_row(ui, "Rows", Some("All of them, a group, or those that the filter leaves."), |ui| choose_rows(app, ui, "calculate", data, &mut d.which));
+                d.rows.choose(app, ui, "calculate", data, true);
                 let about = "Mean replacement uses all rows. Casewise deletion leaves out rows that lack an answer to any indicator of the model.";
                 choice(ui, "Missing answers", about, if covariance_based { &mut d.cbsem.missing } else { &mut d.pls.missing }, &Gaps::ALL, gaps_name);
             }
@@ -124,9 +123,11 @@ impl App {
             }
             let ready = if !problems.is_empty() {
                 Err("The model isn't complete yet.".into())
+            } else if let Some(lacks) = d.rows.lacks() {
+                Err(lacks)
             } else {
                 seed.map(|seed| {
-                    let mut all = which_arguments(&d.which, json!({ "model": set.name }));
+                    let mut all = d.rows.arguments(json!({ "model": set.name }));
                     add(&mut all, if covariance_based { json!(d.cbsem) } else { json!(d.pls) });
                     if bootstrap {
                         add(&mut all, json!(Bootstrap { seed, ..d.bootstrap.clone() }));

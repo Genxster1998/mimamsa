@@ -9,11 +9,10 @@ use serde_json::{Value, json};
 
 use super::analyses::window_of;
 use super::results::{add, choice, estimator, how_much, list_problems, more_cbsem};
-use super::{arguments, choose_rows, which_arguments};
+use super::{arguments, which};
 use crate::analysis::Analysis;
 use crate::app::{App, Dialog};
 use crate::project::{ModelSet, ResultSet};
-use crate::tabs::Which;
 use crate::view::actions::{self, Action};
 use crate::view::pages::gaps_name;
 
@@ -21,7 +20,7 @@ use crate::view::pages::gaps_name;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Draft {
     model: u64,
-    which: Which,
+    rows: which::Draft,
     cbsem: CbSem,
     /// The names of groups, the first one to compare with first.
     groups: Vec<String>,
@@ -54,10 +53,11 @@ impl App {
         let same_kind = |r: &&ResultSet| r.how.analysis.as_ref().is_some_and(|a| window_of(a) == dialog);
         let last = of_model().filter(same_kind).find(|r| Some(r.id) == front).or_else(|| of_model().find(same_kind));
         let like = last.or_else(|| of_model().next()).map(|r| &r.how);
-        let names: Vec<String> = set.data.and_then(|d| document.get(d)).map(|d| d.groups()).unwrap_or_default().iter().map(|g| g.name.clone()).collect();
+        let groups = set.data.and_then(|d| document.get(d)).map(|d| d.groups()).unwrap_or_default();
+        let names: Vec<String> = groups.iter().map(|g| g.name.clone()).collect();
         let mut d = Draft { model, cbsem: like.and_then(|h| h.cbsem.clone()).unwrap_or_default(), ..Draft::default() };
         if dialog == Dialog::CompareCbsemModels {
-            d.which = like.map(|h| h.which.clone()).filter(|w| !w.filtered && w.group.as_ref().is_none_or(|g| names.contains(g))).unwrap_or_default();
+            d.rows = like.map(|h| which::Draft::like(h, groups)).unwrap_or_default();
         }
         match last.and_then(|r| r.how.analysis.clone()) {
             Some(Analysis::Groups { groups, alike }) => (d.groups, d.alike) = (groups.into_iter().map(|g| g.name).collect(), alike),
@@ -140,19 +140,19 @@ impl App {
             estimator(ui, &mut d.cbsem);
             if let Some(data) = set.data.filter(|d| app.set(*d).is_ok_and(|d| !d.is_matrix())) {
                 if dialog == Dialog::CompareCbsemModels {
-                    ui::setting_row(ui, "Rows", Some("All of them, a group, or those that the filter leaves."), |ui| choose_rows(app, ui, "together", data, &mut d.which));
+                    d.rows.choose(app, ui, "together", data, true);
                 }
                 let about = "Mean replacement uses all rows. Casewise deletion leaves out rows that lack an answer to any indicator of the model.";
                 choice(ui, "Missing answers", about, &mut d.cbsem.missing, &Gaps::ALL, gaps_name);
             }
             ui.add_space(space::S);
             ui::fold(ui, &format!("more-{dialog:?}"), "More settings", |ui| more_cbsem(ui, &mut d.cbsem, &set.model));
-            let ready = match lacks {
+            let ready = match lacks.or(d.rows.lacks()) {
                 _ if !problems.is_empty() => Err("The model isn't complete yet.".into()),
                 Some(lacks) => Err(lacks),
                 None => {
                     let (command, own) = asked(dialog, &d);
-                    let mut all = which_arguments(&d.which, json!({ "model": set.name }));
+                    let mut all = d.rows.arguments(json!({ "model": set.name }));
                     add(&mut all, json!(d.cbsem));
                     add(&mut all, own);
                     Ok((command, arguments(all)))

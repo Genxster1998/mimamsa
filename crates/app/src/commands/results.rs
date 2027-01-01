@@ -15,8 +15,8 @@ use crate::command::{Command, Effect};
 use crate::image::{self, Image, Painter};
 use crate::jobs::Later;
 use crate::project::{Calculation, ResultSet};
-use crate::results::{CHARTS, DECIMALS, MODEL};
-use crate::tabs::Which;
+use crate::results::{CHARTS, DECIMALS, MODEL, group_in};
+use crate::tabs::Each;
 
 pub(super) fn list() -> Vec<Command> {
     vec![
@@ -27,7 +27,7 @@ pub(super) fn list() -> Vec<Command> {
             "Estimates a PLS-SEM model: path coefficients, indirect and total effects, loadings, weights, R², f², reliability, validity, collinearity and model fit. With `scheme` as `gsca`, it is a generalized structured component analysis (GSCA) instead, with FIT, AFIT and GFI. Keeps the results in the project and opens them; `read_results` gives the numbers. Whether an effect is significant is what `bootstrap_pls` tells.",
             |app, a: EstimatePls| {
                 let model = app.to_calculate(&a.model)?;
-                app.calculate(model, a.name, Calculation { pls: a.pls, which: a.which, ..Calculation::default() }, results_status)
+                app.calculate(model, a.name, Calculation { pls: a.pls, ..a.rows.into() }, results_status)
             },
         ),
         Command::long(
@@ -37,7 +37,7 @@ pub(super) fn list() -> Vec<Command> {
             "Tests the results of a PLS-SEM model: estimates it again with many samples drawn from its rows, which gives standard errors, t and p values, and confidence intervals. Also the test for mediation (indirect effects) and moderation. For GSCA, set `scheme` to `gsca`. With `complete`, also for the quality criteria and the model fit. Keeps the results in the project and opens them; `read_results` gives the numbers.",
             |app, a: BootstrapPls| {
                 let model = app.to_calculate(&a.model)?;
-                app.calculate(model, a.name, Calculation { pls: a.pls, bootstrap: Some(a.bootstrap), which: a.which, ..Calculation::default() }, results_status)
+                app.calculate(model, a.name, Calculation { pls: a.pls, bootstrap: Some(a.bootstrap), ..a.rows.into() }, results_status)
             },
         ),
         Command::long(
@@ -47,7 +47,7 @@ pub(super) fn list() -> Vec<Command> {
             "Estimates a CB-SEM model: model fit, path coefficients, indirect and total effects, loadings, covariances, each with standard errors and p values, and also R², reliability, validity, residuals and modification indices. With `measurement_only`, it is a confirmatory factor analysis (CFA). What is laid down with `constrain_model` counts. `estimator` is maximum likelihood unless you choose another: `mlr` or `mlm` if answers are far from normally distributed, which the section on normality says. A model with moderators also gives simple slopes. Keeps the results in the project and opens them; `read_results` gives the numbers.",
             |app, a: EstimateCbsem| {
                 let model = app.to_calculate(&a.model)?;
-                app.calculate(model, a.name, Calculation { cbsem: Some(a.cbsem), which: a.which, ..Calculation::default() }, results_status)
+                app.calculate(model, a.name, Calculation { cbsem: Some(a.cbsem), ..a.rows.into() }, results_status)
             },
         ),
         Command::long(
@@ -57,7 +57,7 @@ pub(super) fn list() -> Vec<Command> {
             "Tests the results of a CB-SEM model without supposing that answers are normally distributed: estimates it again with many samples drawn from its rows. The best test for indirect effects (mediation), and a good one for moderation. With `complete`, also for R², reliability, HTMT and the model fit (Bollen-Stine). Keeps the results in the project and opens them; `read_results` gives the numbers.",
             |app, a: BootstrapCbsem| {
                 let model = app.to_calculate(&a.model)?;
-                app.calculate(model, a.name, Calculation { cbsem: Some(a.cbsem), bootstrap: Some(a.bootstrap), which: a.which, ..Calculation::default() }, results_status)
+                app.calculate(model, a.name, Calculation { cbsem: Some(a.cbsem), bootstrap: Some(a.bootstrap), ..a.rows.into() }, results_status)
             },
         ),
         Command::new(
@@ -71,16 +71,21 @@ pub(super) fn list() -> Vec<Command> {
             "open_results",
             "Open results",
             Effect::Changes,
-            "Brings results to the front of the window, and turns to a section of them if you name one. `Model` shows the model with its numbers, if there is one.",
+            "Brings results to the front of the window, and turns to a section of them if you name one. `Model` shows the model with its numbers, if there is one. Results of several groups begin with all of them side by side; `group` turns to one of them.",
             |app, a: OpenResults| {
                 let id = app.chosen_result(&a.results)?;
-                let report = app.report_of(id)?;
+                if let Some(group) = &a.group {
+                    app.show_result(id)?;
+                    app.turn_to_group(id, group.as_deref())?;
+                }
+                let report = app.shown_report(id)?;
                 let wanted = match a.section.as_deref().map(str::trim) {
                     None if a.page.is_none() => None,
                     None => Some(app.binder_for(id)?.section),
                     Some(title) if title.eq_ignore_ascii_case(MODEL) => {
                         if !report.has_picture() {
-                            return Err("These results have no model to show.".into());
+                            let several = !report.groups.is_empty() && !report.model.constructs.is_empty();
+                            return Err(if several { "Each group has numbers of its own. Turn to one of the groups to see its model." } else { "These results have no model to show." }.into());
                         }
                         Some(None)
                     }
@@ -189,9 +194,9 @@ pub(super) fn list() -> Vec<Command> {
             "Add scores to the data",
             Effect::Changes,
             "Adds what results say about each row to their data, as new variables: the scores of the constructs of a model, the predictions and residuals of a regression, or the probabilities of a logistic regression. To go on working with them, such as in other models.",
-            |app, a: OneResults| {
+            |app, a: AddScores| {
                 let id = app.chosen_result(&a.results)?;
-                app.add_scores(id, |variables| VariableList { variables })
+                app.add_scores(id, a.group, |variables| VariableList { variables })
             },
         ),
         Command::long(
@@ -216,7 +221,7 @@ struct EstimatePls {
     #[serde(default)]
     name: Option<String>,
     #[serde(flatten)]
-    which: Which,
+    rows: Each,
     #[serde(flatten)]
     pls: Pls,
 }
@@ -230,7 +235,7 @@ struct BootstrapPls {
     #[serde(default)]
     name: Option<String>,
     #[serde(flatten)]
-    which: Which,
+    rows: Each,
     #[serde(flatten)]
     bootstrap: Bootstrap,
     #[serde(flatten)]
@@ -246,7 +251,7 @@ struct EstimateCbsem {
     #[serde(default)]
     name: Option<String>,
     #[serde(flatten)]
-    which: Which,
+    rows: Each,
     #[serde(flatten)]
     cbsem: CbSem,
 }
@@ -260,7 +265,7 @@ struct BootstrapCbsem {
     #[serde(default)]
     name: Option<String>,
     #[serde(flatten)]
-    which: Which,
+    rows: Each,
     #[serde(flatten)]
     bootstrap: Bootstrap,
     #[serde(flatten)]
@@ -272,6 +277,16 @@ struct OneResults {
     /// The name of the results. Those in front, if left out.
     #[serde(default)]
     results: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct AddScores {
+    /// The name of the results. Those in front, if left out.
+    #[serde(default)]
+    results: Option<String>,
+    /// For results of several groups: which one. The one that is shown, if left out. Its rows get the scores, and others get none.
+    #[serde(default)]
+    group: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -297,6 +312,9 @@ struct OpenResults {
     /// The name of the results. Those in front, if left out.
     #[serde(default)]
     results: Option<String>,
+    /// For results of several groups: which one to show. `null` for all of them side by side. Stays as it is, if left out.
+    #[serde(default, deserialize_with = "given")]
+    group: Option<Option<String>>,
     /// The title of a section, such as `R-square`, or `Model`.
     #[serde(default)]
     section: Option<String>,
@@ -310,6 +328,9 @@ struct CopyTable {
     /// The name of the results. Those in front, if left out.
     #[serde(default)]
     results: Option<String>,
+    /// For results of several groups: which one the table is of. What is shown, if left out, and `null` for all of them side by side.
+    #[serde(default, deserialize_with = "given")]
+    group: Option<Option<String>>,
     /// The title of a section, such as `R-square`. The one that is shown, if left out.
     #[serde(default)]
     section: Option<String>,
@@ -327,10 +348,20 @@ struct TableCopied {
     columns: usize,
 }
 
+/// The results of one of several groups, or all there is.
+fn of_group(app: &mut App, id: u64, group: Option<&str>) -> Result<std::sync::Arc<Report>, String> {
+    let whole = app.report_of(id)?;
+    group.map_or(Ok(whole.clone()), |name| Ok(whole.groups[group_in(&whole, name)?].report.clone()))
+}
+
 fn copy(app: &mut App, a: CopyTable) -> Result<TableCopied, String> {
     let id = app.chosen_result(&a.results)?;
-    let report = app.report_of(id)?;
-    let shown = app.binders.iter().find(|b| b.result == id).and_then(|b| Some((report.sections.get(b.section?)?, b.page)));
+    let report = match &a.group {
+        None => app.shown_report(id)?,
+        Some(group) => of_group(app, id, group.as_deref())?,
+    };
+    let other = a.group.is_some();
+    let shown = app.binders.iter().find(|b| b.result == id && !other).and_then(|b| Some((report.sections.get(b.section?)?, b.page)));
     let (section, page) = match &a.section {
         Some(title) => {
             let section = report.section(title)?;
@@ -384,6 +415,9 @@ struct ReadResults {
     /// The name of the results. Those in front, if left out.
     #[serde(default)]
     results: Option<String>,
+    /// For results of several groups: which one to read. All of them side by side, if left out.
+    #[serde(default)]
+    group: Option<String>,
     /// The titles of the sections to read, such as `Path coefficients`. If left out, the path coefficients, R-square, and reliability and validity. For CB-SEM also the model fit, and for a CFA the loadings.
     #[serde(default)]
     sections: Vec<String>,
@@ -432,6 +466,9 @@ pub(crate) struct ResultsStatus {
     data: String,
     /// The group or the filter, unless all rows were used.
     rows: Option<String>,
+    /// The groups that were calculated one by one. `read_results` and `open_results` have them side by side, or one of them as `group`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<String>,
     made: String,
     /// What to know before using them. Tell the person about it.
     notes: Vec<String>,
@@ -453,6 +490,9 @@ struct SectionListed {
 
 #[derive(Serialize, JsonSchema)]
 struct Turned {
+    /// Which of several groups it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group: Option<String>,
     section: String,
     /// The table of it, or `Charts`.
     page: Option<String>,
@@ -486,12 +526,13 @@ impl App {
 }
 
 pub(crate) fn results_status(app: &mut App, id: u64) -> Result<ResultsStatus, String> {
-    let report = app.report_of(id)?;
+    let (whole, report) = (app.report_of(id)?, app.shown_report(id)?);
     let set = app.result(id)?;
     let binder = app.binders.iter().find(|s| s.result == id);
     let shown = binder.map(|s| {
         let section = s.section.and_then(|at| report.sections.get(at));
-        Turned { section: section.map_or(MODEL, |s| &s.title).into(), page: section.map(|of| of.tables.get(s.page).map_or(CHARTS, |t| &t.title).into()), numbers: written(&report, s.chosen) }
+        let group = s.group.and_then(|g| whole.groups.get(g)).map(|g| g.name.clone());
+        Turned { group, section: section.map_or(MODEL, |s| &s.title).into(), page: section.map(|of| of.tables.get(s.page).map_or(CHARTS, |t| &t.title).into()), numbers: written(&report, s.chosen) }
     });
     let listed = |s: &mimamsa_report::Section| SectionListed { title: s.title.clone(), tables: s.tables.iter().map(|t| t.title.clone()).collect(), charts: s.charts.len() };
     Ok(ResultsStatus {
@@ -500,6 +541,7 @@ pub(crate) fn results_status(app: &mut App, id: u64) -> Result<ResultsStatus, St
         model: Some(report.model_name.clone()).filter(|m| !m.is_empty()),
         data: report.data_name.clone(),
         rows: set.how.rows(),
+        groups: whole.groups.iter().map(|g| g.name.clone()).collect(),
         made: crate::when::exact(set.when()),
         notes: report.notes.clone(),
         model_changed: app.has_changed(set, &report.model),
@@ -513,6 +555,9 @@ pub(crate) fn results_status(app: &mut App, id: u64) -> Result<ResultsStatus, St
 struct ResultsRead {
     name: String,
     method: String,
+    /// The groups that were calculated one by one, if it was several.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<String>,
     /// What to know before using them. Tell the person about it.
     notes: Vec<String>,
     sections: Vec<SectionRead>,
@@ -542,7 +587,8 @@ struct TableRead {
 
 fn read(app: &mut App, a: ReadResults) -> Result<ResultsRead, String> {
     let id = app.chosen_result(&a.results)?;
-    let report = app.report_of(id)?;
+    let whole = app.report_of(id)?;
+    let report = of_group(app, id, a.group.as_deref())?;
     let how = app.result(id)?.how.clone();
     let main = || main_sections(&report, &how);
     let sections =
@@ -556,6 +602,7 @@ fn read(app: &mut App, a: ReadResults) -> Result<ResultsRead, String> {
     Ok(ResultsRead {
         name: set.name.clone(),
         method: set.method.clone(),
+        groups: whole.groups.iter().map(|g| g.name.clone()).collect(),
         notes: report.notes.clone(),
         others: report.sections.iter().filter(|s| !sections.iter().any(|w| w.title == s.title)).map(|s| s.title.clone()).collect(),
         sections: sections
@@ -597,7 +644,7 @@ struct ChooseNumbers {
 
 fn choose(app: &mut App, a: ChooseNumbers) -> Result<ResultsStatus, String> {
     let id = app.chosen_result(&a.results)?;
-    let report = app.report_of(id)?;
+    let report = app.shown_report(id)?;
     let mut chosen = app.binder_for(id)?.chosen;
     for (asked, marks, at) in
         [(a.constructs, &report.marks.constructs, &mut chosen.constructs), (a.paths, &report.marks.paths, &mut chosen.paths), (a.indicators, &report.marks.indicators, &mut chosen.indicators)]
@@ -657,7 +704,12 @@ fn export(app: &mut App, a: ExportResults) -> Result<Later<ResultsExported>, Str
     let report = app.report_of(id)?;
     let path = file(&a.path)?;
     let kind = Export::of(&path)?;
+    // A picture can only be of one group.
+    let report = if matches!(kind, Export::Picture(_)) { app.shown_report(id)? } else { report };
     if matches!(kind, Export::Picture(_)) && !report.has_picture() {
+        if !report.groups.is_empty() && !report.model.constructs.is_empty() {
+            return Err("Each group has numbers of its own. Turn to one of the groups to make a picture of it.".into());
+        }
         return Err("These results have no model to make a picture of. Export them as .xlsx or .html.".into());
     }
     if path.is_dir() {

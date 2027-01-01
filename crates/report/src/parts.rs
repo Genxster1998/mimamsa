@@ -163,6 +163,7 @@ pub(crate) fn finished(about: &About, model: &Model, method: &str, notes: Vec<St
         marks,
         sections,
         segments: Vec::new(),
+        groups: Vec::new(),
     }
 }
 

@@ -3,7 +3,7 @@
 
 use rust_xlsxwriter::{Color, Format, FormatAlign, FormatBorder, Image, Url, Workbook, Worksheet, XlsxError};
 
-use crate::{Cell, Chosen, Column, Report, Table, Tint};
+use crate::{Cell, Chosen, Column, Report, Section, Table, Tint};
 
 /// Draws an SVG image as a PNG with this many pixels for each point.
 type Png<'a> = &'a dyn Fn(&str, f32) -> Result<Vec<u8>, String>;
@@ -13,17 +13,52 @@ const SHARP: f32 = 2.0;
 /// More charts than this in a sheet make the file large and slow.
 const CHARTS: usize = 40;
 
-/// What the sheets of the sections are called. A name can have 31 letters and
-/// none of a few signs, and no other sheet has the same.
-pub fn sheet_names(report: &Report) -> Vec<String> {
-    let mut all: Vec<String> = vec!["Contents".into()];
-    for section in &report.sections {
-        let plain: String = section.title.chars().filter(|c| !r"[]:*?/\'".contains(*c)).take(28).collect();
-        let taken = |name: &str| all.iter().any(|n| n.eq_ignore_ascii_case(name));
-        let name = if taken(&plain) { (2..).map(|n| format!("{plain} {n}")).find(|n| !taken(n)).unwrap_or_default() } else { plain };
-        all.push(name);
+/// More letters than this can't be in the name of a sheet, with a number behind them.
+const LONGEST: usize = 28;
+
+/// A sheet that comes after the contents.
+struct Sheet<'a> {
+    name: String,
+    title: String,
+    /// What it stands below in the contents.
+    group: String,
+    of: Of<'a>,
+}
+
+enum Of<'a> {
+    Section(&'a Section),
+    /// The model with the numbers of one of several groups.
+    Model(&'a Report),
+}
+
+/// A name can have 31 letters and none of a few signs, and no other sheet has the same.
+fn sheets(report: &Report) -> Vec<Sheet<'_>> {
+    let mut all: Vec<Sheet> = Vec::new();
+    let plain = |text: &str, most: usize| text.chars().filter(|c| !r"[]:*?/\'".contains(*c)).take(most).collect::<String>();
+    let mut add = |wanted: String, title: String, group: String, of| {
+        let taken = |name: &str| name.eq_ignore_ascii_case("Contents") || all.iter().any(|s| s.name.eq_ignore_ascii_case(name));
+        let name = if taken(&wanted) { (2..).map(|n| format!("{wanted} {n}")).find(|n| !taken(n)).unwrap_or_default() } else { wanted };
+        all.push(Sheet { name, title, group, of });
+    };
+    for s in &report.sections {
+        add(plain(&s.title, LONGEST), s.title.clone(), s.group.clone(), Of::Section(s));
     }
-    all.split_off(1)
+    for g in &report.groups {
+        let of = plain(&g.name, 10);
+        let named = |title: &str| format!("{}, {}", plain(title, LONGEST - 2 - of.chars().count()).trim_end(), of.trim_end());
+        if g.report.has_picture() {
+            add(named("Model"), format!("Model ({})", g.name), g.name.clone(), Of::Model(&g.report));
+        }
+        for s in &g.report.sections {
+            add(named(&s.title), format!("{} ({})", s.title, g.name), g.name.clone(), Of::Section(s));
+        }
+    }
+    all
+}
+
+/// What the sheets after the contents are called.
+pub fn sheet_names(report: &Report) -> Vec<String> {
+    sheets(report).into_iter().map(|s| s.name).collect()
 }
 
 struct Formats {
@@ -66,15 +101,31 @@ pub fn excel(report: &Report, chosen: Chosen, digits: usize, made_with: &str, pn
     let trouble = |e: XlsxError| format!("The Excel file couldn't be made: {e}");
     let formats = Formats::new(digits);
     let mut book = Workbook::new();
-    let names = sheet_names(report);
-    contents(book.add_worksheet(), report, chosen, digits, made_with, &names, &formats, png)?;
-    for (section, name) in report.sections.iter().zip(&names) {
+    let sheets = sheets(report);
+    contents(book.add_worksheet(), report, chosen, digits, made_with, &sheets, &formats, png)?;
+    for Sheet { name, title, of, .. } in &sheets {
         let sheet = book.add_worksheet();
+        let section = match of {
+            Of::Section(section) => section,
+            Of::Model(report) => {
+                let image = png(&report.picture(chosen, digits).0, SHARP)?;
+                let mut write = || -> Result<(), XlsxError> {
+                    sheet.set_name(name)?;
+                    sheet.set_landscape().set_print_fit_to_pages(1, 0);
+                    sheet.write_with_format(0, 0, title, &formats.title)?;
+                    sheet.write_url_with_format(1, 0, Url::new("internal:'Contents'!A1").set_text("Back to the contents"), &formats.link)?;
+                    sheet.insert_image(3, 0, &picture(&image)?)?;
+                    Ok(())
+                };
+                write().map_err(trouble)?;
+                continue;
+            }
+        };
         let mut write = || -> Result<u32, XlsxError> {
             sheet.set_name(name)?;
             // Printed, all columns fit on a page.
             sheet.set_landscape().set_print_fit_to_pages(1, 0);
-            sheet.write_with_format(0, 0, &section.title, &formats.title)?;
+            sheet.write_with_format(0, 0, title, &formats.title)?;
             sheet.write_url_with_format(1, 0, Url::new("internal:'Contents'!A1").set_text("Back to the contents"), &formats.link)?;
             sheet.merge_range(2, 0, 2, 9, &section.about, &formats.wrapped)?;
             sheet.set_row_height(2, 15.0 * (section.about.chars().count() as f64 / 110.0).ceil().max(1.0))?;
@@ -114,7 +165,7 @@ fn picture(png: &[u8]) -> Result<Image, XlsxError> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn contents(sheet: &mut Worksheet, report: &Report, chosen: Chosen, digits: usize, made_with: &str, names: &[String], formats: &Formats, png: Png) -> Result<(), String> {
+fn contents(sheet: &mut Worksheet, report: &Report, chosen: Chosen, digits: usize, made_with: &str, sheets: &[Sheet], formats: &Formats, png: Png) -> Result<(), String> {
     let trouble = |e: XlsxError| format!("The Excel file couldn't be made: {e}");
     let mut write = || -> Result<u32, XlsxError> {
         sheet.set_name("Contents")?;
@@ -129,14 +180,14 @@ fn contents(sheet: &mut Worksheet, report: &Report, chosen: Chosen, digits: usiz
         }
         row += u32::from(!report.notes.is_empty());
         let mut group = "";
-        for (section, name) in report.sections.iter().zip(names) {
-            if section.group != group {
+        for Sheet { name, title, group: of, .. } in sheets {
+            if of != group {
                 row += u32::from(!group.is_empty());
-                group = &section.group;
+                group = of;
                 sheet.write_with_format(row, 0, group, &formats.strong)?;
                 row += 1;
             }
-            sheet.write_url_with_format(row, 0, Url::new(format!("internal:'{name}'!A1")).set_text(&section.title), &formats.link)?;
+            sheet.write_url_with_format(row, 0, Url::new(format!("internal:'{name}'!A1")).set_text(title), &formats.link)?;
             row += 1;
         }
         Ok(row)

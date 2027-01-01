@@ -32,6 +32,8 @@ methods of SPSS and Stata.
 - **Predict:** PLSpredict and CVPAT say how well a model predicts people it wasn't
   estimated from, and which of two models is the better one. Constructs are
   predicted from their earliest or their direct antecedents.
+- **Go through several groups at once:** most methods calculate each group by
+  itself, and show the results side by side or one group at a time.
 - **Compare groups:** permutation test with measurement invariance (MICOM), and
   multigroup analysis (PLS-MGA, parametric and Welch-Satterthwaite).
 - **Find segments** that nobody knew of, with FIMIX-PLS and PLS-POS, and save them

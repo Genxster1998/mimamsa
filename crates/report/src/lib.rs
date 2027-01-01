@@ -5,6 +5,7 @@
 //! the same whatever happens to the data, the model or the app.
 
 mod basics;
+mod beside;
 mod cbsem;
 mod chart;
 mod copied;
@@ -30,6 +31,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub use basics::{Counts, correlations_report, crosstab_report, describe_report, frequencies_report, means_report};
+pub use beside::{Grouped, side_by_side};
 pub use cbsem::{cb_bootstrap_report, cbsem_report};
 pub use chart::{Boxed, Chart, Drawn, Spot, Trace};
 pub use copied::{Copied, Part};
@@ -79,6 +81,10 @@ pub struct Report {
     /// Who belongs to which segment, where segments were looked for.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub segments: Vec<Segmented>,
+    /// What was found in each group, if several were calculated one by one. The
+    /// sections of this report then have them side by side.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<Grouped>,
 }
 
 /// The segments of all rows, for one number of segments.
@@ -380,7 +386,8 @@ impl Report {
 
     /// Whether there is a model to show the numbers on.
     pub fn has_picture(&self) -> bool {
-        !self.model.constructs.is_empty()
+        // Each group has numbers of its own.
+        !self.model.constructs.is_empty() && self.groups.is_empty()
     }
 
     /// The model as its picture shows it.

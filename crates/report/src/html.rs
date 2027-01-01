@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use crate::{Chosen, Report, Table, Tint};
+use crate::{Chosen, Report, Section, Table, Tint};
 
 const STYLE: &str = include_str!("report.css");
 const SCRIPT: &str = include_str!("report.js");
@@ -19,40 +19,54 @@ pub fn html(report: &Report, chosen: Chosen, digits: usize, made_with: &str, cit
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>{title}</title>\n<style>\n{STYLE}</style>\n</head>\n<body>\n<nav aria-label=\"Contents\">\n"
     );
     let _ = writeln!(out, "<input id=\"find\" type=\"search\" placeholder=\"Filter rows\" aria-label=\"Filter rows\">");
-    if report.has_picture() {
-        let _ = writeln!(out, "<a href=\"#model\">Model</a>");
-    }
-    let mut group = "";
-    for (i, section) in report.sections.iter().enumerate() {
-        if section.group != group {
-            group = &section.group;
-            let _ = writeln!(out, "<h2>{}</h2>", escaped(group));
+    // Groups come one after another, behind what compares them.
+    let parts = || std::iter::once(("", "", report)).chain(report.groups.iter().map(|g| (g.name.as_str(), ": ", &*g.report))).enumerate();
+    for (p, (of, colon, part)) in parts() {
+        if part.has_picture() {
+            let _ = writeln!(out, "<a href=\"#model{p}\">{}{colon}Model</a>", escaped(of));
         }
-        let _ = writeln!(out, "<a href=\"#s{i}\">{}</a>", escaped(&section.title));
+        let mut group = "";
+        for (i, section) in part.sections.iter().enumerate() {
+            if section.group != group {
+                group = &section.group;
+                let _ = writeln!(out, "<h2>{}{colon}{}</h2>", escaped(of), escaped(group));
+            }
+            let _ = writeln!(out, "<a href=\"#s{p}-{i}\">{}</a>", escaped(&section.title));
+        }
     }
     let _ = writeln!(out, "</nav>\n<main>\n<header><h1>{title}</h1><p>{}</p></header>", escaped(made_with));
-    for note in &report.notes {
-        let _ = writeln!(out, "<p class=\"note\">{}</p>", escaped(note));
-    }
-    if report.has_picture() {
-        let _ = writeln!(out, "<section id=\"model\"><h2>Model</h2><figure class=\"model\">{}</figure></section>", report.picture(chosen, digits).0);
-    }
-    for (i, section) in report.sections.iter().enumerate() {
-        let _ = writeln!(out, "<section id=\"s{i}\"><h2>{}</h2><p class=\"about\">{}</p>", escaped(&section.title), escaped(&section.about));
-        section.tables.iter().for_each(|t| table(&mut out, t, t.title != section.title, digits));
-        if !section.charts.is_empty() {
-            // Many charts are only looked at by those who want to.
-            let many = section.charts.len() > 4;
-            let _ = writeln!(out, "{}<div class=\"charts\">", if many { format!("<details><summary>{} charts</summary>", section.charts.len()) } else { String::new() });
-            for chart in &section.charts {
-                let _ = writeln!(out, "<figure><figcaption>{}</figcaption>{}</figure>", escaped(chart.title()), chart.svg(560.0, digits));
-            }
-            let _ = writeln!(out, "</div>{}", if many { "</details>" } else { "" });
+    for (p, (of, _, part)) in parts() {
+        if p > 0 {
+            let _ = writeln!(out, "<header><h1>{}</h1></header>", escaped(of));
         }
-        out.push_str("</section>\n");
+        // The first one says what there is to know about all of them.
+        for note in part.notes.iter().filter(|_| p == 0) {
+            let _ = writeln!(out, "<p class=\"note\">{}</p>", escaped(note));
+        }
+        if part.has_picture() {
+            let _ = writeln!(out, "<section id=\"model{p}\"><h2>Model</h2><figure class=\"model\">{}</figure></section>", part.picture(chosen, digits).0);
+        }
+        for (i, one) in part.sections.iter().enumerate() {
+            section(&mut out, &format!("s{p}-{i}"), one, digits);
+        }
     }
     let _ = write!(out, "<footer><h2>How to cite</h2><p>{}</p></footer>\n</main>\n<script>\n{SCRIPT}</script>\n</body>\n</html>\n", escaped(cite));
     out
+}
+
+fn section(out: &mut String, id: &str, section: &Section, digits: usize) {
+    let _ = writeln!(out, "<section id=\"{id}\"><h2>{}</h2><p class=\"about\">{}</p>", escaped(&section.title), escaped(&section.about));
+    section.tables.iter().for_each(|t| table(out, t, t.title != section.title, digits));
+    if !section.charts.is_empty() {
+        // Many charts are only looked at by those who want to.
+        let many = section.charts.len() > 4;
+        let _ = writeln!(out, "{}<div class=\"charts\">", if many { format!("<details><summary>{} charts</summary>", section.charts.len()) } else { String::new() });
+        for chart in &section.charts {
+            let _ = writeln!(out, "<figure><figcaption>{}</figcaption>{}</figure>", escaped(chart.title()), chart.svg(560.0, digits));
+        }
+        let _ = writeln!(out, "</div>{}", if many { "</details>" } else { "" });
+    }
+    out.push_str("</section>\n");
 }
 
 fn table(out: &mut String, table: &Table, titled: bool, digits: usize) {

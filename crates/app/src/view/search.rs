@@ -204,9 +204,10 @@ impl App {
                 found.push((rank(&set.name), Found { hit: Hit::Results(set.name.clone()), icon: results_icon(set), title: set.name.clone(), note: "Results".into(), off: false }));
             }
             // The sections of those in front only: all have the same.
-            if self.binder().is_some_and(|b| b.result == set.id)
+            if let Some(binder) = self.binder().filter(|b| b.result == set.id)
                 && let Some(report) = self.project.as_ref().and_then(|p| p.known_report(set.id))
             {
+                let report = binder.group.and_then(|g| report.groups.get(g)).map_or(&*report, |g| &*g.report);
                 for s in report.sections.iter().filter(|s| has(&s.title)) {
                     found.push((rank(&s.title), Found { hit: Hit::Section(set.name.clone(), s.title.clone()), icon: "table-2", title: s.title.clone(), note: set.name.clone(), off: false }));
                 }

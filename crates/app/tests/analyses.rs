@@ -96,6 +96,149 @@ fn groups_are_compared() {
     assert!(problem.contains("don't overlap"), "{problem}");
 }
 
+/// Several groups are the same as each of them by itself.
+#[test]
+fn several_groups_stand_side_by_side() {
+    let mut run = grouped();
+    let all = groups(&mut run);
+    let format = |run: &mut Run| {
+        let file = std::path::Path::new(run.project()["folder"].as_str().unwrap()).join("project.json");
+        serde_json::from_str::<Value>(&std::fs::read_to_string(file).unwrap()).unwrap()["format"].as_u64().unwrap()
+    };
+    run.ask("open_model", json!({ "model": "Loyalty" }));
+    let mut alone = Vec::new();
+    for group in [Value::Null, json!(all[0]), json!(all[1])] {
+        run.long("estimate_pls", json!({ "model": "Loyalty", "group": group }));
+        alone.push(run.path("SAT → LOY"));
+    }
+    assert!((alone[1] - alone[2]).abs() > 1e-6 && format(&mut run) < 8);
+
+    let done = run.long("estimate_pls", json!({ "model": "Loyalty", "groups": all, "with_all": true, "name": "Each" }));
+    let names = ["All rows", &all[0], &all[1]];
+    assert_eq!((&done["name"], &done["groups"], format(&mut run)), (&json!("Each"), &json!(names), 8), "{done}");
+    for (name, alone) in names.iter().zip(&alone) {
+        near(run.number(Some("Each"), ["Path coefficients", "Path coefficients", "SAT → LOY", &format!("Path coefficient ({name})")]), *alone, 1e-12);
+        let read = run.ask("read_results", json!({ "results": "Each", "group": name, "sections": ["Path coefficients"], "decimals": 10 }));
+        let rows = read["sections"][0]["tables"][0]["rows"].as_array().unwrap();
+        near(rows.iter().find(|r| r["name"] == "SAT → LOY").unwrap()["cells"][0].as_f64().unwrap(), *alone, 1e-9);
+    }
+
+    // The same part is shown of another group, and the model only of one.
+    assert!(run.fails("open_results", json!({ "section": "Model" })).contains("Turn to one of the groups"));
+    run.ask("open_results", json!({ "section": "R-square" }));
+    let turned = run.ask("open_results", json!({ "group": all[1] }));
+    assert_eq!((&turned["shown"]["group"], &turned["shown"]["section"]), (&json!(all[1]), &json!("R-square")), "{turned}");
+    assert_eq!(run.ask("open_results", json!({ "section": "Model" }))["shown"]["section"], "Model");
+    assert!(run.fails("open_results", json!({ "group": "Nobody" })).contains(&all[0]));
+
+    // Scores go to the rows of the group that is shown.
+    let added = run.long("add_scores_to_data", json!({}));
+    let score = added["variables"][0]["name"].clone();
+    let rows =
+        |run: &mut Run, group: Value| run.long("describe_data", json!({ "data": "Simulated survey", "variables": [score], "group": group }))["variables"][0]["statistics"]["answers"].as_u64().unwrap();
+    let (every, own) = (rows(&mut run, Value::Null), rows(&mut run, json!(all[1])));
+    assert!(own > 100 && every == own, "{own} of {every}");
+    run.ask("open_results", json!({ "results": "Each", "group": null }));
+    assert!(run.fails("add_scores_to_data", json!({ "results": "Each" })).contains("Turn to one of them"));
+
+    // One group is nothing special, and all of this is a step that stays.
+    let one = run.long("estimate_pls", json!({ "model": "Loyalty", "groups": [all[0]] }));
+    assert!(one["groups"].is_null() && one["rows"] == json!(all[0]), "{one}");
+    near(run.path("SAT → LOY"), alone[1], 1e-12);
+
+    for (wrong, says) in [
+        (json!({ "model": "Loyalty", "groups": all, "group": all[0] }), "not both"),
+        (json!({ "model": "Loyalty", "groups": [all[0], all[0]] }), "twice"),
+        (json!({ "model": "Loyalty", "groups": [all[0], "Nobody"] }), "no group called Nobody"),
+    ] {
+        let problem = run.fails("estimate_pls", wrong);
+        assert!(problem.contains(says), "{problem}");
+    }
+    // A group that can't be calculated is named.
+    run.long("add_group", json!({ "data": "Simulated survey", "name": "Very few", "conditions": [{ "variable": "id", "test": "at_most", "values": [3] }] }));
+    let problem = run.fails("estimate_pls", json!({ "model": "Loyalty", "groups": [all[0], "Very few"] }));
+    assert!(problem.contains("Very few: "), "{problem}");
+}
+
+#[test]
+fn most_methods_go_through_several_groups() {
+    let mut run = grouped();
+    let all = groups(&mut run);
+    run.ask("open_model", json!({ "model": "Loyalty" }));
+    run.ask("copy_model", json!({ "model": "Loyalty", "name": "Theory", "kind": "cb_sem" }));
+    let names: Vec<String> = run.ask("read_model", json!({ "model": "Theory" }))["constructs"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap().into()).collect();
+    run.ask("change_constructs", json!({ "model": "Theory", "changes": [{ "constructs": names, "measurement": "reflective" }] }));
+    let folder = std::path::PathBuf::from(run.project()["folder"].as_str().unwrap()).join("files");
+    std::fs::create_dir_all(&folder).unwrap();
+    for (name, how) in [
+        ("bootstrap_pls", json!({ "model": "Loyalty", "samples": 100, "seed": 1 })),
+        ("predict_pls", json!({ "model": "Loyalty", "repeats": 1, "seed": 1 })),
+        ("blindfold_pls", json!({ "model": "Loyalty" })),
+        ("analyze_paths", json!({ "model": "Loyalty", "samples": 100, "seed": 1 })),
+        ("estimate_cbsem", json!({ "model": "Theory" })),
+        ("bootstrap_cbsem", json!({ "model": "Theory", "samples": 100, "seed": 1 })),
+        ("regress", json!({ "data": "Simulated survey", "dependent": "LOY1", "independent": ["SAT1", "TRUST1"] })),
+        ("summarize_variables", json!({ "data": "Simulated survey", "variables": ["age", "LOY1"] })),
+        ("find_factors", json!({ "data": "Simulated survey", "variables": ["SAT1", "SAT2", "SAT3", "LOY1", "LOY2", "LOY3"] })),
+    ] {
+        let mut each = how.clone();
+        each["groups"] = json!(all);
+        let done = patient(&mut run, name, each);
+        assert_eq!(done["groups"], json!(all), "{name}: {done}");
+        let several = run.ask("read_results", json!({ "sections": [], "group": all[1] }));
+        assert!(!titles(&done).is_empty(), "{name} has nothing side by side");
+        // The same seed gives the same numbers, whether the group is alone or not.
+        let mut one = how;
+        one["group"] = json!(all[1]);
+        let title = titles(&done)[0].to_string();
+        let read = |run: &mut Run, how: Value| run.ask("read_results", how)["sections"].clone();
+        let of_it = read(&mut run, json!({ "sections": [title], "group": all[1], "decimals": 8 }));
+        for ending in ["html", "xlsx"] {
+            let path = folder.join(format!("{name}.{ending}"));
+            run.long("export_results", json!({ "path": path.display().to_string() }));
+            assert!(std::fs::metadata(&path).unwrap().len() > 5_000, "{name}: {several}");
+        }
+        patient(&mut run, name, one);
+        assert_eq!(read(&mut run, json!({ "sections": [title], "decimals": 8 })), of_it, "{name}");
+    }
+    // A picture is of one group.
+    run.long("estimate_pls", json!({ "model": "Loyalty", "groups": all }));
+    let path = folder.join("model.svg").display().to_string();
+    assert!(run.fails("export_results", json!({ "path": path })).contains("Turn to one of the groups"));
+    run.ask("open_results", json!({ "group": all[0] }));
+    run.long("export_results", json!({ "path": path }));
+
+    // Those that compare groups themselves, or look for some, don't take several.
+    for name in ["fimix_segments", "permute_groups"] {
+        assert!(run.try_it(name, json!({ "model": "Loyalty", "groups": all, "with_all": true })).is_err(), "{name}");
+    }
+}
+
+#[test]
+fn a_person_chooses_several_groups() {
+    let mut run = Run::example();
+    run.ask("open_model", json!({ "model": "Loyalty" }));
+    run.ask("open_dialog", json!({ "dialog": "estimate_pls" }));
+    run.press("Rows");
+    run.press("Several groups");
+    let shows = |run: &mut Run, name: &str| run.nodes().iter().any(|n| [n.label(), n.value()].contains(&Some(name)));
+    assert!(shows(&mut run, "Returning customers"));
+    run.press("Calculate");
+    run.wait();
+    let shown = |run: &mut Run| run.ask("open_results", json!({}));
+    let done = shown(&mut run);
+    let two = done["groups"].as_array().unwrap().clone();
+    assert!(two.len() == 2 && done["shown"]["group"].is_null(), "{done}");
+    for name in [two[1].as_str().unwrap(), two[0].as_str().unwrap()] {
+        run.press(name);
+        assert_eq!(shown(&mut run)["shown"]["group"], name);
+    }
+    assert!(run.nodes().iter().any(|n| n.label() == Some("Add scores to the data") && !n.is_disabled()));
+    run.press("Side by side");
+    assert!(run.nodes().iter().all(|n| n.label() != Some("Add scores to the data") || n.is_disabled()));
+    assert!(shown(&mut run)["shown"]["group"].is_null());
+}
+
 #[test]
 fn what_to_improve_is_on_a_map() {
     let mut run = Run::example();

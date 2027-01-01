@@ -61,7 +61,7 @@ pollster = "0.4"
 rfd = "0.18"
 rmcp = { version = "3.17", default-features = false, features = ["server", "transport-io"] }
 schemars = "1.2"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 # Numbers in projects come back exactly as they were.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 tokio = { version = "1", features = ["io-std", "rt", "sync", "time"] }

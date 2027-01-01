@@ -12,7 +12,7 @@ use crate::app::App;
 use crate::command::{Command, Effect};
 use crate::jobs::Later;
 use crate::project::Calculation;
-use crate::tabs::Which;
+use crate::tabs::{Each, Which};
 
 pub(super) fn list() -> Vec<Command> {
     vec![
@@ -35,7 +35,7 @@ pub(super) fn list() -> Vec<Command> {
             "Compare groups by permutation",
             Effect::Changes,
             "Tests whether two groups differ, by putting people into two groups at random many times. First says whether the constructs mean the same in both groups (measurement invariance, MICOM), and then which paths, effects, loadings and weights differ. Start here when you compare groups. `make_groups` and `add_group` make groups.",
-            |app, a: Run<PermuteGroups>| {
+            |app, a: Run<PermuteGroups, Which>| {
                 let groups = two(app, &a.model, &a.own.groups)?;
                 a.start(app, |own| Analysis::Permutation { groups, settings: own.permutation })
             },
@@ -45,7 +45,7 @@ pub(super) fn list() -> Vec<Command> {
             "Calculate a multigroup analysis",
             Effect::Changes,
             "Compares two groups by bootstrapping each of them (PLS-MGA): the difference of every result with Henseler's test, the parametric test and Welch and Satterthwaite's. Also gives each group's own results. Use `permute_groups` first, which says whether groups may be compared at all.",
-            |app, a: Run<CompareGroups>| {
+            |app, a: Run<CompareGroups, Which>| {
                 let groups = two(app, &a.model, &a.own.groups)?;
                 let bootstrap = a.own.bootstrap.clone();
                 a.start_with(app, Some(bootstrap), |_| Analysis::Multigroup { groups })
@@ -70,14 +70,14 @@ pub(super) fn list() -> Vec<Command> {
             "Look for segments with FIMIX-PLS",
             Effect::Changes,
             "Finds out whether there are groups of people with other paths than the rest, which nobody knew of. Tries every number of segments up to the one you give, and says which fits best (AIC3, CAIC and others). `add_segments_to_data` then saves who is in which.",
-            |app, a: Run<Fimix>| a.start(app, Analysis::Fimix),
+            |app, a: Run<Fimix, Which>| a.start(app, Analysis::Fimix),
         ),
         Command::long(
             "pos_segments",
             "Form segments with PLS-POS",
             Effect::Changes,
             "Puts people into a given number of segments so that the model explains as much as possible in each. Unlike FIMIX-PLS, segments may also differ in how constructs are measured. Takes long with thousands of rows; give a smaller `depth` for a first look. `add_segments_to_data` then saves who is in which.",
-            |app, a: Run<Pos>| a.start(app, Analysis::Pos),
+            |app, a: Run<Pos, Which>| a.start(app, Analysis::Pos),
         ),
         Command::long(
             "test_tetrads",
@@ -110,7 +110,7 @@ pub(super) fn list() -> Vec<Command> {
             "Works out a PLS-SEM model with ordinary regressions instead, as Hayes's PROCESS does, for any model that is drawn and not just for templates. Each construct is the mean of its indicators. Gives coefficients with standard errors, what moderation adds to R², how strong a moderated path is while the moderator is low or high and from where on it is significant (Johnson-Neyman), and bootstrapped indirect effects, conditional indirect effects and the index of moderated mediation. For mediation draw the ways over the mediators as paths, and for moderation use `add_moderators`. `controls` holds other variables constant. `add_scores_to_data` then saves the means.",
             |app, a: AnalyzePaths| {
                 let model = app.to_calculate(&a.model)?;
-                let how = Calculation { bootstrap: Some(a.bootstrap), analysis: Some(Analysis::Process(a.process)), which: a.which, ..Calculation::default() };
+                let how = Calculation { bootstrap: Some(a.bootstrap), analysis: Some(Analysis::Process(a.process)), ..a.rows.into() };
                 app.calculate(model, a.name, how, results_status)
             },
         ),
@@ -119,7 +119,7 @@ pub(super) fn list() -> Vec<Command> {
             "Test measurement invariance",
             Effect::Changes,
             "Tests whether two or more groups measure the constructs of a CB-SEM model in the same way, as they have to before they are compared. Makes more and more equal in all groups, step by step: nothing (configural), loadings (weak), intercepts (strong), and then error variances (strict) or the means of constructs. Says for each step how much worse the model fits, and which numbers differ most. Weak invariance lets you compare paths, strong invariance also means. Usually done with `measurement_only`. If a step fails because of a few numbers, name them in `except` and test again (partial invariance).",
-            |app, a: RunCb<TestInvariance>| {
+            |app, a: RunCb<TestInvariance, Which>| {
                 let groups = named(app, &a.model, &a.own.groups)?;
                 a.start(app, |own| Analysis::Invariance { groups, strict: own.strict, except: own.except })
             },
@@ -129,7 +129,7 @@ pub(super) fn list() -> Vec<Command> {
             "Calculate a multigroup CB-SEM",
             Effect::Changes,
             "Estimates a CB-SEM model for two or more groups at once, and compares them: how much each path, effect, loading and mean differs, with p values, whether the paths differ at all, and how well the model fits all groups together. `level` says what the groups share. Use `test_invariance` first, and then the highest level that holds: `weak` at least, to compare paths.",
-            |app, a: RunCb<CompareCbsemGroups>| {
+            |app, a: RunCb<CompareCbsemGroups, Which>| {
                 let groups = named(app, &a.model, &a.own.groups)?;
                 a.start(app, |own| Analysis::Groups { groups, alike: own.alike })
             },
@@ -146,7 +146,7 @@ pub(super) fn list() -> Vec<Command> {
 
 /// What all of these methods need, and what is special to one of them.
 #[derive(Deserialize, JsonSchema)]
-struct Run<T> {
+struct Run<T, W = Each> {
     /// The model. The one in front, if left out, or the one that the results in front are of.
     #[serde(default)]
     model: Option<String>,
@@ -154,21 +154,21 @@ struct Run<T> {
     #[serde(default)]
     name: Option<String>,
     #[serde(flatten)]
-    which: Which,
+    rows: W,
     #[serde(flatten)]
     own: T,
     #[serde(flatten)]
     pls: Pls,
 }
 
-impl<T> Run<T> {
+impl<T, W: Into<Calculation>> Run<T, W> {
     fn start(self, app: &mut App, analysis: impl FnOnce(T) -> Analysis) -> Result<Later<ResultsStatus>, String> {
         self.start_with(app, None, analysis)
     }
 
     fn start_with(self, app: &mut App, bootstrap: Option<Bootstrap>, analysis: impl FnOnce(T) -> Analysis) -> Result<Later<ResultsStatus>, String> {
         let model = app.to_calculate(&self.model)?;
-        let how = Calculation { pls: self.pls, bootstrap, analysis: Some(analysis(self.own)), which: self.which, ..Calculation::default() };
+        let how = Calculation { pls: self.pls, bootstrap, analysis: Some(analysis(self.own)), ..self.rows.into() };
         app.calculate(model, self.name, how, results_status)
     }
 }
@@ -183,7 +183,7 @@ struct AnalyzePaths {
     #[serde(default)]
     name: Option<String>,
     #[serde(flatten)]
-    which: Which,
+    rows: Each,
     #[serde(flatten)]
     process: Process,
     #[serde(flatten)]
@@ -192,7 +192,7 @@ struct AnalyzePaths {
 
 /// The same for those that build on CB-SEM.
 #[derive(Deserialize, JsonSchema)]
-struct RunCb<T> {
+struct RunCb<T, W = Each> {
     /// The model. The one in front, if left out, or the one that the results in front are of.
     #[serde(default)]
     model: Option<String>,
@@ -200,17 +200,17 @@ struct RunCb<T> {
     #[serde(default)]
     name: Option<String>,
     #[serde(flatten)]
-    which: Which,
+    rows: W,
     #[serde(flatten)]
     own: T,
     #[serde(flatten)]
     cbsem: CbSem,
 }
 
-impl<T> RunCb<T> {
+impl<T, W: Into<Calculation>> RunCb<T, W> {
     fn start(self, app: &mut App, analysis: impl FnOnce(T) -> Analysis) -> Result<Later<ResultsStatus>, String> {
         let model = app.to_calculate(&self.model)?;
-        let how = Calculation { cbsem: Some(self.cbsem), analysis: Some(analysis(self.own)), which: self.which, ..Calculation::default() };
+        let how = Calculation { cbsem: Some(self.cbsem), analysis: Some(analysis(self.own)), ..self.rows.into() };
         app.calculate(model, self.name, how, results_status)
     }
 }

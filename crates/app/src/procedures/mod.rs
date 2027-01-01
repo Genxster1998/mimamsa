@@ -26,8 +26,8 @@ use crate::app::{App, Dialog, Front};
 use crate::command::{Command, Effect, Object};
 use crate::jobs::Later;
 use crate::project::{Calculation, MATRIX, ResultSet};
-use crate::results::in_words;
-use crate::tabs::Which;
+use crate::results::{for_each, in_words};
+use crate::tabs::Each;
 
 pub(crate) use basics::{CompareMeans, Correlate, CrossTabulate, Describe, Frequencies};
 pub(crate) use factors::{CheckReliability, FindFactors};
@@ -289,7 +289,7 @@ struct Analyze<T> {
     #[serde(default)]
     name: Option<String>,
     #[serde(flatten)]
-    which: Which,
+    rows: Each,
     #[serde(flatten)]
     own: T,
 }
@@ -297,7 +297,7 @@ struct Analyze<T> {
 fn analyze<T: Procedure>(app: &mut App, a: Analyze<T>) -> Result<Later<crate::commands::ResultsStatus>, String> {
     a.own.check()?;
     let data = app.to_analyze(&a.data)?;
-    app.analyze(data, a.name, Stored { name: T::NAME.into(), settings: written(&a.own) }, a.which, crate::commands::results_status)
+    app.analyze(data, a.name, Stored { name: T::NAME.into(), settings: written(&a.own) }, a.rows, crate::commands::results_status)
 }
 
 /// Every so often chosen by chance, and noted in the results.
@@ -328,33 +328,31 @@ impl App {
     }
 
     /// Runs a method and keeps the results in the project. `done` gets their number.
-    pub(crate) fn analyze<O: Serialize + 'static>(
-        &mut self,
-        data: u64,
-        name: Option<String>,
-        method: Stored,
-        mut which: Which,
-        done: fn(&mut App, u64) -> Result<O, String>,
-    ) -> Result<Later<O>, String> {
+    pub(crate) fn analyze<O: Serialize + 'static>(&mut self, data: u64, name: Option<String>, method: Stored, rows: Each, done: fn(&mut App, u64) -> Result<O, String>) -> Result<Later<O>, String> {
         let offer = method.offer()?;
         let answers = self.answers(data)?;
+        let Calculation { mut which, groups, with_all, .. } = rows.into();
         let conditions = self.conditions(data, &which)?;
         // A filter that leaves everything is none.
         which.filtered &= which.group.is_some() || !conditions.is_empty();
-        let group = which.group.clone().or_else(|| which.filtered.then(|| in_words(&conditions, &answers)));
+        let mut how = Calculation { procedure: Some(method.clone()), which, conditions, groups, with_all, ..Calculation::default() };
+        self.find_groups(data, &mut how)?;
+        let (which, conditions) = (&how.which, &how.conditions);
+        let group = which.group.clone().or_else(|| which.filtered.then(|| in_words(conditions, &answers)));
         let about = About { model_name: String::new(), data_name: self.set(data)?.name.clone(), group };
-        let how = Calculation { procedure: Some(method.clone()), which, conditions, ..Calculation::default() };
         let project = self.project_mut()?;
         let (files, folder) = (project.files(), project.folder().to_path_buf());
         let asked = name.filter(|n| !n.trim().is_empty());
         if let Some(name) = &asked {
             project.document.new_result_name(Some(name), "")?;
         }
-        let conditions = how.conditions.clone();
-        let size = if offer.long { usize::MAX } else { answers.rows.saturating_mul(50) };
+        let of = how.clone();
+        let size = if offer.long { usize::MAX } else { answers.rows.saturating_mul(50 * how.parts().len().max(1)) };
         let work = move |progress: &Progress| {
-            let rows = matching(&answers, &conditions, progress)?;
-            let report = (offer.run)(&method.settings, &about, &answers, &rows, progress)?;
+            let report = for_each(&about, &of, progress, |about, how| {
+                let rows = matching(&answers, &how.conditions, progress)?;
+                (offer.run)(&method.settings, about, &answers, &rows, progress)
+            })?;
             progress.check()?;
             Ok((files.save_report(&report)?, report))
         };
@@ -428,7 +426,10 @@ mod tests {
                 }
             }
             // What can be set has a field. Everything else would be out of reach for people.
-            for key in known.keys().filter(|k| !["data", "name", "group", "filtered"].contains(&k.as_str())) {
+            // All methods share the fields for these.
+            let shared = ["data", "name", "group", "filtered", "groups", "with_all"];
+            assert!(offer.fields.iter().all(|f| !shared.contains(&f.key)), "{} has a field that all methods share", offer.name);
+            for key in known.keys().filter(|k| !shared.contains(&k.as_str())) {
                 assert!(offer.fields.iter().any(|f| f.key == key), "{} has no field for {key}", offer.name);
             }
             assert!(offer.next.iter().all(|n| super::offer(n).is_some()));

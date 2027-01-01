@@ -24,14 +24,15 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::analysis::Analysis;
 use crate::board::Checked;
 use crate::procedures::Stored;
-use crate::tabs::Which;
+use crate::tabs::{ALL_ROWS, Each, Which};
 
 const FILE: &str = "project.json";
 /// Versions of the app that need another kind of file count this up. Models
 /// came with 2, results with 3, constraints and results of CB-SEM with 4, and
 /// Gaussian copulas and all that builds on PLS-SEM with 5, other estimators
 /// and several groups of CB-SEM with 6, methods that need no model with 7, and
-/// starting weights, direct antecedents and copulas in regressions with 8.
+/// starting weights, direct antecedents, copulas in regressions and several
+/// groups one by one with 8.
 /// A project without them is still written as before, so that older versions
 /// can open it.
 const FORMAT: u32 = 8;
@@ -97,14 +98,50 @@ pub struct Calculation {
     pub which: Which,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conditions: Vec<Condition>,
+    /// Several groups that were calculated one by one, as they were then.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<Group>,
+    /// All rows were calculated, too, beside these groups.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub with_all: bool,
+}
+
+impl From<Which> for Calculation {
+    fn from(which: Which) -> Self {
+        Self { which, ..Self::default() }
+    }
+}
+
+/// The groups have only names until it begins.
+impl From<Each> for Calculation {
+    fn from(each: Each) -> Self {
+        let groups = each.groups.into_iter().map(|name| Group { name, conditions: Vec::new() }).collect();
+        Self { which: each.which, groups, with_all: each.with_all, ..Self::default() }
+    }
 }
 
 impl Calculation {
+    /// The same for each of several groups, with what its results are called.
+    /// Nothing if it isn't about several.
+    pub fn parts(&self) -> Vec<(String, Self)> {
+        if self.groups.is_empty() {
+            return Vec::new();
+        }
+        let one = |group: Option<&Group>| {
+            let of = group.map(|g| g.conditions.as_slice()).unwrap_or_default();
+            let which = Which { group: group.map(|g| g.name.clone()), ..self.which };
+            let how = Self { which, conditions: [of, &self.conditions].concat(), groups: Vec::new(), with_all: false, ..self.clone() };
+            (group.map_or_else(|| ALL_ROWS.to_string(), |g| g.name.clone()), how)
+        };
+        self.with_all.then_some(None).into_iter().chain(self.groups.iter().map(Some)).map(one).collect()
+    }
+
     /// Which rows were used, unless it was all of them.
     pub fn rows(&self) -> Option<String> {
         let words = || self.conditions.iter().map(|c| c.in_words(None)).collect::<Vec<_>>().join(" and ");
         let of = self.which.group.clone().or_else(|| (!self.conditions.is_empty()).then(words));
-        let groups: Vec<&str> = self.analysis.iter().flat_map(Analysis::groups).map(|g| g.name.as_str()).collect();
+        let all = self.with_all.then_some(ALL_ROWS);
+        let groups: Vec<&str> = all.into_iter().chain(self.analysis.iter().flat_map(Analysis::groups).chain(&self.groups).map(|g| g.name.as_str())).collect();
         if groups.is_empty() {
             return of;
         }
@@ -479,7 +516,7 @@ impl Project {
                 Some(Analysis::Process(_)) => new.models.iter().any(|m| m.id == r.model && copula(m)),
                 _ => false,
             };
-            of_data || of_model || !r.how.pls.starting_weights.is_empty()
+            of_data || of_model || !r.how.pls.starting_weights.is_empty() || !r.how.groups.is_empty()
         };
         new.format = match (new.results.is_empty(), new.models.is_empty()) {
             _ if new.results.iter().any(latest) => FORMAT,
