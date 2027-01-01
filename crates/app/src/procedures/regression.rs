@@ -41,7 +41,7 @@ impl Procedure for Regression {
     const DIALOG: Dialog = Dialog::Regress;
     const HINT: &'static str = "Explains a variable by others: how much it changes with each of them while the others stay the same.";
     const ABOUT: &'static str = "Explains one variable by others with a linear regression (OLS): coefficients with standard errors, p values and intervals, standardized coefficients, R², ANOVA, collinearity, tests and charts of the residuals, outliers, and an importance-performance map if the possible answers of the variables are set. Variables with groups, such as a region, go into `categories`. If the residuals spread unevenly, which the results say, use robust standard errors with `errors`. For an outcome with two values, use `regress_logistic`. Keeps the results in the project and opens them; `read_results` gives the numbers. `add_scores_to_data` then saves predictions and residuals.";
-    const ADDS: &'static str = "Add predictions and residuals to the data";
+    const ADDS: &'static str = "Add predictions and residuals";
     const NEXT: &'static [&'static str] = &["bootstrap_regression"];
     const FIELDS: &'static [Field] = &[
         DEPENDENT,
@@ -135,7 +135,7 @@ impl Default for BootstrapRegression {
 }
 
 impl BootstrapRegression {
-    fn regression(&self) -> Regression {
+    pub(super) fn regression(&self) -> Regression {
         let Self { dependent, independent, categories, copulas, intercept, one_tailed, level, .. } = self.clone();
         Regression { dependent, independent, categories, copulas, intercept, one_tailed, level, ..Regression::default() }
     }

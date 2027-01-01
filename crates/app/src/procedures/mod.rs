@@ -268,6 +268,15 @@ impl Stored {
     pub(crate) fn offer(&self) -> Result<&'static Offer, String> {
         offer(&self.name).ok_or_else(|| "This version of Mimamsa doesn't know the method of these results.".into())
     }
+
+    /// The linear regression that it is, or that it tests.
+    pub(crate) fn regression(&self) -> Option<Regression> {
+        match self.name.as_str() {
+            Regression::NAME => read(&self.settings).ok(),
+            BootstrapRegression::NAME => read::<BootstrapRegression>(&self.settings).ok().map(|b| b.regression()),
+            _ => None,
+        }
+    }
 }
 
 /// What all of these methods need, and what is special to one of them.

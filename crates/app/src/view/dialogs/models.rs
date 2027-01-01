@@ -4,12 +4,15 @@ use mimamsa_model::{Kind, by_name};
 use mimamsa_ui::{self as ui, space};
 use serde_json::json;
 
+use super::super::actions::MAKE_MODEL;
 use super::files::Pick;
 use super::names::name_field;
 use super::{arguments, heading, new_name};
 use crate::app::{App, Dialog};
 use crate::image::Image;
+use crate::procedures::Stored;
 use crate::settings::{expanded, shortened};
+use crate::stages::NO_REGRESSION;
 
 #[derive(Default)]
 pub(crate) struct Drafts {
@@ -20,7 +23,7 @@ pub(crate) struct Drafts {
     from_names: bool,
     /// How many constructs that would give, for each data.
     alike: Vec<(String, usize)>,
-    /// The model that is renamed or drawn.
+    /// The model that is renamed or drawn, or the results that become one.
     of: u64,
     new_name: String,
     pub path: String,
@@ -43,6 +46,14 @@ impl App {
             }
             let kind = self.drafts.models.kind;
             self.drafts.models = Drafts { name: document.new_model_name(None, kind.name()).unwrap_or_default(), kind, data, alike, ..Drafts::default() };
+            return Ok(());
+        }
+        if dialog == Dialog::MakeModelOfRegression {
+            let id = self.chosen_result(&None)?;
+            let how = self.result(id)?.how.procedure.as_ref().and_then(Stored::regression).ok_or(NO_REGRESSION)?;
+            let name = self.project_mut()?.document.new_model_name(None, &format!("Model of {}", how.dependent))?;
+            let d = &mut self.drafts.models;
+            (d.of, d.name) = (id, name);
             return Ok(());
         }
         let id = self.chosen_model(&None)?;
@@ -101,6 +112,44 @@ impl App {
                 Some(name) => Ok(("create_model", arguments(json!({ "name": name, "kind": d.kind, "data": d.data, "from_names": d.from_names })))),
             };
             app.end("Create model", true, ready);
+        });
+    }
+
+    pub(super) fn regression_model_dialog(&mut self, ctx: &egui::Context) {
+        let dialog = Dialog::MakeModelOfRegression;
+        let set = self.result(self.drafts.models.of).ok().and_then(|r| Some((r.name.clone(), r.how.procedure.as_ref()?.regression()?)));
+        let (Some((results, how)), Some(document)) = (set, self.project.as_ref().map(|p| p.document.clone())) else { return self.close_dialog(Some(dialog)) };
+        self.sheet(ctx, dialog, MAKE_MODEL.icon, format!("Make a model: {results}"), ui::width::MODAL_MD, |app, ui| {
+            let d = &mut app.drafts.models;
+            let hint = |ui: &mut egui::Ui, text: &str| {
+                ui.add(egui::Label::new(ui::hint(text)).wrap());
+                ui.add_space(space::S);
+            };
+            hint(ui, &format!("Each variable becomes a construct with one indicator, and paths lead to {}. Then add mediators, moderators or more indicators.", how.dependent));
+            if !how.categories.is_empty() {
+                hint(ui, &format!("The data gets dummy variables for {}, one for each value except the first.", mimamsa_data::listed(&how.categories)));
+            }
+            ui.label(ui::field_label("Method"));
+            ui::segments(ui, "Method", |s| {
+                for kind in Kind::ALL {
+                    if s.add(d.kind == kind, kind.name()).clicked() {
+                        d.kind = kind;
+                    }
+                }
+            });
+            hint(ui, about(d.kind));
+            if d.kind == Kind::CbSem && !how.copulas.is_empty() {
+                ui::notice_small(ui, ui::Status::Warning, "CB-SEM has no Gaussian copulas, so the model won't have them.");
+                ui.add_space(space::S);
+            }
+            heading(ui, "Name");
+            name_field(ui, "Name of the model", &mut d.name);
+            let ready = match new_name(&d.name) {
+                None => Err("Give the model a name.".to_string()),
+                Some(name) if document.find_model(&name).is_ok() => Err("There is a model of this name.".into()),
+                Some(name) => Ok(("make_model_of_regression", json!({ "results": results, "name": name, "kind": d.kind }))),
+            };
+            app.end("Make model", true, ready);
         });
     }
 

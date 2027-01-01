@@ -224,6 +224,21 @@ pub(super) fn list() -> Vec<Command> {
             },
         ),
         Command::long(
+            "make_model_of_regression",
+            "Make a model of a regression",
+            Effect::Changes,
+            "Makes a path model of a linear regression, or of its bootstrap, and opens it, to go on with a method for models: each variable becomes a construct with one indicator, and paths lead to the one that is explained. Categories become dummy variables in the data, one for each value except the first. Gaussian copulas stay with their paths, unless the model is for CB-SEM. Then add mediators, moderators or more indicators. PLS-SEM gives the same coefficients, but standardized ones, if rows with missing answers are left out (`missing`: `casewise`).",
+            |app, a: ModelOfRegression| {
+                let id = app.chosen_result(&a.results)?;
+                app.make_regression_model(id, a.name, a.kind, |app, made| {
+                    if let Some(text) = made.lost.clone() {
+                        app.message = Some(crate::app::Message { status: mimamsa_ui::Status::Info, text });
+                    }
+                    Ok(RegressionModel { model: model_status(app, made.model)?, variables: made.variables, lost: made.lost })
+                })
+            },
+        ),
+        Command::long(
             "make_two_stages",
             "Make two stages",
             Effect::Changes,
@@ -623,6 +638,30 @@ struct AddHigherOrder {
     /// The same from top to bottom.
     #[serde(default)]
     y: Option<f32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ModelOfRegression {
+    /// The name of the regression's results. The ones in front, if left out.
+    #[serde(default)]
+    results: Option<String>,
+    /// What to call the model.
+    #[serde(default)]
+    name: Option<String>,
+    /// The method the model is for: `pls_sem` or `cb_sem`.
+    #[serde(default)]
+    kind: Kind,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct RegressionModel {
+    /// The model, which is in front now.
+    model: ModelStatus,
+    /// The dummy variables that were added to the data. Those that were there already are used again.
+    variables: Vec<String>,
+    /// What the model lacks compared with the regression.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lost: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1105,7 +1144,7 @@ impl App {
     }
 
     /// Whether models can use these variables as indicators.
-    fn usable(&mut self, data: Option<u64>, names: &[String]) -> Result<(), String> {
+    pub(crate) fn usable(&mut self, data: Option<u64>, names: &[String]) -> Result<(), String> {
         if names.is_empty() {
             return Ok(());
         }

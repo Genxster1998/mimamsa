@@ -9,7 +9,7 @@ use mimamsa_report::{Cell, Chart, Mark, Part, Report, Section, Table, Tint};
 use mimamsa_ui::{self as ui, Cells, GRID_ROW, Grid, GridColumn, GridState, IconRow, Look, Status, space};
 use serde_json::{Value as Json, json};
 
-use super::actions::{ADD_SCORES, ADD_SEGMENTS, Action, BOOTSTRAP, ESTIMATE, EXPORT_RESULTS, MULTIGROUP, NEW_MODEL, PREDICT, RENAME_RESULTS, action_for, made_by};
+use super::actions::{ADD_SCORES, ADD_SEGMENTS, Action, BOOTSTRAP, ESTIMATE, EXPORT_RESULTS, MAKE_MODEL, MULTIGROUP, NEW_MODEL, PREDICT, RENAME_RESULTS, action_for, made_by};
 use super::canvas::{dots, paint, zoom_bar};
 use super::details::fact;
 use super::moves::View;
@@ -53,7 +53,8 @@ pub(super) fn results_icon(set: &ResultSet) -> &'static str {
 /// What people usually do after such a calculation.
 fn next(how: &Calculation) -> Vec<&'static Action> {
     if let Some(procedure) = &how.procedure {
-        return procedure.offer().map(|o| o.next).unwrap_or_default().iter().filter_map(|name| action_for(name)).collect();
+        let others = procedure.offer().map(|o| o.next).unwrap_or_default().iter().filter_map(|name| action_for(name));
+        return others.chain(procedure.regression().map(|_| &MAKE_MODEL)).collect();
     }
     match &how.analysis {
         Some(Analysis::Fimix(_) | Analysis::Pos(_)) => vec![&ADD_SEGMENTS],

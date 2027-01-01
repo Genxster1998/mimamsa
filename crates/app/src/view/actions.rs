@@ -48,6 +48,8 @@ pub(crate) enum Needs {
     Results,
     /// Results with segments.
     Segments,
+    /// Results of a linear regression.
+    Regression,
     /// Results that say something about each row.
     Scores,
     /// Rows of answers, in front or behind what is in front.
@@ -256,6 +258,14 @@ pub(crate) const HIGHER_ORDER: Action = Action {
 };
 pub(crate) const TWO_STAGES: Action =
     Action { icon: "list-ordered", title: "Make two stages", also: "higher order two-stage disjoint embedded", needs: Needs::Higher, runs: |_| dialog("make_two_stages"), ..PLAIN };
+pub(crate) const MAKE_MODEL: Action = Action {
+    icon: "workflow",
+    title: "Make a model of this regression",
+    also: "regression convert turn into pls-sem cb-sem path",
+    needs: Needs::Regression,
+    runs: |_| dialog("make_model_of_regression"),
+    ..PLAIN
+};
 pub(crate) const ADD_SEGMENTS: Action =
     Action { icon: "users-round", title: "Add segments to the data", also: "groups membership fimix pos save", needs: Needs::Segments, runs: |_| dialog("add_segments"), ..PLAIN };
 pub(crate) const MORE: Action = Action {
@@ -470,6 +480,7 @@ pub(crate) const ALL: &[&Action] = &[
     &RENAME_RESULTS,
     &ADD_SCORES,
     &ADD_SEGMENTS,
+    &MAKE_MODEL,
     &CLOSE_TAB,
     &RENAME_PROJECT,
     &CLOSE_PROJECT,
@@ -562,6 +573,7 @@ impl App {
         let calculated = || self.to_calculate(&None).and_then(|id| self.model(id)).ok().map(|m| &m.model);
         let pls = |m: &Model| m.kind == Kind::PlsSem;
         let segments = || self.binder().and_then(|b| self.result(b.result).ok()).is_some_and(|r| matches!(r.how.analysis, Some(Analysis::Fimix(_) | Analysis::Pos(_))));
+        let regression = || self.binder().and_then(|b| self.result(b.result).ok()).and_then(|r| r.how.procedure.as_ref()?.regression()).is_some();
         let method = || self.result(self.binder()?.result).ok()?.how.procedure.as_ref()?.offer().ok();
         let nothing_to_add = || method().is_some_and(|o| o.adds.is_empty());
         match action.needs {
@@ -570,7 +582,8 @@ impl App {
             Needs::Project if self.project.is_none() => Some("Open a project first."),
             Needs::Data | Needs::Answers if self.tab().is_none() => Some("Open some data first."),
             Needs::Tab if self.front.is_none() => Some("Open some data or a model first."),
-            Needs::Results | Needs::Segments | Needs::Scores if self.binder().is_none() => Some("Open some results first."),
+            Needs::Results | Needs::Segments | Needs::Scores | Needs::Regression if self.binder().is_none() => Some("Open some results first."),
+            Needs::Regression if !regression() => Some(crate::stages::NO_REGRESSION),
             Needs::Scores if nothing_to_add() => Some(crate::procedures::NOTHING_TO_ADD),
             Needs::Rows if self.to_analyze(&None).is_err() => Some("Open some data with rows of answers first."),
             Needs::Segments if !segments() => Some("These results have no segments. FIMIX-PLS and PLS-POS look for them."),

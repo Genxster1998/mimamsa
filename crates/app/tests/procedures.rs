@@ -83,6 +83,38 @@ fn groups_and_filters_choose_the_rows() {
 }
 
 #[test]
+fn a_regression_becomes_a_model() {
+    let mut run = survey();
+    run.long("regress", json!({ "dependent": "LOY1", "independent": ["SAT1", "TRUST1"], "categories": ["region"], "copulas": ["SAT1"] }));
+    let all = ["Coefficients", "Coefficients", "SAT1", "Coefficient"];
+    let (ours, east) = (run.number(None, all), run.number(None, ["Coefficients", "Coefficients", "region: East", "Coefficient"]));
+    let made = run.long("make_model_of_regression", json!({}));
+    let dummies = made["variables"].as_array().unwrap().len();
+    assert_eq!((&made["model"]["name"], dummies), (&json!("Model of LOY1"), 3), "{made}");
+    assert_eq!(made["model"]["problems"], json!([]), "{made}");
+    assert_eq!(made["model"]["paths"].as_array().unwrap().len(), 5, "{made}");
+
+    // Regressions of this model are the very same one.
+    run.long("analyze_paths", json!({ "metric": "unstandardized", "samples": 100, "seed": 1 }));
+    near(run.number(None, ["Coefficients", "LOY1", "SAT1", "Coefficient"]), ours, 1e-9);
+    near(run.number(None, ["Coefficients", "LOY1", "region: East", "Coefficient"]), east, 1e-9);
+
+    // The dummy variables are used again, and CB-SEM has no copulas.
+    let other = run.long("make_model_of_regression", json!({ "results": "Linear regression of LOY1", "kind": "cb_sem", "name": "With CB-SEM" }));
+    assert_eq!((&other["variables"], &other["model"]["problems"]), (&json!([]), &json!([])), "{other}");
+    assert!(other["lost"].as_str().unwrap().contains("Gaussian copula"), "{other}");
+    run.long("estimate_cbsem", json!({}));
+    assert!(run.fails("make_model_of_regression", json!({})).contains("Only a linear regression"));
+
+    // One step back takes the model, and another one its variables with the first.
+    run.ask("undo", json!({}));
+    run.ask("undo", json!({}));
+    let gone = run.fails("read_data", json!({ "data": "Simulated survey", "variables": [made["variables"][0]] }));
+    assert!(gone.contains("no variable"), "{gone}");
+    assert!(run.fails("read_model", json!({ "model": "Model of LOY1" })).contains("no model"));
+}
+
+#[test]
 fn what_a_regression_predicts_becomes_variables() {
     let mut run = survey();
     run.long("regress", json!({ "dependent": "LOY1", "independent": ["SAT1", "TRUST1"], "categories": ["region"] }));

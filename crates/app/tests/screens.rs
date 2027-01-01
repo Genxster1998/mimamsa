@@ -519,6 +519,14 @@ const SCREENS: &[Screen] = &[
         run(h, "regress", json!({ "dependent": "LOY1", "independent": ["SAT1", "TRUST1", "QUAL1"], "copulas": ["SAT1", "TRUST1"] }));
         run(h, "open_results", json!({ "section": "Endogeneity" }));
     }),
+    ("make a model of a regression", |h| {
+        regression(h);
+        run(h, "open_dialog", json!({ "dialog": "make_model_of_regression" }));
+    }),
+    ("model of a regression", |h| {
+        regression(h);
+        run(h, "make_model_of_regression", json!({}));
+    }),
     ("choose what is explained", |h| {
         example(h);
         run(h, "open_dialog", json!({ "dialog": "regress" }));

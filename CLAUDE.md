@@ -60,7 +60,7 @@ Actions checks each push to `main` too, and builds the Mac app.
   open, `board.rs` how an open model is shown, `image.rs` models as image files,
   `results.rs` calculating and which results are open, `analysis.rs` the methods
   that build on a model, `together.rs` those with several groups or models of
-  CB-SEM, `stages.rs` what goes from results into the data, `jobs.rs` work in the
+  CB-SEM, `stages.rs` what goes from results into the data or becomes a model, `jobs.rs` work in the
   background, `clipboard.rs` where copied tables go (not the computer's in tests),
   `window.rs` its window, `control/` how AI uses it.
 - `crates/app/src/procedures/`: methods that need data but no model. Each describes

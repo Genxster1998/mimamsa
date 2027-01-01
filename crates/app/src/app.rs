@@ -70,6 +70,7 @@ pub enum Dialog {
     CompareCbsemModels,
     AddHigherOrder,
     MakeTwoStages,
+    MakeModelOfRegression,
     AddSegments,
     RenameResults,
     ExportResults,
@@ -535,7 +536,7 @@ impl App {
             self.chosen_model(&None)?;
         } else if !dialog.calculates().is_empty() || dialog == Dialog::MakeTwoStages {
             self.to_calculate(&None)?;
-        } else if matches!(dialog, Dialog::RenameResults | Dialog::ExportResults | Dialog::AddSegments) {
+        } else if matches!(dialog, Dialog::RenameResults | Dialog::ExportResults | Dialog::AddSegments | Dialog::MakeModelOfRegression) {
             self.chosen_result(&None)?;
         } else if matches!(dialog, Dialog::RenameProject | Dialog::DeleteProject | Dialog::NewModel) {
             self.project_mut()?;

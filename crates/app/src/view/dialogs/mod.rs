@@ -106,7 +106,7 @@ impl App {
             Dialog::NewProject | Dialog::RenameProject | Dialog::DeleteProject | Dialog::RenameData | Dialog::SaveRows => self.prepare_name(dialog),
             Dialog::FilterRows | Dialog::SortRows | Dialog::AddGroup | Dialog::ChangeGroup | Dialog::MakeGroups => self.prepare_rows(dialog)?,
             Dialog::ReverseVariables | Dialog::RecodeVariables | Dialog::CombineVariables | Dialog::MakeDummies => self.prepare_derive(dialog),
-            Dialog::NewModel | Dialog::RenameModel | Dialog::ExportModel => self.prepare_model(dialog)?,
+            Dialog::NewModel | Dialog::RenameModel | Dialog::ExportModel | Dialog::MakeModelOfRegression => self.prepare_model(dialog)?,
             Dialog::EstimatePls | Dialog::BootstrapPls | Dialog::EstimateCbsem | Dialog::BootstrapCbsem | Dialog::RenameResults | Dialog::ExportResults => self.prepare_results(dialog)?,
             _ if dialog.is_together() => self.prepare_together(dialog)?,
             _ => match offer_of(dialog) {
@@ -128,6 +128,7 @@ impl App {
                 Dialog::NewModel => self.new_model_dialog(ctx),
                 Dialog::RenameModel => self.rename_model_dialog(ctx),
                 Dialog::ExportModel => self.export_model_dialog(ctx),
+                Dialog::MakeModelOfRegression => self.regression_model_dialog(ctx),
                 Dialog::EstimatePls | Dialog::BootstrapPls | Dialog::EstimateCbsem | Dialog::BootstrapCbsem => self.calculate_dialog(ctx, dialog),
                 Dialog::RenameResults => self.rename_results_dialog(ctx),
                 Dialog::ExportResults => self.export_results_dialog(ctx),

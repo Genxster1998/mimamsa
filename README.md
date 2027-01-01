@@ -69,7 +69,8 @@ methods of SPSS and Stata.
 - **Explain with regressions:** linear regression with robust standard errors,
   categories, Gaussian copulas and checks of the residuals, regression
   bootstrapping, logistic regression with ROC curves, and necessary conditions
-  (NCA) with bottleneck tables.
+  (NCA) with bottleneck tables. A linear regression can become a PLS-SEM or CB-SEM
+  model, to go on from there.
 - **Export models** as PNG, SVG or PDF, and **results** as Excel or HTML.
 - **Copy any table of results,** or a part of it, and paste it into Word or Excel as
   a table.
