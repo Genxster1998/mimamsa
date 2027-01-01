@@ -183,4 +183,22 @@ fn projects_say_which_version_they_need() {
     assert!(format() < 7);
     run.long("regress", json!({ "dependent": "LOY1", "independent": ["SAT1"] }));
     assert_eq!(format(), 7);
+    run.long("regress", json!({ "dependent": "LOY1", "independent": ["SAT1"], "copulas": ["SAT1"] }));
+    assert_eq!(format(), 8);
+}
+
+#[test]
+fn a_regression_can_have_copulas() {
+    let mut run = survey();
+    let how = json!({ "dependent": "LOY1", "independent": ["SAT1", "TRUST1"], "copulas": ["SAT1"] });
+    let done = run.long("regress", how);
+    assert!(done.to_string().contains("Endogeneity") && done.to_string().contains("Take those of a bootstrap"), "{done}");
+    assert!(!done.to_string().contains("HC3") && !done.to_string().contains("nearly the same"), "{done}");
+    let copula = run.number(None, ["Endogeneity", "Gaussian copulas", "SAT1", "Copula"]);
+    near(run.number(None, ["Coefficients", "Coefficients", "GC (SAT1)", "Coefficient"]), copula, 1e-12);
+    let how = json!({ "dependent": "LOY1", "independent": ["SAT1", "TRUST1"], "copulas": ["SAT1"], "samples": 200, "seed": 3 });
+    let done = patient(&mut run, "bootstrap_regression", how);
+    assert_eq!(done["method"], "Regression bootstrapping", "{done}");
+    near(run.number(None, ["Coefficients", "Coefficients", "GC (SAT1)", "Original sample (O)"]), copula, 1e-12);
+    assert!(run.fails("regress", json!({ "dependent": "LOY1", "independent": ["SAT1"], "copulas": ["age"] })).contains("among the independent variables"));
 }

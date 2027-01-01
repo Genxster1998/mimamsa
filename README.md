@@ -67,9 +67,9 @@ methods of SPSS and Stata.
   random effects or first differences, clustered standard errors, and the tests
   that help to choose.
 - **Explain with regressions:** linear regression with robust standard errors,
-  categories and checks of the residuals, regression bootstrapping, logistic
-  regression with ROC curves, and necessary conditions (NCA) with bottleneck
-  tables.
+  categories, Gaussian copulas and checks of the residuals, regression
+  bootstrapping, logistic regression with ROC curves, and necessary conditions
+  (NCA) with bottleneck tables.
 - **Export models** as PNG, SVG or PDF, and **results** as Excel or HTML.
 - **Copy any table of results,** or a part of it, and paste it into Word or Excel as
   a table.

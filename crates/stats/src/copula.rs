@@ -27,6 +27,36 @@ fn placed(scores: &[f64], counts: Option<&[f64]>) -> Option<Vec<f64>> {
     (different > 2).then_some(out)
 }
 
+/// What one cause shares with what it leads to. `on` are all causes that are
+/// spread widely enough to have a copula, as they were placed.
+fn term(on: &[(usize, &Vec<f64>)], from: usize, rows: usize, counts: Option<&[f64]>) -> Option<Vec<f64>> {
+    let at = on.iter().position(|(c, _)| *c == from)?;
+    let count = |i: usize| counts.map_or(1.0, |c| c[i]);
+    let n: f64 = (0..rows).map(count).sum();
+    let means: Vec<f64> = on.iter().map(|(_, c)| c.iter().enumerate().map(|(i, c)| count(i) * c).sum::<f64>() / n).collect();
+    let between = Mat::from_fn(on.len(), on.len(), |a, b| {
+        let ((a, x), (b, y)) = ((means[a], on[a].1), (means[b], on[b].1));
+        x.iter().zip(y).enumerate().map(|(i, (x, y))| count(i) * (x - a) * (y - b)).sum::<f64>() / (n - 1.0)
+    });
+    let mut own = vec![0.0; on.len()];
+    own[at] = 1.0;
+    let weights = Cholesky::new(&between)?.solve(&own);
+    let mut out = vec![0.0; rows];
+    for (weight, (_, c)) in weights.iter().zip(on) {
+        out.iter_mut().zip(*c).for_each(|(o, c)| *o += weight * c);
+    }
+    Some(out)
+}
+
+/// The copulas of some of these columns, which explain something together.
+/// Nothing for one with too few different values.
+pub(crate) fn of_columns(columns: &[&[f64]], some: &[usize], counts: Option<&[u8]>) -> Vec<Option<Vec<f64>>> {
+    let counts: Option<Vec<f64>> = counts.map(|c| c.iter().map(|c| f64::from(*c)).collect());
+    let known: Vec<Option<Vec<f64>>> = columns.iter().map(|c| placed(c, counts.as_deref())).collect();
+    let on: Vec<(usize, &Vec<f64>)> = known.iter().enumerate().filter_map(|(i, c)| Some((i, c.as_ref()?))).collect();
+    some.iter().map(|from| term(&on, *from, columns[*from].len(), counts.as_deref())).collect()
+}
+
 /// The copulas of a plan, one list for each, from the scores of all constructs.
 pub(crate) fn terms(plan: &Plan, scores: &[Vec<f64>], counts: Option<&[f64]>) -> Vec<Vec<f64>> {
     let rows = scores.first().map_or(0, Vec::len);
@@ -38,24 +68,7 @@ pub(crate) fn terms(plan: &Plan, scores: &[Vec<f64>], counts: Option<&[f64]>) ->
         }
         // With all causes that are spread widely enough to have one.
         let on: Vec<(usize, &Vec<f64>)> = on.iter().filter_map(|c| Some((*c, known[*c].as_ref()?.as_ref()?))).collect();
-        let nothing = vec![0.0; rows];
-        let Some(at) = on.iter().position(|(c, _)| *c == copula.from) else { return nothing };
-        let count = |i: usize| counts.map_or(1.0, |c| c[i]);
-        let n: f64 = (0..rows).map(count).sum();
-        let means: Vec<f64> = on.iter().map(|(_, c)| c.iter().enumerate().map(|(i, c)| count(i) * c).sum::<f64>() / n).collect();
-        let between = Mat::from_fn(on.len(), on.len(), |a, b| {
-            let ((a, x), (b, y)) = ((means[a], on[a].1), (means[b], on[b].1));
-            x.iter().zip(y).enumerate().map(|(i, (x, y))| count(i) * (x - a) * (y - b)).sum::<f64>() / (n - 1.0)
-        });
-        let Some(solver) = Cholesky::new(&between) else { return nothing };
-        let mut own = vec![0.0; on.len()];
-        own[at] = 1.0;
-        let weights = solver.solve(&own);
-        let mut out = nothing;
-        for (weight, (_, c)) in weights.iter().zip(&on) {
-            out.iter_mut().zip(*c).for_each(|(o, c)| *o += weight * c);
-        }
-        out
+        term(&on, copula.from, rows, counts).unwrap_or_else(|| vec![0.0; rows])
     };
     plan.copulas.iter().map(one).collect()
 }

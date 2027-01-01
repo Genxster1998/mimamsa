@@ -4,7 +4,7 @@ use mimamsa_data::{grouped, listed};
 use mimamsa_model::Model;
 use mimamsa_stats::{Bootstrap, Coefficient, Held, Index, Part, Plan, Probed, Process, Processed, Robust, Slope};
 
-use crate::parts::{About, Judged, QUALITY, RESULTS, drawing, finished, lacking, mark, on_paths, percent, row, section, settings, table};
+use crate::parts::{About, Judged, QUALITY, RESULTS, drawing, finished, lacking, mark, normal, on_paths, percent, row, section, settings, table};
 use crate::{Cell, Chart, Column, FORMAT, Mark, Marks, Report, Rule, Trace};
 
 /// From this R² on, a construct is explained by parts of itself.
@@ -109,6 +109,24 @@ pub fn process_report(about: &About, model: &Model, plan: &Plan, how: &Process, 
         s.tables.push(table("What moderation adds", "Product", columns, added.collect()));
     }
     sections.push(s);
+
+    if !plan.copulas.is_empty() {
+        let mut s = section(
+            RESULTS,
+            "Endogeneity",
+            "Whether a path may be distorted by causes that it shares with what it leads to, and that the model lacks. Gaussian copulas, called GC, stand for such causes. They only work for a construct whose scores are not normally distributed: its p value has to be low here. Look at the bootstrapped interval of the copula among the coefficients. If it leaves out zero, the path without the copula can't be trusted; if not, take the copulas out again.",
+        );
+        let of = |from: usize, to: usize, copula: bool| {
+            let e = p.equations.iter().find(|e| e.construct == to)?;
+            let name = format!("GC ({})", w.name(from));
+            let at = e.terms.iter().position(|t| if copula { w.name(*t) == name } else { *t == from })?;
+            Some(e.fit.coefficients[at + 1].value)
+        };
+        let line = |c: &mimamsa_stats::Copula| row(w.arrow(&[c.from, c.to]), [false, true].map(|copula| of(c.from, c.to, copula).unwrap_or(f64::NAN)));
+        s.tables.push(table("Gaussian copulas", "Path", vec![Column::new("Coefficient"), Column::new("Copula")], plan.copulas.iter().map(line).collect()));
+        s.tables.push(normal("Are the scores normally distributed?", "Construct", p.normality.iter().map(|(c, n)| (w.name(*c).to_string(), *n))));
+        sections.push(s);
+    }
 
     if moderated {
         let mut s = section(

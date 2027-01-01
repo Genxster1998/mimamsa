@@ -57,7 +57,7 @@ pub use fit::{Fit, fit};
 pub use groups::{Between, Compared, Invariance, Multigroup, Permutation, Permuted, T, multigroup, permute};
 pub use gsca::{Explained, explained_by};
 pub use ipma::{Ipma, ipma};
-pub use linear::{Checked, Coefficient, Linear, Look, Outlier, Regression, Robust, Tangle, bootstrap_regression, predictions, regress};
+pub use linear::{Checked, Coefficient, Endogenous, Linear, Look, Outlier, Regression, Robust, Tangle, bootstrap_regression, predictions, regress};
 pub use logistic::{Logistic, Logit, logistic, probabilities};
 pub use matrix::Mat;
 pub use means::{CompareMeans, CompareWith, MeansCompared, MeansTested, Side, Size, Tried, compare_means};

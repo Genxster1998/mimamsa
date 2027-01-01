@@ -2,7 +2,7 @@
 
 use mimamsa_data::{Gaps, count, grouped, short};
 use mimamsa_model::Model;
-use mimamsa_stats::{Bootstrap, Bootstrapped, Part, Plan, Pls, Sample, Scheme, Tested, Units};
+use mimamsa_stats::{Bootstrap, Bootstrapped, Normality, Part, Plan, Pls, Sample, Scheme, Tested, Units};
 
 use crate::{Cell, Chart, Column, Mark, Marks, Report, Row, Rule, Section, Table};
 
@@ -29,6 +29,12 @@ pub(crate) fn table(title: &str, of: &str, columns: Vec<Column>, rows: Vec<Row>)
 
 pub(crate) fn row(name: impl Into<String>, values: impl IntoIterator<Item = f64>) -> Row {
     Row { name: name.into(), cells: values.into_iter().map(Cell::number).collect() }
+}
+
+/// How far something is from being normally distributed.
+pub(crate) fn normal(title: &str, of: &str, all: impl IntoIterator<Item = (String, Normality)>) -> Table {
+    let columns = ["Cramér-von Mises statistic", "P values", "Skewness", "Excess kurtosis"].map(Column::new).to_vec();
+    table(title, of, columns, all.into_iter().map(|(name, n)| row(name, [n.w, n.p, n.skewness, n.kurtosis])).collect())
 }
 
 pub(crate) fn section(group: &str, title: &str, about: &str) -> Section {

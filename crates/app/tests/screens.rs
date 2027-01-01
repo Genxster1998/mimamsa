@@ -514,6 +514,11 @@ const SCREENS: &[Screen] = &[
         run(h, "open_dialog", json!({ "dialog": "regress" }));
         press(h, "More settings");
     }),
+    ("endogeneity of a regression", |h| {
+        example(h);
+        run(h, "regress", json!({ "dependent": "LOY1", "independent": ["SAT1", "TRUST1", "QUAL1"], "copulas": ["SAT1", "TRUST1"] }));
+        run(h, "open_results", json!({ "section": "Endogeneity" }));
+    }),
     ("choose what is explained", |h| {
         example(h);
         run(h, "open_dialog", json!({ "dialog": "regress" }));

@@ -14,6 +14,13 @@ pub(crate) use mimamsa_stats::{Logistic, Regression};
 const DEPENDENT: Field = Field::new("dependent", "Dependent variable", "What is to be explained.", Kind::Variable(Fits::Numbers, None));
 const INDEPENDENT: Field = Field::new("independent", "Independent variables", "What explains it.", Kind::Variables(Fits::Numbers));
 const CATEGORIES: Field = Field::new("categories", "Categories", "Variables that explain it with groups, such as a region. Each group is compared with the first one.", Kind::Others(Fits::Groups));
+const COPULAS: Field = Field::new(
+    "copulas",
+    "Gaussian copulas",
+    "For independent variables that share causes with the dependent one which the regression lacks (endogeneity). Only for variables that aren't normally distributed.",
+    Kind::Among("independent"),
+)
+.fine();
 const INTERCEPT: Field = Field::new("intercept", "Intercept", "Leave it out only if everything has to go through zero.", Kind::Either("Left out", "Included")).fine();
 
 /// The lowest and highest possible answers that are known of these variables.
@@ -48,6 +55,7 @@ impl Procedure for Regression {
         ),
         TAILS.fine(),
         LEVEL.fine(),
+        COPULAS,
         INTERCEPT,
     ];
 
@@ -82,6 +90,9 @@ pub(crate) struct BootstrapRegression {
     /// Variables that explain it and whose values are groups, such as a region. Each value is compared with the first one, so no dummy variables are needed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     categories: Vec<String>,
+    /// Those of `independent` that get a Gaussian copula, because something that the regression lacks may be behind both them and the dependent variable (endogeneity). Only works for variables that are not normally distributed. If the copula, called GC, is significant, the coefficient without it was distorted. If it isn't, leave it out again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    copulas: Vec<String>,
     /// Whether it has an intercept. Nearly always right.
     #[serde(default = "yes")]
     intercept: bool,
@@ -119,14 +130,14 @@ fn five_percent() -> f64 {
 impl Default for BootstrapRegression {
     fn default() -> Self {
         let Bootstrap { samples, interval, one_tailed, level, .. } = Bootstrap::default();
-        Self { dependent: String::new(), independent: Vec::new(), categories: Vec::new(), intercept: true, samples, interval, one_tailed, level, seed: None }
+        Self { dependent: String::new(), independent: Vec::new(), categories: Vec::new(), copulas: Vec::new(), intercept: true, samples, interval, one_tailed, level, seed: None }
     }
 }
 
 impl BootstrapRegression {
     fn regression(&self) -> Regression {
-        let Self { dependent, independent, categories, intercept, one_tailed, level, .. } = self.clone();
-        Regression { dependent, independent, categories, intercept, one_tailed, level, ..Regression::default() }
+        let Self { dependent, independent, categories, copulas, intercept, one_tailed, level, .. } = self.clone();
+        Regression { dependent, independent, categories, copulas, intercept, one_tailed, level, ..Regression::default() }
     }
 }
 
@@ -154,6 +165,7 @@ impl Procedure for BootstrapRegression {
         TAILS,
         LEVEL,
         SEED.fine(),
+        COPULAS,
         INTERCEPT,
     ];
 

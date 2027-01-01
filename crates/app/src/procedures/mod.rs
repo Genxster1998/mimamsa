@@ -65,6 +65,8 @@ pub(crate) enum Kind {
     Variables(Fits),
     /// The same in a list that drops down, for what is often left empty.
     Others(Fits),
+    /// Some of those that were chosen in another field.
+    Among(&'static str),
     /// A value of the variable of another field, or of the two values that it has.
     Value(&'static str, &'static str),
     Number {

@@ -68,4 +68,10 @@ slopes <- lapply(seq_len(9), function(i) with(places[i, ], mix(sat, c(QUAL = 1, 
 three <- list(sat = fit(sat), price = places$price, switch = places$switch, slopes = slopes, adds = adds(sat, "I(QUAL * PRICE * SWITCH)"),
   index = coef(loy)[["SAT"]] * coef(sat)[["I(QUAL * PRICE * SWITCH)"]])
 
-write_json(list(second = second, first = first, three = three), into, digits = NA, auto_unbox = TRUE, pretty = TRUE)
+# SAT and TRUST may share causes with LOY that the model lacks. Age is a cause, too.
+copula <- function(x) { n <- length(x); qnorm(1 / (2 * n) + (n - 1) / n * ecdf(x)(x)) }
+d <- scores(c("QUAL", "PRICE", "TRUST", "SAT", "SWITCH", "LOY"), "age"); C <- sapply(d[c("SAT", "TRUST", "SWITCH", "age")], copula)
+own <- C %*% solve(cov(C)); d$one <- own[, 1]; d$two <- own[, 2]
+copulas <- list(loy = fit(lm(LOY ~ TRUST + SAT + SWITCH + age + two + one, d)))
+
+write_json(list(second = second, first = first, three = three, copulas = copulas), into, digits = NA, auto_unbox = TRUE, pretty = TRUE)

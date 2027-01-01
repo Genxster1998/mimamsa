@@ -59,7 +59,7 @@ impl Draft {
         for field in fields {
             match field.kind {
                 Kind::Variable(..) if !has(&self.text(field.key)) => self.set(field.key, ""),
-                Kind::Variables(_) | Kind::Others(_) => {
+                Kind::Variables(_) | Kind::Others(_) | Kind::Among(_) => {
                     let all: Vec<String> = self.list(field.key).into_iter().filter(|name| has(name)).collect();
                     self.set(field.key, all);
                 }
@@ -164,6 +164,16 @@ impl App {
                 pick_variables(ui, id, title, ui::width::INPUT_MD, variables, &mut all, |v| fits.has(v));
                 d.set(key, all);
             }),
+            Kind::Among(of) => {
+                let those = d.list(of);
+                let mut all = d.list(key);
+                all.retain(|name| those.contains(name));
+                ui::setting_row(ui, title, about, |ui| {
+                    let id = ui.scope_id().with(("field", key));
+                    pick_variables(ui, id, title, ui::width::INPUT_MD, variables, &mut all, |v| those.contains(&v.name));
+                });
+                d.set(key, all);
+            }
             Kind::Value(of, none) => {
                 let name = d.text(of);
                 let variable = variables.iter().find(|v| v.variable.name == name).map(|v| &v.variable);

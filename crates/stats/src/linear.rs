@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bootstrap::{Again, Bootstrap, Bootstrapped, Part, repeat};
 use crate::chance::{Random, chi2_above, f_above, normal, normal_quantile, t_both, t_quantile};
+use crate::copula::{Normality, normality, of_columns};
 use crate::matrix::{Mat, eigen};
 use crate::table::{Cross, Design, Solved, Table, dot, mean, sums};
 
@@ -58,6 +59,9 @@ pub struct Regression {
     /// Variables that explain it and whose values are groups, such as a region. Each value is compared with the first one, so no dummy variables are needed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub categories: Vec<String>,
+    /// Those of `independent` that get a Gaussian copula, because something that the regression lacks may be behind both them and the dependent variable (endogeneity). Only works for variables that are not normally distributed. Test the copulas with `bootstrap_regression`: if one is significant, the coefficient without it was distorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copulas: Vec<String>,
     /// Whether it has an intercept. Nearly always right.
     #[serde(default = "yes")]
     pub intercept: bool,
@@ -83,14 +87,23 @@ pub(crate) fn five_percent() -> f64 {
 
 impl Default for Regression {
     fn default() -> Self {
-        Self { dependent: String::new(), independent: Vec::new(), categories: Vec::new(), intercept: true, errors: Robust::Usual, one_tailed: false, level: 0.05 }
+        Self { dependent: String::new(), independent: Vec::new(), categories: Vec::new(), copulas: Vec::new(), intercept: true, errors: Robust::Usual, one_tailed: false, level: 0.05 }
     }
 }
 
 impl Regression {
     /// Says what is missing, or there twice.
     pub fn complete(&self) -> Result<(), String> {
-        roles(&self.dependent, &[&self.independent, &self.categories])
+        roles(&self.dependent, &[&self.independent, &self.categories])?;
+        match self.copulas.iter().enumerate().find(|(i, name)| !self.independent.contains(name) || self.copulas[..*i].contains(name)) {
+            Some((_, name)) => Err(format!("{name} can only have a Gaussian copula if it is among the independent variables, and only one.")),
+            None => Ok(()),
+        }
+    }
+
+    /// The places of variables with a copula among the independent ones.
+    fn with_copulas(&self) -> Vec<usize> {
+        self.copulas.iter().filter_map(|name| self.independent.iter().position(|i| i == name)).collect()
     }
 }
 
@@ -181,12 +194,25 @@ pub struct Look {
     pub echoes: Vec<f64>,
 }
 
+/// A variable that something outside the regression may be behind.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Endogenous {
+    /// Its place among the terms, and that of its copula.
+    pub term: usize,
+    pub copula: usize,
+    /// Its coefficient in the same regression without any copulas.
+    pub without: f64,
+    pub normality: Normality,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Linear {
     pub rows: usize,
     pub left_out: usize,
-    /// What explains, without the intercept: variables and values of categories.
+    /// What explains, without the intercept: variables and values of categories,
+    /// and copulas, such as "GC (age)".
     pub terms: Vec<String>,
+    pub endogenous: Vec<Endogenous>,
     /// For each category, which value the others are compared with.
     pub references: Vec<[String; 2]>,
     /// Of the intercept, if there is one, and then of each term.
@@ -246,7 +272,13 @@ struct Estimated {
 
 impl Estimated {
     fn new(how: &Regression, table: &Table) -> Result<Self, String> {
-        let design = Design::new(&table.names[1..], &table.numbers[1..], &table.factors)?;
+        let mut design = Design::new(&table.names[1..], &table.numbers[1..], &table.factors)?;
+        let numbers: Vec<&[f64]> = table.numbers[1..].iter().map(Vec::as_slice).collect();
+        let copulas = if how.copulas.is_empty() { Vec::new() } else { of_columns(&numbers, &how.with_copulas(), None) };
+        for (name, term) in how.copulas.iter().zip(copulas) {
+            design.names.push(copula_of(name));
+            design.columns.push(term.ok_or_else(|| format!("{name} has too few different answers for a Gaussian copula."))?);
+        }
         let (k, n) = (design.names.len(), table.rows());
         let needed = k + usize::from(how.intercept) + 1;
         if n < needed {
@@ -283,6 +315,11 @@ impl Estimated {
 fn with_intercept(cross: &Cross, solved: &Solved, y: usize, intercept: bool) -> Vec<f64> {
     let first = intercept.then(|| cross.centres[y] - dot(&solved.b, &cross.centres));
     first.into_iter().chain(solved.b.iter().copied()).collect()
+}
+
+/// What the copula of something is called.
+pub(crate) fn copula_of(name: &str) -> String {
+    format!("GC ({name})")
 }
 
 /// The variables of a regression, the dependent one first.
@@ -375,6 +412,17 @@ fn describe(found: &Estimated, table: &Table, how: &Regression) -> Linear {
         between: Mat::from_fn(k + 1, k + 1, |i, j| about.products[(order[i], order[j])] / (count - 1.0)),
         ..Linear::default()
     };
+    if !how.copulas.is_empty() {
+        let plain = Estimated::new(&Regression { copulas: Vec::new(), ..how.clone() }, table).ok();
+        let first = usize::from(how.intercept);
+        let one = |(at, term): (usize, usize)| Endogenous {
+            term,
+            copula: k - how.copulas.len() + at,
+            without: plain.as_ref().map_or(f64::NAN, |p| p.b[term + first]),
+            normality: normality(&table.numbers[term + 1]),
+        };
+        out.endogenous = how.with_copulas().into_iter().enumerate().map(one).collect();
+    }
     // A perfect fit leaves nothing to check.
     if left > total * 1e-20 {
         out.durbin = durbin(&rows, &found.design, &cross.centres, inverse, left, free);
@@ -611,6 +659,10 @@ pub(crate) fn some(rows: usize, most: usize) -> Vec<usize> {
 struct Run<'a> {
     columns: Vec<&'a [f64]>,
     intercept: bool,
+    /// How many of them are variables with numbers, which come first.
+    numbers: usize,
+    /// Those with a copula, which stands right before the last column.
+    copulas: Vec<usize>,
 }
 
 impl Run<'_> {
@@ -637,7 +689,11 @@ impl Again for Run<'_> {
 
     fn again(&self, counts: &[u8], (): &mut (), _: bool) -> Option<(Vec<f32>, Vec<f64>)> {
         let k = self.columns.len() - 1;
-        let cross = Cross::counted(&self.columns, counts, self.intercept)?;
+        // Which places answers have differs from sample to sample.
+        let copulas = if self.copulas.is_empty() { Some(Vec::new()) } else { of_columns(&self.columns[..self.numbers], &self.copulas, Some(counts)).into_iter().collect::<Option<Vec<_>>>() }?;
+        let mut columns = self.columns.clone();
+        copulas.iter().enumerate().for_each(|(i, c)| columns[k - copulas.len() + i] = c);
+        let cross = Cross::counted(&columns, counts, self.intercept)?;
         let solved = cross.solve(&(0..k).collect::<Vec<_>>(), k)?;
         Some((Self::collect(&cross, &solved, self.intercept).into_iter().flat_map(|(_, v)| v).map(|v| v as f32).collect(), Vec::new()))
     }
@@ -651,6 +707,6 @@ pub fn bootstrap_regression(data: &Data, rows: &Rows, how: &Regression, settings
     columns.push(&table.numbers[0]);
     // Small numbers near zero keep more digits.
     let original = Run::collect(&found.cross, &found.solved, how.intercept);
-    let (drawn, _) = repeat(&Run { columns, intercept: how.intercept }, table.rows(), &original, &[], settings, seed, progress)?;
+    let (drawn, _) = repeat(&Run { columns, intercept: how.intercept, numbers: table.numbers.len() - 1, copulas: how.with_copulas() }, table.rows(), &original, &[], settings, seed, progress)?;
     Ok((describe(&found, &table, how), drawn))
 }

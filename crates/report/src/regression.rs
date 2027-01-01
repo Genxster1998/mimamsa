@@ -3,7 +3,7 @@
 use mimamsa_model::{Kind, Model, Point};
 use mimamsa_stats::{Bootstrap, Bootstrapped, Checked, Linear, Logistic, Logit, Part, Regression, Robust, Table as Rows};
 
-use crate::parts::{About, DETAILS, Judged, LARGE, QUALITY, RESULTS, bars, drawing, findings, lacking, percent, power_of_ten, row, section, settings, table};
+use crate::parts::{About, DETAILS, Judged, LARGE, QUALITY, RESULTS, bars, drawing, findings, lacking, normal, percent, power_of_ten, row, section, settings, table};
 use crate::{Cell, Chart, Column, Mark, Marks, Report, Row, Rule, Section, Trace, number};
 
 /// More variables than this don't make a picture.
@@ -72,6 +72,21 @@ fn collinearity(terms: &[String], vif: &[f64]) -> Section {
     s
 }
 
+/// What tells whether something that the regression lacks is behind a coefficient.
+fn endogenous(r: &Linear) -> Option<Section> {
+    let first = usize::from(r.intercept);
+    let of = |term: usize| r.coefficients[term + first].value;
+    let mut s = section(
+        RESULTS,
+        "Endogeneity",
+        "Whether a coefficient may be distorted by causes that the variable shares with what is explained, and that the regression lacks. Gaussian copulas, called GC, stand for such causes. They only work for a variable that is not normally distributed: its p value has to be low here. Test the copula with bootstrapping. If it is significant, the coefficient without it can't be trusted; if not, take the copulas out again.",
+    );
+    let columns = ["Coefficient without copulas", "Coefficient", "Copula"].map(Column::new).to_vec();
+    s.tables.push(table("Gaussian copulas", "Variable", columns, r.endogenous.iter().map(|e| row(&r.terms[e.term], [e.without, of(e.term), of(e.copula)])).collect()));
+    s.tables.push(normal("Are the variables normally distributed?", "Variable", r.endogenous.iter().map(|e| (r.terms[e.term].clone(), e.normality))));
+    (!r.endogenous.is_empty()).then_some(s)
+}
+
 /// The lowest and highest possible answer to a term, for a map.
 pub type Range = (String, [f64; 2]);
 
@@ -127,6 +142,7 @@ pub fn regression_report(about: &About, how: &Regression, r: &Linear, rows: &Row
     s.tables.push(table("ANOVA", "Source", columns, lines));
     sections.push(s);
 
+    sections.extend(endogenous(r));
     sections.extend(map(y, r, rows, ranges));
     sections.push(tangled(r));
     if r.look.rows.is_empty() {
@@ -157,6 +173,7 @@ pub fn regression_report(about: &About, how: &Regression, r: &Linear, rows: &Row
             ("Dependent variable", y.clone()),
             ("Independent variables", listed(&how.independent)),
             ("Categories", listed(&how.categories)),
+            ("Gaussian copulas", listed(&how.copulas)),
             ("Intercept", if how.intercept { "Yes" } else { "No" }.into()),
             ("Standard errors", how.errors.name().into()),
             ("Test", tails(how.one_tailed)),
@@ -166,28 +183,36 @@ pub fn regression_report(about: &About, how: &Regression, r: &Linear, rows: &Row
 
     let mut notes = Vec::new();
     notes.extend(lacking(r.rows, r.left_out));
-    if how.errors == Robust::Usual && r.breusch[0].p <= how.level {
+    // A copula says nearly the same as its variable, and that is no fault.
+    let plain = r.endogenous.is_empty();
+    if !plain {
+        notes.push("With Gaussian copulas, these standard errors and p values are not right. Take those of a bootstrap of this regression.".into());
+    }
+    if plain && how.errors == Robust::Usual && r.breusch[0].p <= how.level {
         notes.push("The residuals don't spread evenly (Breusch and Pagan), so the usual standard errors may be wrong. Calculate again with robust ones, such as HC3.".into());
     }
-    if r.vif.iter().any(|v| *v > 5.0) {
+    if plain && r.vif.iter().any(|v| *v > 5.0) {
         notes.push("Some variables say nearly the same as others. Look at their collinearity before you read anything into single coefficients.".into());
     }
     if !r.intercept {
         notes.push("Without an intercept, R-square compares with zero and not with the mean. It can't be compared with that of other regressions.".into());
     }
+    // Copulas aren't variables, and come last.
+    let shown = k - r.endogenous.len();
+    let of = &r.coefficients[first..first + shown];
     let marks = Marks {
-        constructs: vec![on_last("R-square", k, r.r2), on_last("R-square adjusted", k, r.r2_adjusted)],
+        constructs: vec![on_last("R-square", shown, r.r2), on_last("R-square adjusted", shown, r.r2_adjusted)],
         paths: vec![
-            on_paths("Coefficients and p values", r.coefficients[first..].iter().map(|c| c.value), Some(r.coefficients[first..].iter().map(|c| c.p).collect())),
-            on_paths("Coefficients", r.coefficients[first..].iter().map(|c| c.value), None),
-            on_paths("Standardized coefficients", r.standardized.iter().copied(), None),
-            on_paths("T values", r.coefficients[first..].iter().map(|c| c.t), None),
-            on_paths("P values", r.coefficients[first..].iter().map(|c| c.p), None),
-            on_paths("VIF", r.vif.iter().copied(), None),
+            on_paths("Coefficients and p values", of.iter().map(|c| c.value), Some(of.iter().map(|c| c.p).collect())),
+            on_paths("Coefficients", of.iter().map(|c| c.value), None),
+            on_paths("Standardized coefficients", r.standardized[..shown].iter().copied(), None),
+            on_paths("T values", of.iter().map(|c| c.t), None),
+            on_paths("P values", of.iter().map(|c| c.p), None),
+            on_paths("VIF", r.vif[..shown].iter().copied(), None),
         ],
         ..Marks::default()
     };
-    Report { model: picture(y, &r.terms), marks, ..findings(about, "Linear regression", format!("Linear regression of {y}"), notes, sections) }
+    Report { model: picture(y, &r.terms[..shown]), marks, ..findings(about, "Linear regression", format!("Linear regression of {y}"), notes, sections) }
 }
 
 /// What to improve first, where the possible answers are known.
@@ -318,6 +343,7 @@ pub fn regression_bootstrap_report(about: &About, how: &Regression, settings_of:
     );
     judged.add(&mut s, "Coefficients", "Variable", &judged.named(Part::Numbers, &all), true);
     sections.push(s);
+    sections.extend(endogenous(r));
     let mut s = section(RESULTS, "Standardized coefficients", "The same in standard deviations, so that they can be compared with each other.");
     judged.add(&mut s, "Standardized coefficients", "Variable", &judged.named(Part::Standardized, &r.terms), true);
     sections.push(s);
@@ -333,16 +359,24 @@ pub fn regression_bootstrap_report(about: &About, how: &Regression, settings_of:
         ("Dependent variable", y.clone()),
         ("Independent variables", listed(&how.independent)),
         ("Categories", listed(&how.categories)),
+        ("Gaussian copulas", listed(&how.copulas)),
         ("Intercept", if how.intercept { "Yes" } else { "No" }.into()),
     ];
     used.extend(drawn);
     sections.push(settings(about, r.rows, used));
     notes.extend(lacking(r.rows, r.left_out));
-    let of = |part: Part, get: fn(&mimamsa_stats::Tested) -> f64| b.part(part).unwrap_or_default().iter().map(get).collect::<Vec<_>>();
+    if !r.endogenous.is_empty() {
+        notes.push("Gaussian copulas are among the coefficients, as GC. If one is significant, something that the regression lacks is behind its variable.".into());
+    }
+    let shown = r.terms.len() - r.endogenous.len();
     let first = usize::from(r.intercept);
+    let of = |part: Part, get: fn(&mimamsa_stats::Tested) -> f64| {
+        let many = shown + if part == Part::Numbers { first } else { 0 };
+        b.part(part).unwrap_or_default().iter().take(many).map(get).collect::<Vec<_>>()
+    };
     let of_terms = |get: fn(&mimamsa_stats::Tested) -> f64| of(Part::Numbers, get).split_off(first);
     let marks = Marks {
-        constructs: vec![on_last("R-square", r.terms.len(), r.r2), on_last("R-square adjusted", r.terms.len(), r.r2_adjusted)],
+        constructs: vec![on_last("R-square", shown, r.r2), on_last("R-square adjusted", shown, r.r2_adjusted)],
         paths: vec![
             on_paths("Coefficients and p values", of_terms(|t| t.original), Some(of_terms(|t| t.p))),
             on_paths("Standardized coefficients and p values", of(Part::Standardized, |t| t.original), Some(of(Part::Standardized, |t| t.p))),
@@ -351,7 +385,7 @@ pub fn regression_bootstrap_report(about: &About, how: &Regression, settings_of:
         ],
         ..Marks::default()
     };
-    Report { model: picture(y, &r.terms), marks, ..findings(about, "Regression bootstrapping", format!("Bootstrapped regression of {y}"), notes, sections) }
+    Report { model: picture(y, &r.terms[..shown]), marks, ..findings(about, "Regression bootstrapping", format!("Bootstrapped regression of {y}"), notes, sections) }
 }
 
 pub fn logistic_report(about: &About, how: &Logistic, l: &Logit) -> Report {

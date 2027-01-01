@@ -18,7 +18,7 @@ use std::time::SystemTime;
 use mimamsa_data::{Column, Condition, Data, Group, Matrix, Scale, Variable, store, tidy};
 use mimamsa_model::{Known, Model, trouble};
 use mimamsa_report::Report;
-use mimamsa_stats::{Bootstrap, CbSem, Estimator, Pls};
+use mimamsa_stats::{Antecedents, Bootstrap, CbSem, Estimator, Pls};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::analysis::Analysis;
@@ -30,10 +30,11 @@ const FILE: &str = "project.json";
 /// Versions of the app that need another kind of file count this up. Models
 /// came with 2, results with 3, constraints and results of CB-SEM with 4, and
 /// Gaussian copulas and all that builds on PLS-SEM with 5, other estimators
-/// and several groups of CB-SEM with 6, and methods that need no model with 7.
+/// and several groups of CB-SEM with 6, methods that need no model with 7, and
+/// starting weights, direct antecedents and copulas in regressions with 8.
 /// A project without them is still written as before, so that older versions
 /// can open it.
-const FORMAT: u32 = 7;
+const FORMAT: u32 = 8;
 /// How many steps can be undone.
 const STEPS: usize = 200;
 
@@ -470,8 +471,19 @@ impl Project {
         let builds_on = |r: &ResultSet| r.how.analysis.is_some() || r.how.pls.weight.is_some();
         // Who reads only older ones would take another estimator for maximum likelihood.
         let estimates = |r: &ResultSet| r.how.cbsem.as_ref().is_some_and(|cb| cb.estimator != Estimator::Ml) || r.how.analysis.as_ref().is_some_and(Analysis::is_covariance_based);
+        // And would leave these out without a word.
+        let latest = |r: &ResultSet| {
+            let of_data = r.how.procedure.as_ref().is_some_and(|p| p.settings.contains_key("copulas"));
+            let of_model = match &r.how.analysis {
+                Some(Analysis::Predict(p) | Analysis::Compare { predict: p, .. }) => p.antecedents != Antecedents::Earliest,
+                Some(Analysis::Process(_)) => new.models.iter().any(|m| m.id == r.model && copula(m)),
+                _ => false,
+            };
+            of_data || of_model || !r.how.pls.starting_weights.is_empty()
+        };
         new.format = match (new.results.is_empty(), new.models.is_empty()) {
-            _ if new.results.iter().any(|r| r.how.procedure.is_some()) => FORMAT,
+            _ if new.results.iter().any(latest) => FORMAT,
+            _ if new.results.iter().any(|r| r.how.procedure.is_some()) => 7,
             _ if new.results.iter().any(estimates) => 6,
             _ if new.results.iter().any(builds_on) || new.models.iter().any(copula) => 5,
             _ if new.results.iter().any(|r| r.how.cbsem.is_some()) || new.models.iter().any(laid_down) => 4,

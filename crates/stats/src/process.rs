@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::bootstrap::{Again, Bootstrap, Bootstrapped, Part, quantile, repeat};
 use crate::chance::{f_above, t_quantile};
-use crate::linear::{Checked, Coefficient, Linear, Regression, Robust, fitted};
+use crate::copula::{Normality, normality, of_columns};
+use crate::linear::{Checked, Coefficient, Linear, Regression, Robust, copula_of, fitted};
 use crate::plan::Plan;
 use crate::table::{Cross, Table};
 
@@ -163,7 +164,8 @@ pub struct Pair {
 pub struct Processed {
     pub rows: usize,
     pub left_out: usize,
-    /// Of the constructs, then the products, then the control variables.
+    /// Of the constructs, then the products, then the control variables, then
+    /// the Gaussian copulas.
     pub names: Vec<String>,
     pub constructs: usize,
     /// Of the scores before they were centred or standardized.
@@ -180,6 +182,8 @@ pub struct Processed {
     pub too_many: bool,
     pub indices: Vec<Index>,
     pub pairs: Vec<Pair>,
+    /// How far constructs with a Gaussian copula are from a normal distribution.
+    pub normality: Vec<(usize, Normality)>,
     /// `Paths` are the coefficients of all equations without intercepts,
     /// `Specific` the effects along `ways` with moderators at their means,
     /// `Conditional` the same for each of their places, `Index` is for
@@ -203,6 +207,21 @@ struct Frame {
     pairs: Vec<Pair>,
     /// Of the constructs, in the units that are used.
     centres: Vec<f64>,
+    copulas: Vec<Copied>,
+}
+
+/// A Gaussian copula: the columns that explain something together, and which
+/// of them it is for.
+struct Copied {
+    on: Vec<usize>,
+    of: usize,
+}
+
+impl Copied {
+    fn term(&self, columns: &[&[f64]], counts: Option<&[u8]>) -> Option<Vec<f64>> {
+        let on: Vec<&[f64]> = self.on.iter().map(|c| columns[*c]).collect();
+        of_columns(&on, &[self.of], counts).pop()?
+    }
 }
 
 /// The most mixes of values of moderators for one effect: three values of three.
@@ -320,7 +339,11 @@ impl Again for Run<'_> {
     fn spare(&self) {}
 
     fn again(&self, counts: &[u8], (): &mut (), _: bool) -> Option<(Vec<f32>, Vec<f64>)> {
-        let cross = Cross::counted(&self.columns, counts, true)?;
+        let copulas = self.frame.copulas.iter().map(|c| c.term(&self.columns, Some(counts))).collect::<Option<Vec<_>>>()?;
+        let mut columns = self.columns.clone();
+        let first = columns.len() - copulas.len();
+        copulas.iter().enumerate().for_each(|(i, c)| columns[first + i] = c);
+        let cross = Cross::counted(&columns, counts, true)?;
         let b = self.frame.equations.iter().map(|(y, terms)| cross.solve(terms, *y).map(|s| s.b)).collect::<Option<Vec<_>>>()?;
         Some((self.frame.effects(&b).into_iter().flat_map(|(_, v)| v).map(|v| v as f32).collect(), Vec::new()))
     }
@@ -399,12 +422,25 @@ pub fn process(model: &Model, plan: &Plan, data: &Data, rows: &Rows, how: &Proce
     }
     let controls = count + plan.products.len();
     columns.extend(table.numbers[plan.variables.len()..].iter().cloned());
-    let names: Vec<String> = plan.names.iter().cloned().chain(plan.products.iter().map(|p| p.name.clone())).chain(how.controls.iter().cloned()).collect();
+    let names = plan.names.iter().cloned().chain(plan.products.iter().map(|p| p.name.clone())).chain(how.controls.iter().cloned());
+    let names: Vec<String> = names.chain(plan.copulas.iter().map(|c| copula_of(&plan.names[c.from]))).collect();
+    // Each stands beside all that explains the same construct.
+    let last = columns.len();
+    let mut copulas = Vec::new();
+    for copula in &plan.copulas {
+        let on: Vec<usize> = plan.plain_before(copula.to).into_iter().chain(controls..last).collect();
+        let of = on.iter().position(|c| *c == copula.from).ok_or("A path with a Gaussian copula is missing.")?;
+        let one = Copied { on, of };
+        let term = one.term(&columns.iter().map(Vec::as_slice).collect::<Vec<_>>(), None);
+        columns.push(term.ok_or_else(|| format!("{} has too few different answers for a Gaussian copula.", plan.names[copula.from]))?);
+        copulas.push(one);
+    }
     progress.check()?;
 
     // What the model asks for.
     let explained = plan.order.iter().copied().filter(|c| plan.is_explained(*c));
-    let equations = explained.map(|c| (c, plan.before[c].iter().copied().filter(|t| *t < controls).chain(controls..names.len()).collect::<Vec<_>>())).collect();
+    let copulas_of = |c: usize| plan.copulas.iter().enumerate().filter(move |(_, copula)| copula.to == c).map(move |(i, _)| last + i);
+    let equations = explained.map(|c| (c, plan.before[c].iter().copied().filter(|t| *t < controls).chain(controls..last).chain(copulas_of(c)).collect::<Vec<_>>())).collect();
     let products: Vec<Vec<usize>> = plan.products.iter().map(|p| p.factors.clone()).collect();
     let mut focal: Vec<Focus> = Vec::new();
     for m in &model.moderations {
@@ -422,7 +458,7 @@ pub fn process(model: &Model, plan: &Plan, data: &Data, rows: &Rows, how: &Proce
         }
     }
     let needed: Vec<Vec<Held>> = (0..count).map(|c| if !plan.products.is_empty() { levels(&columns[c], centres[c], units[c], how.probe) } else { Vec::new() }).collect();
-    let mut frame = Frame { constructs: count, products, equations, focal, centres, ways: Vec::new(), indices: Vec::new(), pairs: Vec::new() };
+    let mut frame = Frame { constructs: count, products, equations, focal, centres, copulas, ways: Vec::new(), indices: Vec::new(), pairs: Vec::new() };
     let mut too_many = false;
     for nodes in plan.chains.iter().filter(|c| c[0] < count) {
         let mut all: Vec<usize> = Vec::new();
@@ -542,8 +578,29 @@ pub fn process(model: &Model, plan: &Plan, data: &Data, rows: &Rows, how: &Proce
 
     let run = Run { frame: &frame, columns: columns.iter().map(Vec::as_slice).collect() };
     let (tested, _) = repeat(&run, n, &frame.effects(&b), &[], settings, seed, progress)?;
+    let mut causes: Vec<usize> = plan.copulas.iter().map(|c| c.from).collect();
+    causes.sort_unstable();
+    causes.dedup();
+    let normality = causes.into_iter().map(|c| (c, normality(&columns[c]))).collect();
     let Frame { ways, indices, pairs, .. } = frame;
-    Ok(Processed { rows: n, left_out: table.left_out, names, constructs: count, means, deviations, alpha, equations, slopes, ways, more_ways: plan.more_chains, too_many, indices, pairs, tested })
+    Ok(Processed {
+        rows: n,
+        left_out: table.left_out,
+        names,
+        constructs: count,
+        means,
+        deviations,
+        alpha,
+        equations,
+        slopes,
+        ways,
+        more_ways: plan.more_chains,
+        too_many,
+        indices,
+        pairs,
+        normality,
+        tested,
+    })
 }
 
 /// How much R² the products add that aren't part of larger ones.

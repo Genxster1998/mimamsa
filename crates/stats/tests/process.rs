@@ -167,6 +167,31 @@ fn a_moderated_moderation_is_that_of_r() {
 }
 
 #[test]
+fn copulas_are_those_of_r() {
+    let right = &right("process.json")["copulas"];
+    let mut m = model(&[]);
+    for from in ["TRUST", "SAT"] {
+        m.set_copula(from, "LOY", true).unwrap();
+    }
+    let found = run(&m, &Process { metric: Metric::Unstandardized, controls: vec!["age".into()], ..Process::default() }, 300);
+    let loyalty = found.equations.iter().find(|e| found.names[e.construct] == "LOY").unwrap();
+    let names: Vec<&str> = loyalty.terms.iter().map(|t| found.names[*t].as_str()).collect();
+    for (at, ours) in names.iter().enumerate() {
+        let theirs = ["TRUST", "SAT", "SWITCH", "age", "GC (TRUST)", "GC (SAT)"].iter().position(|n| n == ours).unwrap() + 1;
+        let c = loyalty.fit.coefficients[at + 1];
+        for (what, value) in [("b", c.value), ("se", c.error), ("p", c.p)] {
+            same(&format!("{what} of {ours}"), value, &right["loy"][what][theirs], 1e-8);
+        }
+    }
+    same("r2", loyalty.fit.r2, &right["loy"]["r2"], 1e-9);
+    // Only what the copulas lead to has them.
+    assert!(found.equations.iter().all(|e| e.terms.iter().filter(|t| found.names[**t].starts_with("GC")).count() == if e.construct == loyalty.construct { 2 } else { 0 }));
+    let paths = found.tested.part(Part::Paths).unwrap();
+    assert!(paths.iter().all(|t| t.deviation > 0.0 && (t.mean - t.original).abs() < t.deviation), "{paths:?}");
+    assert_eq!(found.normality.len(), 2);
+}
+
+#[test]
 fn threads_change_nothing_and_problems_are_said() {
     let mut m = model(&[]);
     m.moderate("SAT", "LOY", &["SWITCH".into()]).unwrap();

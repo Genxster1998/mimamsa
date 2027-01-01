@@ -130,6 +130,32 @@ fn bootstrapped_regressions_surround_the_original() {
 }
 
 #[test]
+fn copulas_are_those_of_r() {
+    let right = &right("regression.json")["copulas"];
+    let how = Regression { independent: names(&["QUAL1", "QUAL2", "age"]), copulas: names(&["QUAL2", "QUAL1"]), ..full() };
+    let found = of(&how);
+    all("b", &found.coefficients.iter().map(|c| c.value).collect::<Vec<_>>(), &right["b"], 1e-8);
+    all("plain", &found.endogenous.iter().map(|e| e.without).collect::<Vec<_>>(), &right["plain"], 1e-8);
+    same("r2", found.r2, &right["r2"], 1e-9);
+    assert_eq!((found.terms[6].as_str(), found.terms[7].as_str()), ("GC (QUAL2)", "GC (QUAL1)"));
+    assert_eq!(found.endogenous.iter().map(|e| (e.term, e.copula)).collect::<Vec<_>>(), [(1, 6), (0, 7)]);
+    // Answers from 1 to 7 are anything but normal.
+    assert!(found.endogenous.iter().all(|e| e.normality.p < 0.001));
+
+    let data = survey();
+    let drawn = |how: &Regression| bootstrap_regression(&data, &Rows::All(data.rows), how, &Bootstrap { samples: 500, ..Bootstrap::default() }, 1, &Progress::default());
+    let (_, tested) = drawn(&how).unwrap();
+    let all = tested.part(Part::Numbers).unwrap();
+    // The places of answers are found anew in each sample, which makes a
+    // difference, but the middle of all samples stays close.
+    assert!(all.iter().zip(&found.coefficients).all(|(t, c)| (t.original - c.value).abs() < 1e-12 && (t.mean - c.value).abs() < t.deviation / 2.0), "{all:?}");
+
+    let wrong = |copulas: &[&str], independent: &[&str]| drawn(&Regression { copulas: names(copulas), independent: names(independent), ..full() }).unwrap_err();
+    assert!(wrong(&["age"], &["QUAL1"]).contains("among the independent variables"));
+    assert!(wrong(&["customer"], &["QUAL1", "customer"]).contains("too few different answers"));
+}
+
+#[test]
 fn what_is_predicted_and_what_is_left_add_up() {
     let data = survey();
     let (table, [predicted, left]) = predictions(&data, &Rows::All(data.rows), &full(), &Progress::default()).unwrap();

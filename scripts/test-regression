@@ -43,7 +43,17 @@ logit <- function(formula) {
     auc = unname(w / sum(y == 1) / sum(y == 0)), right = sum((p >= 0.5) == (y == 1)), ones = sum(p >= 0.5))
 }
 
+# Gaussian copulas after Liengaard and others (2025): where each answer would be
+# if they were normally distributed, and of that only what is a variable's own.
+copula <- function(x) { n <- length(x); qnorm(1 / (2 * n) + (n - 1) / n * ecdf(x)(x)) }
+corrected <- function(y, x, of, dummies) {
+  d <- raw[complete.cases(raw[c(y, x, dummies)]), ]; C <- sapply(d[x], copula); own <- C %*% solve(cov(C))[, match(of, x), drop = FALSE]
+  m <- lm(reformulate(c(x, dummies, "own"), y), cbind(d, own = I(own))); plain <- lm(reformulate(c(x, dummies), y), d)
+  list(b = unname(coef(m)), plain = unname(coef(plain)[of]), r2 = summary(m)$r.squared, n = nrow(d))
+}
+
 raw$returning <- raw$customer - 1
 right <- list(full = linear(SAT1 ~ QUAL1 + QUAL2 + PRICE1 + age + region), through_zero = linear(SAT1 ~ QUAL1 + PRICE1 + age - 1, FALSE),
-  logit = logit(returning ~ SAT1 + LOY1 + LOY2 + age + region), logit_zero = logit(returning ~ SAT1 + LOY1 - 1))
+  logit = logit(returning ~ SAT1 + LOY1 + LOY2 + age + region), logit_zero = logit(returning ~ SAT1 + LOY1 - 1),
+  copulas = corrected("SAT1", c("QUAL1", "QUAL2", "age"), c("QUAL2", "QUAL1"), "region"))
 write_json(right, file.path(into, "regression.json"), digits = NA, auto_unbox = TRUE, pretty = TRUE)

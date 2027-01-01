@@ -5,7 +5,7 @@ use mimamsa_data::{count, grouped};
 use mimamsa_model::{Measurement, Model};
 use mimamsa_stats::{Bootstrap, Bootstrapped, Conditional, Estimate, Explained, Fit, Indexed, LEVELS, Mat, Part, Plan, Pls, Sample, Scheme, Tested, Units, normality, scores};
 
-use crate::parts::{About, Judged, LARGE, QUALITY, RESULTS, algorithm, bars, details, drawing, finished, indicators, mark, method, missing, on_paths, power_of_ten, row, section, table};
+use crate::parts::{About, Judged, LARGE, QUALITY, RESULTS, algorithm, bars, details, drawing, finished, indicators, mark, method, missing, normal, on_paths, power_of_ten, row, section, table};
 use crate::{Cell, Chart, Column, Mark, Marks, Report, Row, Rule, Section, Table};
 
 /// Everything that tables are made from.
@@ -469,12 +469,7 @@ fn copulas(m: &Made, sample: &Sample, how: &Pls) -> Option<Section> {
         let rows = plan.copulas.iter().enumerate().map(|(i, c)| row(m.arrow(c.from, c.to), [m.e.path(plan, c.from, c.to), m.e.path(plan, first + i, c.to)]));
         s.tables.push(table("Gaussian copulas", "Path", vec![Column::new("Path coefficient"), Column::new("Copula")], rows.collect()));
     }
-    let rows = before.iter().map(|c| {
-        let n = normality(&scores[*c]);
-        row(&plan.names[*c], [n.w, n.p, n.skewness, n.kurtosis])
-    });
-    let columns = ["Cramér-von Mises statistic", "P values", "Skewness", "Excess kurtosis"].map(Column::new).to_vec();
-    s.tables.push(table("Are the scores normally distributed?", "Construct", columns, rows.collect()));
+    s.tables.push(normal("Are the scores normally distributed?", "Construct", before.iter().map(|c| (plan.names[*c].clone(), normality(&scores[*c])))));
     Some(s)
 }
 
