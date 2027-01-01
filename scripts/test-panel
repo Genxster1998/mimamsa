@@ -1,0 +1,34 @@
+#!/usr/bin/env Rscript
+# Writes what R says about panel regressions of examples/simulated-panel.csv,
+# for the tests in crates/stats to compare with. Takes a few seconds.
+#
+# Needs R with plm and jsonlite.
+suppressPackageStartupMessages({ library(plm); library(jsonlite) })
+here <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))))
+raw <- read.csv(file.path(here, "..", "examples", "simulated-panel.csv"))
+into <- file.path(here, "..", "crates", "stats", "tests", "right")
+raw$industry <- factor(raw$industry); d <- pdata.frame(raw, index = c("company", "year"))
+test <- function(t) list(value = unname(t$statistic), p = unname(t$p.value), freedom = unname(t$parameter))
+formula <- sales ~ advertising + price + staff + industry
+n <- nrow(raw); g <- length(unique(raw$company)); times <- length(unique(raw$year))
+
+fit <- function(model, effect = "individual") {
+  m <- if (model == "random") plm(formula, d, model = model, random.method = "swar") else plm(formula, d, model = model, effect = effect)
+  b <- coef(m); x <- model.matrix(m); rows <- nrow(x); k <- length(b)
+  # Time effects are coefficients, too, when standard errors make up for few units.
+  more <- if (effect == "twoways") times - 1 else 0
+  clusters <- if (model == "fd") sum(table(raw$company) > 1) else g
+  clustered <- if (model == "between") { e <- resid(m); i <- solve(crossprod(x)); i %*% crossprod(x * as.vector(e)) %*% i } else vcovHC(m, method = "arellano", type = "HC0", cluster = "group")
+  by <- clusters / (clusters - 1) * (rows - 1) / (rows - k - more)
+  slopes <- names(b) != "(Intercept)"; w <- sum(b[slopes] * solve(vcov(m)[slopes, slopes], b[slopes]))
+  s <- summary(m)$coefficients
+  X <- model.matrix(~advertising + price + staff + industry, raw)[, names(b)[slopes]]; p <- as.vector(X %*% b[slopes]); mean_of <- function(v) ave(v, raw$company); one <- !duplicated(raw$company)
+  list(names = names(b), b = unname(b), se = unname(sqrt(diag(vcov(m)))), clustered = unname(sqrt(diag(as.matrix(clustered)) * by)), p = unname(s[, 4]), rows = rows, left = df.residual(m), wald = w, k = sum(slopes),
+    r2 = c(cor(p - mean_of(p), raw$sales - mean_of(raw$sales))^2, cor(mean_of(p)[one], mean_of(raw$sales)[one])^2, cor(p, raw$sales)^2))
+}
+fixed <- plm(formula, d, model = "within"); both <- plm(formula, d, model = "within", effect = "twoways"); random <- plm(formula, d, model = "random"); pooled <- plm(formula, d, model = "pooling"); less <- plm(formula, d, model = "fd")
+e <- fixef(fixed); sizes <- as.vector(table(raw$company)); t <- random$ercomp$theta
+right <- list(rows = n, units = g, fixed = fit("within"), fixed_both = fit("within", "twoways"), random = fit("random"), pooled = fit("pooling"), between = fit("between"), differences = fit("fd"),
+  variances = unname(random$ercomp$sigma2[c("id", "idios")]), theta = range(t), units_differ = test(pFtest(fixed, pooled)), times_differ = test(pFtest(both, fixed)),
+  lagrange = test(plmtest(pooled, effect = "individual", type = "bp")), hausman = test(phtest(fixed, random)), serial = test(pwfdtest(less, h0 = "fe")), effects = sd(e))
+write_json(right, file.path(into, "panel.json"), digits = NA, auto_unbox = TRUE, pretty = TRUE)

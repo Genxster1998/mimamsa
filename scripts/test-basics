@@ -1,0 +1,98 @@
+#!/usr/bin/env Rscript
+# Writes what R says about describing and comparing variables of
+# examples/simulated-survey.csv, for the tests in crates/stats to compare with.
+# Takes a few seconds.
+#
+# Needs R with nortest, effectsize, car, psych and jsonlite.
+suppressPackageStartupMessages({ library(nortest); library(effectsize); library(car); library(psych); library(jsonlite) })
+here <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))))
+raw <- read.csv(file.path(here, "..", "examples", "simulated-survey.csv"))
+into <- file.path(here, "..", "crates", "stats", "tests", "right")
+test <- function(t) list(value = unname(t$statistic), p = unname(t$p.value))
+
+describe <- function(x) {
+  missing <- sum(is.na(x)); x <- x[!is.na(x)]; n <- length(x); m <- mean(x)
+  z <- x - m; g1 <- mean(z^3) / mean(z^2)^1.5; g2 <- mean(z^4) / mean(z^2)^2 - 3
+  skew <- sqrt(6 * n * (n - 1) / ((n - 2) * (n + 1) * (n + 3)))
+  list(n = n, missing = missing, mean = m, se = sd(x) / sqrt(n), interval = t.test(x)$conf.int[1:2], sd = sd(x), five = unname(quantile(x)),
+    skewness = c(g1 * sqrt(n * (n - 1)) / (n - 2), skew), kurtosis = c((n - 1) / ((n - 2) * (n - 3)) * ((n + 1) * g2 + 6), 2 * skew * sqrt((n^2 - 1) / ((n - 3) * (n + 5)))),
+    shapiro = test(shapiro.test(x)), lilliefors = if (n > 4) test(lillie.test(x)))
+}
+
+student <- function(t) list(difference = unname(if (length(t$estimate) == 2) t$estimate[1] - t$estimate[2] else t$estimate - t$null.value), se = t$stderr, t = unname(t$statistic),
+  freedom = unname(t$parameter), p = t$p.value, interval = t$conf.int[1:2] - if (length(t$estimate) == 2) 0 else unname(t$null.value))
+size <- function(d) list(value = d[[1]], interval = c(d$CI_low, d$CI_high))
+
+groups <- function(a, b) {
+  a <- a[!is.na(a)]; b <- b[!is.na(b)]; y <- c(a, b); g <- factor(rep(1:2, c(length(a), length(b)))); n <- length(a); m <- length(b)
+  u <- suppressWarnings(wilcox.test(a, b, exact = FALSE, correct = FALSE)); r <- rank(y)
+  by <- function(center) { l <- leveneTest(y, g, center = center); list(value = l[1, 2], p = l[1, 3]) }
+  list(equal = student(t.test(a, b, var.equal = TRUE)), welch = student(t.test(a, b)), levene = list(by("mean"), by("median")),
+    d = size(cohens_d(a, b)), g = size(hedges_g(a, b)),
+    ranks = list(value = unname(u$statistic), p = u$p.value, means = c(mean(r[1:n]), mean(r[-(1:n)])), effect = rank_biserial(a, b)$r_rank_biserial),
+    shapiro = list(test(shapiro.test(a)), test(shapiro.test(b))))
+}
+
+one <- function(d) {
+  d <- d[!is.na(d)]
+  v <- suppressWarnings(wilcox.test(d, exact = FALSE, correct = FALSE))
+  list(test = student(t.test(d)), d = size(cohens_d(d)), g = size(hedges_g(d)), ranks = list(value = unname(v$statistic), p = v$p.value, effect = rank_biserial(d)$r_rank_biserial), shapiro = test(shapiro.test(d)))
+}
+
+# The standard error of any result of a table, from how it changes with each cell.
+delta <- function(n, of) {
+  p <- n / sum(n); h <- 1e-5
+  by <- sapply(seq_along(p), function(i) { up <- down <- p; up[i] <- up[i] + h; down[i] <- down[i] - h; (of(up) - of(down)) / (2 * h) })
+  sqrt((sum(p * by^2) - sum(p * by)^2) / sum(n))
+}
+ordered <- function(n) {
+  p <- q <- 0
+  for (i in seq_len(nrow(n))) for (j in seq_len(ncol(n))) {
+    p <- p + n[i, j] * sum(n[row(n) > i & col(n) > j]); q <- q + n[i, j] * sum(n[row(n) > i & col(n) < j])
+  }
+  c(p, q)
+}
+gamma_of <- function(n) { o <- ordered(n); (o[1] - o[2]) / sum(o) }
+tau_of <- function(n) { o <- ordered(n); s <- sum(n); (o[1] - o[2]) / sqrt((s^2 - sum(rowSums(n)^2)) / 2 * (s^2 - sum(colSums(n)^2)) / 2) }
+kappa_of <- function(n) { n <- n / sum(n); e <- sum(rowSums(n) * colSums(n)); (sum(diag(n)) - e) / (1 - e) }
+
+crossed <- function(a, b) {
+  n <- unclass(table(a, b)); c <- suppressWarnings(chisq.test(n, correct = FALSE)); e <- c$expected; s <- sum(n)
+  x <- a[!is.na(a) & !is.na(b)]; y <- b[!is.na(a) & !is.na(b)]
+  out <- list(counts = as.vector(t(n)), expected = as.vector(t(e)), residuals = as.vector(t(c$stdres)), chi2 = test(c),
+    likelihood = { g <- 2 * sum(ifelse(n > 0, n * log(n / e), 0)); list(value = g, p = pchisq(g, c$parameter, lower.tail = FALSE)) },
+    linear = { m <- (s - 1) * cor(x, y)^2; list(value = m, p = pchisq(m, 1, lower.tail = FALSE)) },
+    cramer = sqrt(unname(c$statistic) / s / (min(dim(n)) - 1)), gamma = c(gamma_of(n), delta(n, gamma_of)), tau = c(tau_of(n), delta(n, tau_of)))
+  if (all(dim(n) == 2)) {
+    w <- n / rowSums(n)
+    out$corrected <- test(chisq.test(n)); out$fisher <- fisher.test(n)$p.value
+    out$odds <- c(n[1, 1] * n[2, 2] / n[1, 2] / n[2, 1], sqrt(sum(1 / n))); out$risk <- c(w[1, 1] / w[2, 1], sqrt(1 / n[1, 1] - 1 / sum(n[1, ]) + 1 / n[2, 1] - 1 / sum(n[2, ])))
+  }
+  if (nrow(n) == ncol(n) && all(rownames(n) == colnames(n))) { out$kappa <- c(kappa_of(n), delta(n, kappa_of)); 
+    # Like mcnemar.test, but without the pairs of cells that are both empty.
+    u <- (n - t(n))[upper.tri(n)]^2 / (n + t(n))[upper.tri(n)]; u <- u[!is.nan(u)]; out$moved <- list(value = sum(u), p = pchisq(sum(u), length(u), lower.tail = FALSE)) }
+  out
+}
+
+pair <- function(a, b, method, with = NULL) {
+  whole <- complete.cases(cbind(a, b, with)); a <- a[whole]; b <- b[whole]; n <- length(a)
+  if (!is.null(with)) {
+    with <- as.matrix(with)[whole, , drop = FALSE]; if (method == "spearman") { a <- rank(a); b <- rank(b); with <- apply(with, 2, rank) }
+    r <- cor(resid(lm(a ~ with)), resid(lm(b ~ with))); k <- ncol(with); t <- r * sqrt((n - 2 - k) / (1 - r^2))
+    z <- atanh(r) + c(-1, 1) * qnorm(0.975) * sqrt((if (method == "spearman") 1 + r^2 / 2 else 1) / (n - 3 - k))
+    return(list(n = n, value = r, t = t, p = 2 * pt(-abs(t), n - 2 - k), interval = tanh(z)))
+  }
+  c <- suppressWarnings(cor.test(a, b, method = method, exact = FALSE)); r <- unname(c$estimate)
+  se <- switch(method, pearson = 1 / sqrt(n - 3), spearman = sqrt((1 + r^2 / 2) / (n - 3)), kendall = sqrt(0.437 / (n - 4)))
+  list(n = n, value = r, t = unname(if (method == "spearman") r * sqrt((n - 2) / (1 - r^2)) else c$statistic), p = c$p.value, interval = tanh(atanh(r) + c(-1, 1) * qnorm(0.975) * se))
+}
+
+right <- list(
+  describe = list(age = describe(raw$age), QUAL1 = describe(raw$QUAL1), few = describe(raw$age[1:9]), three = describe(raw$age[1:3]), region = lapply(split(raw$LOY1, raw$region), describe)),
+  groups = groups(raw$SAT1[raw$customer == 1], raw$SAT1[raw$customer == 2]), pairs = one(raw$QUAL1 - raw$QUAL2), value = one(raw$SAT1 - 5),
+  exact = list(groups = wilcox.test(c(1.1, 2.3, 9.7, 4.2, 8.8, 7.1), c(3.3, 5.6, 0.4, 2.2, 6.5, 1.7, 2.9))$p.value, signed = wilcox.test(c(1.1, -2.3, 9.7, 4.2, -0.8, 7.1, 3.3, -5.6, 0.4, 2.2))$p.value,
+    many = wilcox.test(((1:45) * 37) %% 101 + 0.5, ((1:49) * 53) %% 103)$p.value),
+  crossed = list(fourfold = crossed(raw$customer, as.integer(raw$SAT1 > 5)), larger = crossed(raw$region, raw$QUAL1), same = crossed(raw$QUAL1, raw$QUAL2)),
+  correlations = list(pearson = pair(raw$QUAL1, raw$SAT1, "pearson"), spearman = pair(raw$QUAL1, raw$SAT1, "spearman"), kendall = pair(raw$QUAL1, raw$SAT1, "kendall"),
+    partial = pair(raw$QUAL1, raw$SAT1, "pearson", raw[c("PRICE1", "age")]), ranks = pair(raw$QUAL1, raw$SAT1, "spearman", raw[c("PRICE1", "age")])))
+write_json(right, file.path(into, "basics.json"), digits = NA, auto_unbox = TRUE, pretty = TRUE)

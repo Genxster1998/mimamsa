@@ -1,0 +1,65 @@
+#!/usr/bin/env Rscript
+# Writes what R says about analyses of variance of
+# examples/simulated-survey.csv, for the tests in crates/stats to compare with.
+# Takes half a minute.
+#
+# Needs R with car, emmeans, afex and jsonlite.
+suppressPackageStartupMessages({ library(car); library(emmeans); library(afex); library(jsonlite) })
+here <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))))
+raw <- read.csv(file.path(here, "..", "examples", "simulated-survey.csv"))
+into <- file.path(here, "..", "crates", "stats", "tests", "right")
+raw$region <- factor(raw$region); raw$customer <- factor(raw$customer)
+options(contrasts = c("contr.sum", "contr.poly"))
+
+compared <- function(pairs) { s <- summary(pairs, infer = TRUE); list(difference = s$estimate, se = s$SE, df = s$df, p = s$p.value, low = s$lower.CL, high = s$upper.CL) }
+means <- function(e) { s <- summary(e); list(mean = s$emmean, se = s$SE, low = s$lower.CL, high = s$upper.CL) }
+table <- function(a, m) {
+  a <- a[!rownames(a) %in% c("(Intercept)", "Residuals"), ]; sse <- deviance(m); y <- model.response(model.frame(m)); sst <- sum((y - mean(y))^2); mse <- sse / df.residual(m)
+  s <- a[["Sum Sq"]]; list(names = rownames(a), squares = s, df = a[["Df"]], f = a[["F value"]], p = a[["Pr(>F)"]], partial = s / (s + sse), eta = s / sst, omega = pmax((s - a[["Df"]] * mse) / (sst + mse), 0))
+}
+
+# One factor.
+m <- lm(SAT1 ~ region, raw); d <- m$model; n <- tapply(d$SAT1, d$region, length); v <- tapply(d$SAT1, d$region, var); y <- tapply(d$SAT1, d$region, mean)
+part <- (1 - n / sum(n)) * v; brown <- sum(n * (y - mean(d$SAT1))^2) / sum(part); free <- 1 / sum((part / sum(part))^2 / (n - 1))
+w <- oneway.test(SAT1 ~ region, raw); two <- combn(4, 2); e <- emmeans(m, ~region)
+howell <- apply(two, 2, function(i) { se <- v[i] / n[i]; df <- sum(se)^2 / sum(se^2 / (n[i] - 1)); t <- diff(rev(y[i])) / sqrt(sum(se)); far <- qtukey(0.95, 4, df) / sqrt(2) * sqrt(sum(se))
+  c(diff(rev(y[i])), sqrt(sum(se)), df, ptukey(abs(t) * sqrt(2), 4, df, lower.tail = FALSE), diff(rev(y[i])) - far, diff(rev(y[i])) + far) })
+k <- kruskal.test(SAT1 ~ region, raw); r <- rank(d$SAT1); N <- length(r); t <- base::table(d$SAT1); rs <- tapply(r, d$region, mean)
+z <- apply(two, 2, function(i) diff(rev(rs[i])) / sqrt((N * (N + 1) / 12 - sum(t^3 - t) / (12 * (N - 1))) * sum(1 / n[i])))
+lev <- function(model, center) { l <- leveneTest(model, center = center); list(value = l[1, 2], p = l[1, 3]) }
+one <- list(table = table(Anova(m, type = 3), m), means = means(e), welch = list(value = unname(w$statistic), df = unname(w$parameter[2]), p = w$p.value),
+  brown = list(value = brown, df = free, p = pf(brown, 3, free, lower.tail = FALSE)), levene = list(lev(m, mean), lev(m, median)),
+  tukey = compared(pairs(e)), holm = compared(pairs(e, adjust = "holm")), bonferroni = compared(pairs(e, adjust = "bonferroni")), scheffe = compared(pairs(e, adjust = "scheffe")), unadjusted = compared(pairs(e, adjust = "none")),
+  games_howell = list(difference = howell[1, ], se = howell[2, ], df = howell[3, ], p = howell[4, ], low = howell[5, ], high = howell[6, ]),
+  kruskal = list(value = unname(k$statistic), p = k$p.value, means = unname(rs), z = z, adjusted = p.adjust(2 * pnorm(-abs(z)), "holm")), r2 = summary(m)$r.squared, adjusted = summary(m)$adj.r.squared)
+
+# Two factors with their interaction, and a covariate.
+m <- lm(LOY1 ~ region * customer, raw)
+two <- list(third = table(Anova(m, type = 3), m), second = table(Anova(m, type = 2), m), first = table(anova(m), m), region = means(emmeans(m, ~region)), customer = means(emmeans(m, ~customer)),
+  both = means(emmeans(m, ~customer + region)), pairs = compared(pairs(emmeans(m, ~region))), within = compared(pairs(emmeans(m, ~region | customer), adjust = "tukey")), levene = list(lev(m, mean), lev(m, median)))
+m <- lm(LOY1 ~ age + QUAL1 + region * customer, raw); x <- update(m, . ~ . + (age + QUAL1):(region + customer)); s <- anova(m, x)
+covariates <- list(third = table(Anova(m, type = 3), m), second = table(Anova(m, type = 2), m), first = table(anova(m), m), region = means(emmeans(m, ~region)), pairs = compared(pairs(emmeans(m, ~region))),
+  slopes = list(value = s$F[2], df = s$Df[2], p = s[["Pr(>F)"]][2]))
+m <- lm(LOY1 ~ region + customer, raw)
+main <- list(third = table(Anova(m, type = 3), m), region = means(emmeans(m, ~region)))
+
+# Repeated measures, in all rows and with groups.
+measures <- c("QUAL1", "QUAL2", "QUAL3", "QUAL4")
+repeated <- function(by) {
+  d <- raw[complete.cases(raw[c(measures, by)]), ]; d$row <- factor(seq_len(nrow(d))); N <- nrow(d)
+  long <- reshape(d[c("row", by, measures)], direction = "long", varying = measures, v.names = "y", timevar = "when", times = seq_along(measures), idvar = "row"); long$when <- factor(long$when)
+  a <- suppressMessages(aov_ez("row", "y", long, within = "when", between = by, type = 3, anova_table = list(es = c("ges", "pes")), include_aov = FALSE))
+  s <- suppressWarnings(summary(a$Anova)); u <- s$univariate.tests; u <- u[rownames(u) != "(Intercept)", , drop = FALSE]
+  multi <- lapply(a$Anova$terms[grepl("when", a$Anova$terms)], function(t) { o <- car:::print.Anova.mlm; r <- a$Anova; e <- r$SSPE[[t]]; h <- r$SSP[[t]]; q <- Re(eigen(solve(e, h))$values); car:::Pillai(q, r$df[[t]], r$error.df) })
+  # Anderson's formula. R's own takes the number of measures at one place where this has that of their differences.
+  mauchly <- function(w) { p <- length(measures) - 1; n <- a$Anova$error.df; rho <- 1 - (2 * p^2 + p + 2) / (6 * p * n); z <- -n * rho * log(w); f <- p * (p + 1) / 2 - 1
+    w2 <- (p + 2) * (p - 1) * (p - 2) * (2 * p^3 + 6 * p^2 + 3 * p + 2) / (288 * (n * p * rho)^2); p1 <- pchisq(z, f, lower.tail = FALSE); p1 + w2 * (pchisq(z, f + 4, lower.tail = FALSE) - p1) }
+  em <- emmeans(a, ~when, model = "multivariate"); f <- friedman.test(as.matrix(d[measures]))
+  list(names = rownames(u), squares = unname(u[, "Sum Sq"]), left = unname(u[, "Error SS"]), df = unname(u[, "num Df"]), left_df = unname(u[, "den Df"]), f = unname(u[, "F value"]), p = unname(u[, "Pr(>F)"]),
+    mauchly = list(value = s$sphericity.tests[1, 1], p = mauchly(s$sphericity.tests[1, 1])), epsilon = c(s$pval.adjustments[1, "GG eps"], min(s$pval.adjustments[1, "HF eps"], 1)),
+    corrected = lapply(seq_len(nrow(s$pval.adjustments)), function(i) c(s$pval.adjustments[i, "Pr(>F[GG])"], s$pval.adjustments[i, "Pr(>F[HF])"])), pillai = lapply(multi, function(x) unname(x[2:4])),
+    general = a$anova_table$ges, partial = a$anova_table$pes, means = means(em), pairs = compared(pairs(em, adjust = "bonferroni")),
+    friedman = list(value = unname(f$statistic), p = f$p.value, w = unname(f$statistic) / N / (length(measures) - 1)))
+}
+right <- list(one = one, two = two, covariates = covariates, main = main, repeated = repeated(NULL), mixed = repeated("region"))
+write_json(right, file.path(into, "variance.json"), digits = NA, auto_unbox = TRUE, pretty = TRUE)

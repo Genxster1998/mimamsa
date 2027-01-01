@@ -185,6 +185,84 @@ pub fn chi2_far(chi2: f64, freedom: f64, far: f64) -> f64 {
     sum.clamp(0.0, 1.0)
 }
 
+/// The mean of something that depends on a standard deviation, over all that
+/// samples with this many degrees of freedom give if the true one is 1.
+fn over_spreads(freedom: f64, of: impl Fn(f64) -> f64) -> f64 {
+    if !(freedom > 0.0) {
+        return f64::NAN;
+    }
+    if freedom > 1e10 {
+        return of(1.0);
+    }
+    // In logarithms the density falls off so smoothly on both sides that
+    // plain steps give all digits.
+    let front = std::f64::consts::LN_2 + freedom * 0.5 * (freedom * 0.5).ln() - libm::lgamma(freedom * 0.5);
+    let density = |t: f64| (front + freedom * (t - (2.0 * t).exp() * 0.5)).exp();
+    let step = (0.3 / freedom.sqrt()).min(0.1);
+    let mut sum = density(0.0) * of(1.0);
+    for way in [-step, step] {
+        for i in 1..200_000 {
+            let t = way * f64::from(i);
+            let d = density(t);
+            if d * step < 1e-19 {
+                break;
+            }
+            sum += d * of(t.exp());
+        }
+    }
+    sum * step
+}
+
+/// How likely the range of this many means, in standard errors, is at least
+/// this large if there is no effect (the studentized range of Tukey's test).
+pub fn range_above(range: f64, means: usize, freedom: f64) -> f64 {
+    if range.is_nan() || means < 2 {
+        return f64::NAN;
+    }
+    if range <= 0.0 {
+        return 1.0;
+    }
+    const STEP: f64 = 0.125;
+    let places: Vec<(f64, f64, f64)> = (-72..=72).map(|i| f64::from(i) * STEP).map(|z| (z, (-0.5 * z * z).exp() / std::f64::consts::TAU.sqrt(), normal(z))).collect();
+    let (k, power) = (means as f64, means as i32 - 1);
+    // How likely the range of normally distributed numbers is at most this.
+    let within = |w: f64| k * STEP * places.iter().map(|(z, density, below)| density * (below - normal(z - w)).powi(power)).sum::<f64>();
+    over_spreads(freedom, |s| 1.0 - within(range * s)).clamp(0.0, 1.0)
+}
+
+/// Which range of this many means is exceeded only this often without an effect.
+pub fn range_quantile(above: f64, means: usize, freedom: f64) -> f64 {
+    quantile(0.0, |q| range_above(q, means, freedom) > above)
+}
+
+/// How likely a t value is at most this large if the effect is `far` standard
+/// errors from zero (the non-central t distribution).
+pub fn t_far(t: f64, freedom: f64, far: f64) -> f64 {
+    over_spreads(freedom, |s| normal(t * s - far)).clamp(0.0, 1.0)
+}
+
+/// Above which F value only this part of all is, if there is no effect.
+pub fn f_quantile(above: f64, first: f64, second: f64) -> f64 {
+    quantile(0.0, |f| f_above(f, first, second) > above)
+}
+
+/// The largest number above `low` of which this is true, if it is true of all below.
+pub(crate) fn quantile(low: f64, below: impl Fn(f64) -> bool) -> f64 {
+    let (mut low, mut step) = (low, 1.0);
+    while below(low + step) && step < 1e12 {
+        step *= 2.0;
+    }
+    let mut high = low + step;
+    for _ in 0..100 {
+        let middle = 0.5 * (low + high);
+        if middle <= low || middle >= high || high - low < 1e-13 * high.abs() {
+            break;
+        }
+        if below(middle) { low = middle } else { high = middle }
+    }
+    0.5 * (low + high)
+}
+
 /// Random numbers that are the same for the same seed, in every version of the
 /// app and on every computer (xoshiro256++, by Blackman and Vigna).
 pub struct Random([u64; 4]);
@@ -281,6 +359,19 @@ mod tests {
         near(chi2_far(85.3, 24.0, 60.5), 0.540754044954);
         near(chi2_far(10.0, 5.0, 0.0), 1.0 - chi2_above(10.0, 5.0));
         assert!(chi2_far(85.3, 24.0, 5000.0) < 1e-100);
+        near(range_above(3.5, 3, 10.0), 0.0771033108386614);
+        near(range_above(5.0, 10, 60.0), 0.025284219808255126);
+        near(range_above(1.2, 5, 4.0), 0.9021621442252858);
+        near(range_above(3.3, 4, f64::INFINITY), 0.09053749725185334);
+        // R's qtukey stops before it is exact.
+        assert!((range_quantile(0.05, 3, 12.0) - 3.772928959408365).abs() < 1e-7 && (range_quantile(0.05, 2, 3.0) - 4.50065872645358).abs() < 1e-3);
+        near(range_above(range_quantile(0.05, 3, 12.0), 3, 12.0), 0.05);
+        near(t_far(2.0, 10.0, 1.0), 0.807611562530311);
+        near(t_far(-1.0, 5.0, -0.5), 0.33346429731300753);
+        near(t_far(3.0, 3.0, -1.0), 0.9962769529984603);
+        near(t_far(0.5, 100.0, 1.5), 0.1585041196754115);
+        near(f_quantile(0.05, 3.0, 20.0), 3.0983912121407795);
+        near(f_quantile(0.5, 10.0, 7.0), 1.030356484197971);
     }
 
     #[test]

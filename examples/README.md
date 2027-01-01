@@ -66,3 +66,34 @@ There is more in it for later steps:
 scripts/simulate-survey > examples/simulated-survey.csv
 scripts/simulate-survey 1000000 > survey.csv
 ```
+
+# Simulated panel
+
+`simulated-panel.csv` holds 120 companies over the years 2017 to 2024, with a
+row for each company and year, for panel regressions. **It is made up, too.**
+About one row in twenty is missing, so that not every company has all years.
+
+| Column | What it is |
+| --- | --- |
+| `company` | 1 to 120 |
+| `year` | 2017 to 2024. Sales were low for everyone in 2020 |
+| `industry` | 1 to 3, never changes. Industry 2 sells 3 more than the others |
+| `advertising`, `price`, `staff` | What explains sales |
+| `sales` | What is to be explained |
+
+How well known a company is isn't in the file. It raises sales and goes together
+with advertising, so only models that compare each company with itself find the
+true effect of advertising:
+
+| Effect on `sales` | True | Fixed effects | Also of years | Random effects | Pooled |
+| --- | --- | --- | --- | --- | --- |
+| `advertising` | 1.5 | 1.53 | 1.54 | 2.81 | 3.44 |
+| `price` | -0.8 | -0.82 | -0.82 | -0.82 | -0.82 |
+| `staff` | 0.4 | 0.36 | 0.40 | 0.38 | 0.40 |
+
+Hausman's test says so: its p value is nearly 0, which speaks against random
+effects. The numbers are those of R's plm 2.6.
+
+```sh
+scripts/simulate-panel > examples/simulated-panel.csv
+```

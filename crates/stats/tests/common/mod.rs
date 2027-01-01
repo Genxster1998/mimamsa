@@ -16,7 +16,11 @@ pub fn right(file: &str) -> Value {
 }
 
 pub fn survey() -> Data {
-    match read(&here("../../examples/simulated-survey.csv"), &Options::default(), &Progress::default()).unwrap() {
+    example("simulated-survey.csv")
+}
+
+pub fn example(file: &str) -> Data {
+    match read(&here("../../examples").join(file), &Options::default(), &Progress::default()).unwrap() {
         mimamsa_data::Contents::Rows(data, _) => data,
         mimamsa_data::Contents::Matrix(..) => panic!("this isn't a table"),
     }
