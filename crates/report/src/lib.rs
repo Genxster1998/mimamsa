@@ -4,6 +4,7 @@
 //! A report holds finished numbers and the model as it was, so that it stays
 //! the same whatever happens to the data, the model or the app.
 
+mod arrange;
 mod basics;
 mod beside;
 mod cbsem;
@@ -30,8 +31,9 @@ use mimamsa_model::{Model, Numbers, Point};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub use arrange::{Arrangement, Limit, Sorted, Test};
 pub use basics::{Counts, correlations_report, crosstab_report, describe_report, frequencies_report, means_report};
-pub use beside::{Grouped, side_by_side};
+pub use beside::{Grouped, compared, side_by_side};
 pub use cbsem::{cb_bootstrap_report, cbsem_report};
 pub use chart::{Boxed, Chart, Drawn, Spot, Trace};
 pub use copied::{Copied, Part};

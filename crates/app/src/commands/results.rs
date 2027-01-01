@@ -1,7 +1,7 @@
 //! Commands that calculate models, and for what comes of it.
 
 use mimamsa_model::Model;
-use mimamsa_report::{Cell, Chosen, Report, Row, excel, html};
+use mimamsa_report::{Arrangement, Cell, Chosen, Limit, Report, Row, Sorted, excel, html};
 use mimamsa_stats::{Bootstrap, CbSem, Pls};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,7 @@ use crate::command::{Command, Effect};
 use crate::image::{self, Image, Painter};
 use crate::jobs::Later;
 use crate::project::{Calculation, ResultSet};
-use crate::results::{CHARTS, DECIMALS, MODEL, group_in};
+use crate::results::{CHARTS, DECIMALS, MODEL, TablePlace, group_in};
 use crate::tabs::Each;
 
 pub(super) fn list() -> Vec<Command> {
@@ -179,8 +179,25 @@ pub(super) fn list() -> Vec<Command> {
             "copy_table",
             "Copy a table",
             Effect::Changes,
-            "Copies a table of results to the clipboard, for the person to paste into Word, Excel or another app as a table. What was on the clipboard is gone then, so only do it if they want to paste something. `read_results` gives you the numbers, and `export_results` writes all tables to a file.",
+            "Copies a table of results to the clipboard, as the window shows it, for the person to paste into Word, Excel or another app as a table. What was on the clipboard is gone then, so only do it if they want to paste something. `read_results` gives you the numbers, and `export_results` writes all tables to a file.",
             copy,
+        ),
+        Command::new(
+            "arrange_table",
+            "Arrange a table",
+            Effect::Changes,
+            "Sorts a table of results, filters its rows or hides columns, and shows it. That is for the person to see in the window, and for what they copy from there: nothing is calculated again or lost, and `read_results` still gives you all of it. What you leave out stays as it is. To show a table as it was calculated, give empty lists and an empty `containing`.",
+            arrange,
+        ),
+        Command::long(
+            "compare_results",
+            "Compare results",
+            Effect::Changes,
+            "Puts two or more results side by side, such as those of two models, of one model before and after a change, or with other settings. Their tables become one, with a column for each. With two results, a further column says how much the second one is above the first. The comparison is kept as results of its own: read, copy and export it like others. It doesn't test whether differences are more than chance: `compare_models` and `compare_cbsem_models` do that for models, and `permute_groups` and `compare_groups` for groups.",
+            |app, a: CompareResults| {
+                let of = a.results.iter().map(|name| app.chosen_result(&Some(name.clone()))).collect::<Result<Vec<_>, _>>()?;
+                app.compare_results(of, a.name, results_status)
+            },
         ),
         Command::long(
             "export_results",
@@ -354,28 +371,122 @@ fn of_group(app: &mut App, id: u64, group: Option<&str>) -> Result<std::sync::Ar
     group.map_or(Ok(whole.clone()), |name| Ok(whole.groups[group_in(&whole, name)?].report.clone()))
 }
 
+/// The table of these names, or else the one that is shown. Gives the report it is in, too.
+fn table_of(app: &mut App, id: u64, group: &Option<Option<String>>, section: &Option<String>, table: &Option<String>) -> Result<(TablePlace, std::sync::Arc<Report>), String> {
+    let whole = app.report_of(id)?;
+    let now = app.binders.iter().find(|b| b.result == id).map(|b| (b.group, b.section, b.page));
+    let group = match group {
+        None => now.and_then(|n| n.0),
+        Some(None) => None,
+        Some(Some(name)) => Some(group_in(&whole, name)?),
+    };
+    let report = group.and_then(|g| whole.groups.get(g)).map_or_else(|| whole.clone(), |g| g.report.clone());
+    let shown = now.filter(|n| n.0 == group).and_then(|(_, section, page)| Some((section?, page)));
+    let section = match section {
+        Some(title) => {
+            let found = &report.section(title)?.title;
+            report.sections.iter().position(|s| s.title == *found).unwrap_or_default()
+        }
+        None => shown.map(|s| s.0).ok_or("Say which section the table is in, such as `Path coefficients`.")?,
+    };
+    let of = report.sections.get(section).ok_or("There is no such section.")?;
+    let titles = || of.tables.iter().map(|t| t.title.as_str()).collect::<Vec<_>>().join(", ");
+    let page = match table {
+        Some(title) => of.tables.iter().position(|t| t.title.eq_ignore_ascii_case(title.trim())).ok_or_else(|| format!("{} has no table called {title}. It has: {}.", of.title, titles()))?,
+        None => shown.filter(|s| s.0 == section).map_or(0, |s| s.1),
+    };
+    if page >= of.tables.len() {
+        return Err(format!("This page has no table. {} has: {}.", of.title, titles()));
+    }
+    Ok(((group, section, page), report))
+}
+
 fn copy(app: &mut App, a: CopyTable) -> Result<TableCopied, String> {
     let id = app.chosen_result(&a.results)?;
-    let report = match &a.group {
-        None => app.shown_report(id)?,
-        Some(group) => of_group(app, id, group.as_deref())?,
-    };
-    let other = a.group.is_some();
-    let shown = app.binders.iter().find(|b| b.result == id && !other).and_then(|b| Some((report.sections.get(b.section?)?, b.page)));
-    let (section, page) = match &a.section {
-        Some(title) => {
-            let section = report.section(title)?;
-            (section, shown.filter(|(s, _)| s.title == section.title).map_or(0, |(_, page)| page))
-        }
-        None => shown.ok_or("Say which section the table is in, such as `Path coefficients`.")?,
-    };
-    let titles = || section.tables.iter().map(|t| t.title.as_str()).collect::<Vec<_>>().join(", ");
-    let table = match &a.table {
-        Some(title) => section.tables.iter().find(|t| t.title.eq_ignore_ascii_case(title.trim())).ok_or_else(|| format!("{} has no table called {title}. It has: {}.", section.title, titles()))?,
-        None => section.tables.get(page).ok_or_else(|| format!("This page has no table. {} has: {}.", section.title, titles()))?,
-    };
+    let (place, report) = table_of(app, id, &a.group, &a.section, &a.table)?;
+    let section = &report.sections[place.1];
+    let arranged = app.binders.iter().find(|b| b.result == id).and_then(|b| b.arranged.get(&place)).map(|a| a.table.clone());
+    let table = arranged.as_deref().unwrap_or(&section.tables[place.2]);
     app.clipboard.put(table.copied(&table.all(), usize::from(app.settings.decimals)))?;
     Ok(TableCopied { section: section.title.clone(), table: table.title.clone(), rows: table.rows.len(), columns: table.columns.len() })
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ArrangeTable {
+    /// The name of the results. Those in front, if left out.
+    #[serde(default)]
+    results: Option<String>,
+    /// For results of several groups: which one the table is of. What is shown, if left out, and `null` for all of them side by side.
+    #[serde(default, deserialize_with = "given")]
+    group: Option<Option<String>>,
+    /// The title of a section, such as `R-square`. The one that is shown, if left out.
+    #[serde(default)]
+    section: Option<String>,
+    /// The title of one of the section's tables. The one that is shown, or else the first, if left out.
+    #[serde(default)]
+    table: Option<String>,
+    /// What to sort its rows by. Where that is the same, the next one counts. An empty list brings back their own order.
+    #[serde(default)]
+    sort_by: Option<Vec<Sorted>>,
+    /// Shows only rows whose name, or any text in them, has this in it, such as the name of a construct. Empty for all rows.
+    #[serde(default)]
+    containing: Option<String>,
+    /// Shows only rows for which all of these are true, such as `P values` with `good`. An empty list shows all rows.
+    #[serde(default)]
+    limits: Option<Vec<Limit>>,
+    /// The titles of columns to hide. All others are shown, and with an empty list every one.
+    #[serde(default)]
+    hidden_columns: Option<Vec<String>>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct TableArranged {
+    section: String,
+    table: String,
+    /// How many rows are shown, and how many there are.
+    rows: usize,
+    of_rows: usize,
+    /// The columns that are shown.
+    columns: Vec<String>,
+    arrangement: Arrangement,
+}
+
+fn arrange(app: &mut App, a: ArrangeTable) -> Result<TableArranged, String> {
+    let id = app.chosen_result(&a.results)?;
+    let (place, report) = table_of(app, id, &a.group, &a.section, &a.table)?;
+    let (group, section, page) = place;
+    let (of, table) = (&report.sections[section], &report.sections[section].tables[page]);
+    let now = app.binders.iter().find(|b| b.result == id).and_then(|b| b.arranged.get(&place)).map(|a| a.how.clone()).unwrap_or_default();
+    let how = Arrangement {
+        sort_by: a.sort_by.unwrap_or(now.sort_by),
+        containing: a.containing.unwrap_or(now.containing),
+        limits: a.limits.unwrap_or(now.limits),
+        hidden_columns: a.hidden_columns.unwrap_or(now.hidden_columns),
+    }
+    .fitted(table)?;
+    app.show_result(id)?;
+    app.turn_to_place(id, group)?;
+    let binder = app.binder_for(id)?;
+    binder.turn(Some(section), page);
+    binder.arrange(place, table, how.clone());
+    let shown = binder.arranged_now().map_or(table, |a| &a.table);
+    Ok(TableArranged {
+        section: of.title.clone(),
+        table: table.title.clone(),
+        rows: shown.rows.len(),
+        of_rows: table.rows.len(),
+        columns: shown.columns.iter().map(|c| c.title.clone()).collect(),
+        arrangement: how,
+    })
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct CompareResults {
+    /// The names of two or more results. Those of several groups count once for each group.
+    results: Vec<String>,
+    /// What to call the comparison. It says what is compared, if left out.
+    #[serde(default)]
+    name: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -466,7 +577,7 @@ pub(crate) struct ResultsStatus {
     data: String,
     /// The group or the filter, unless all rows were used.
     rows: Option<String>,
-    /// The groups that were calculated one by one. `read_results` and `open_results` have them side by side, or one of them as `group`.
+    /// The groups that were calculated one by one, or the results that are compared. `read_results` and `open_results` have them side by side, or one of them as `group`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     groups: Vec<String>,
     made: String,
@@ -498,6 +609,9 @@ struct Turned {
     page: Option<String>,
     /// What is written on the model. `choose_numbers` changes it.
     numbers: [Written; 3],
+    /// How the table is sorted and filtered and which of its columns are hidden, if it is. `arrange_table` changes it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    arranged: Option<Arrangement>,
 }
 
 /// One kind of results on a model.
@@ -521,7 +635,7 @@ fn written(report: &Report, chosen: Chosen) -> [Written; 3] {
 impl App {
     /// Whether the model of results isn't any more as it was then.
     pub(crate) fn has_changed(&self, set: &ResultSet, then: &Model) -> bool {
-        set.how.procedure.is_none() && self.model(set.model).map_or(true, |now| !now.model.calculates_as(then))
+        set.how.procedure.is_none() && set.how.compared.is_empty() && self.model(set.model).map_or(true, |now| !now.model.calculates_as(then))
     }
 }
 
@@ -532,7 +646,13 @@ pub(crate) fn results_status(app: &mut App, id: u64) -> Result<ResultsStatus, St
     let shown = binder.map(|s| {
         let section = s.section.and_then(|at| report.sections.get(at));
         let group = s.group.and_then(|g| whole.groups.get(g)).map(|g| g.name.clone());
-        Turned { group, section: section.map_or(MODEL, |s| &s.title).into(), page: section.map(|of| of.tables.get(s.page).map_or(CHARTS, |t| &t.title).into()), numbers: written(&report, s.chosen) }
+        Turned {
+            group,
+            section: section.map_or(MODEL, |s| &s.title).into(),
+            page: section.map(|of| of.tables.get(s.page).map_or(CHARTS, |t| &t.title).into()),
+            numbers: written(&report, s.chosen),
+            arranged: s.arranged_now().map(|a| a.how.clone()),
+        }
     });
     let listed = |s: &mimamsa_report::Section| SectionListed { title: s.title.clone(), tables: s.tables.iter().map(|t| t.title.clone()).collect(), charts: s.charts.len() };
     Ok(ResultsStatus {
@@ -673,6 +793,9 @@ struct ExportResults {
     /// Writes over a file that is there already.
     #[serde(default)]
     replace: bool,
+    /// Writes tables as they are arranged in the window: sorted, filtered and without hidden columns. Otherwise all of each table is written.
+    #[serde(default)]
+    arranged: bool,
 }
 
 /// What a file of results is.
@@ -705,7 +828,11 @@ fn export(app: &mut App, a: ExportResults) -> Result<Later<ResultsExported>, Str
     let path = file(&a.path)?;
     let kind = Export::of(&path)?;
     // A picture can only be of one group.
-    let report = if matches!(kind, Export::Picture(_)) { app.shown_report(id)? } else { report };
+    let report = match kind {
+        Export::Picture(_) => app.shown_report(id)?,
+        _ if a.arranged => app.arranged_report(id, report),
+        _ => report,
+    };
     if matches!(kind, Export::Picture(_)) && !report.has_picture() {
         if !report.groups.is_empty() && !report.model.constructs.is_empty() {
             return Err("Each group has numbers of its own. Turn to one of the groups to make a picture of it.".into());

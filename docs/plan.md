@@ -61,9 +61,9 @@ Arranged like VS Code, with Mapache's look:
 
 ### After stage 8
 In this order:
-1. **Status bar and Mac menus:** what matters about what is open, and every action in a menu.
-2. **Calculations:** simple slopes at 0 and 1 for yes/no moderators, and GSCA with moderators checked against R.
-3. **Result tables:** sort, filter and hide columns, and compare two results side by side.
+1. Done. **Status bar and Mac menus:** what matters about what is open, and every action in a menu.
+2. Done. **Calculations:** simple slopes at 0 and 1 for yes/no moderators, and GSCA with moderators checked against R.
+3. Done. **Result tables:** sort, filter and hide columns, and compare two results side by side.
 4. **Model styling:** colours, shapes, line styles, movable labels, highlighted paths, formatted notes and pictures.
 5. **Charts** that can be customized.
 6. **Ideas and libraries from elsewhere**, only once all of the above is done: what to take over from [henad](https://github.com/micfong-z/henad), and a wide search of the internet for Rust and egui libraries that help.

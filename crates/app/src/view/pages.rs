@@ -516,7 +516,7 @@ fn offered(ui: &mut egui::Ui, asked: &Asked, data: &str, kept: &[crate::project:
 
 /// How rows are sorted after a press on a title: lowest first, then highest
 /// first, then not any more. With Shift, the other variables keep counting.
-fn sorted_by(mut sort: Vec<SortBy>, variable: &str, add: bool) -> Vec<SortBy> {
+pub(super) fn sorted_by(mut sort: Vec<SortBy>, variable: &str, add: bool) -> Vec<SortBy> {
     let before = sort.iter().position(|s| s.variable == variable);
     let next = match before.map(|at| sort[at].descending) {
         None => Some(false),
@@ -598,7 +598,7 @@ fn matrix_text(names: &[String], values: &[Vec<f64>], high: std::ops::RangeInclu
 }
 
 /// Something that holds now, and goes away when it is pressed.
-fn chip(ui: &mut egui::Ui, icon: &str, text: &str, tip: &str) -> egui::Response {
+pub(super) fn chip(ui: &mut egui::Ui, icon: &str, text: &str, tip: &str) -> egui::Response {
     let shown = format!("{} {}  {}", ui::icons::icon(icon), ui::ellipsize(text, 40), ui::icons::icon("x"));
     let button = egui::Button::new(egui::RichText::new(shown).size(ui::size::SMALL)).corner_radius(ui::radius::PILL);
     let r = ui.add(button);

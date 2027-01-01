@@ -3,6 +3,7 @@
 //! went wrong if it fails.
 
 mod analyses;
+mod arrange;
 mod derive;
 mod files;
 mod models;
@@ -49,6 +50,7 @@ pub(crate) struct Drafts {
     names: names::Drafts,
     pub models: models::Drafts,
     pub results: results::Drafts,
+    arrange: arrange::Drafts,
     analyses: HashMap<Dialog, analyses::Draft>,
     together: HashMap<Dialog, together::Draft>,
     procedures: HashMap<Dialog, procedures::Draft>,
@@ -109,6 +111,8 @@ impl App {
             Dialog::ReverseVariables | Dialog::RecodeVariables | Dialog::CombineVariables | Dialog::MakeDummies => self.prepare_derive(dialog),
             Dialog::NewModel | Dialog::RenameModel | Dialog::ExportModel | Dialog::MakeModelOfRegression => self.prepare_model(dialog)?,
             Dialog::EstimatePls | Dialog::BootstrapPls | Dialog::EstimateCbsem | Dialog::BootstrapCbsem | Dialog::RenameResults | Dialog::ExportResults => self.prepare_results(dialog)?,
+            Dialog::ArrangeTable => self.prepare_arrange()?,
+            Dialog::CompareResults => self.prepare_compare()?,
             _ if dialog.is_together() => self.prepare_together(dialog)?,
             _ => match offer_of(dialog) {
                 Some(offer) => self.prepare_procedure(dialog, offer)?,
@@ -133,6 +137,8 @@ impl App {
                 Dialog::EstimatePls | Dialog::BootstrapPls | Dialog::EstimateCbsem | Dialog::BootstrapCbsem => self.calculate_dialog(ctx, dialog),
                 Dialog::RenameResults => self.rename_results_dialog(ctx),
                 Dialog::ExportResults => self.export_results_dialog(ctx),
+                Dialog::ArrangeTable => self.arrange_dialog(ctx),
+                Dialog::CompareResults => self.compare_dialog(ctx),
                 Dialog::AddHigherOrder => self.higher_order_dialog(ctx),
                 Dialog::MakeTwoStages => self.two_stages_dialog(ctx),
                 Dialog::AddSegments => self.segments_dialog(ctx),

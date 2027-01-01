@@ -119,6 +119,75 @@ fn tables_of_results_are_copied_with_the_mouse_and_the_keyboard() {
     assert_eq!(copied(&run).0, lines[2][0]);
 }
 
+#[test]
+fn tables_of_results_are_arranged_with_the_mouse() {
+    const T: &str = "T statistics (|O/STDEV|)";
+    let mut run = Run::example();
+    run.long("bootstrap_pls", json!({ "samples": 200, "seed": 1 }));
+    run.ask("open_results", json!({ "section": "Path coefficients" }));
+    let arranged = |run: &mut Run| run.ask("open_results", json!({}))["shown"]["arranged"].clone();
+    let first = |run: &mut Run| {
+        let rows: Vec<Node> = run.nodes().into_iter().filter(|n| n.role() == Role::Row).collect();
+        let top = |n: &&Node| n.bounds().map_or(i64::MAX, |b| b.y0 as i64);
+        rows.iter().min_by_key(top).and_then(Node::label).unwrap().to_string()
+    };
+    let before = first(&mut run);
+    // Lowest first, highest first, and then not any more.
+    run.press("Sort by Path: lowest first");
+    assert_eq!(arranged(&mut run)["sort_by"], json!([{ "column": "Path", "descending": false }]));
+    assert!(first(&mut run).starts_with("Path: PRICE"), "{}", first(&mut run));
+    run.press("Sort by Path: highest first");
+    assert_eq!(arranged(&mut run)["sort_by"][0]["descending"], true);
+    run.press("Sort by Path: not any more");
+    assert_eq!((arranged(&mut run), first(&mut run)), (Value::Null, before.clone()));
+
+    // A right-click on a title offers more.
+    let title = row(&mut run, Role::Button, "Sort by P values");
+    press(&mut run, title, PointerButton::Secondary, 1);
+    run.press("Only what is green");
+    assert_eq!(arranged(&mut run)["limits"], json!([{ "column": "P values", "test": "good" }]));
+    let title = row(&mut run, Role::Button, "Sort by T statistics");
+    press(&mut run, title, PointerButton::Secondary, 1);
+    run.press("Hide this column");
+    assert_eq!(arranged(&mut run)["hidden_columns"], json!([T]));
+    assert!(!shows(&mut run, &format!("Sort by {T}: lowest first")));
+
+    // What is done is undone above the table, or all at once in the window for it.
+    run.press(&format!("Without {T}. Press to undo that."));
+    assert_eq!(arranged(&mut run)["hidden_columns"], Value::Null);
+    run.press("Sort, filter and hide columns");
+    run.press(T);
+    run.press("Show it like this");
+    assert_eq!(arranged(&mut run)["hidden_columns"], json!([T]));
+    run.press("Sort, filter and hide columns");
+    run.press("Show it as calculated");
+    assert_eq!((arranged(&mut run), first(&mut run)), (Value::Null, before));
+
+    // No rows at all.
+    run.ask("arrange_table", json!({ "containing": "nobody" }));
+    run.press("Show all rows");
+    assert_eq!(arranged(&mut run), Value::Null);
+}
+
+#[test]
+fn results_are_compared_with_the_mouse() {
+    let mut run = Run::example();
+    run.long("estimate_pls", json!({}));
+    run.long("estimate_pls", json!({ "scheme": "factor", "name": "Factor weighting" }));
+    // Its tab has the same name, but isn't as far to the left.
+    let named = |n: &Node| n.bounds().filter(|_| n.label() == Some("Loyalty, PLS-SEM"));
+    let other = run.nodes().iter().filter_map(named).min_by(|a, b| a.x0.total_cmp(&b.x0)).unwrap();
+    press(&mut run, other, PointerButton::Secondary, 1);
+    run.press("Compare with Factor weighting");
+    run.wait();
+    assert_eq!(run.results()[2], "Comparison of Factor weighting and Loyalty, PLS-SEM");
+    run.ask("open_results", json!({ "results": "Factor weighting" }));
+    run.ask("open_dialog", json!({ "dialog": "compare_results" }));
+    run.press("Compare");
+    run.wait();
+    assert_eq!(run.results().len(), 4, "in the other order, it is another one");
+}
+
 /// The tabs from the left: their names, and where they begin and end.
 fn tabs(run: &mut Run, names: &[&str]) -> Vec<(String, f32, f32)> {
     let high = |b: &Rect| b.y1 - b.y0 == 28.0;

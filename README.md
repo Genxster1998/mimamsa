@@ -74,6 +74,8 @@ methods of SPSS and Stata.
   (NCA) with bottleneck tables. A linear regression can become a PLS-SEM or CB-SEM
   model, to go on from there.
 - **Export models** as PNG, SVG or PDF, and **results** as Excel or HTML.
+- **Sort and filter tables of results,** hide their columns, and put two or more results
+  side by side to see what a change to a model did.
 - **Copy any table of results,** or a part of it, and paste it into Word or Excel as
   a table.
 - **Use the scores:** add the scores of constructs or factors to your data as new

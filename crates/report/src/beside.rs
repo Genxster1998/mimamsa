@@ -1,5 +1,5 @@
-//! Results of several groups, each calculated by itself: a report for each of
-//! them, and their tables side by side.
+//! Results of several groups, each calculated by itself, or of other calculations:
+//! a report for each of them, and their tables side by side.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -7,7 +7,7 @@ use std::sync::Arc;
 use mimamsa_data::listed;
 use serde::{Deserialize, Serialize};
 
-use crate::{Cell, Chart, Column, Report, Row, Section, Table};
+use crate::{Cell, Chart, Column, Report, Row, Rule, Section, Table};
 
 /// Tables that would be wider than this are only there for each group.
 const WIDEST: usize = 60;
@@ -25,13 +25,60 @@ pub struct Grouped {
 
 /// One report of them all. Its own sections have the groups side by side.
 pub fn side_by_side(groups: Vec<Grouped>) -> Report {
+    beside(groups, false)
+}
+
+/// The same for results that were calculated at different times, perhaps of other
+/// models or with other methods. Of two, it also says how much they differ.
+pub fn compared(results: Vec<Grouped>) -> Report {
+    let names: Vec<String> = results.iter().map(|r| r.name.clone()).collect();
+    let short = short_names(&names);
+    let several = |of: &dyn Fn(&Report) -> &String| {
+        let mut all: Vec<&str> = Vec::new();
+        for name in results.iter().map(|r| of(&r.report).as_str()).filter(|n| !n.is_empty()) {
+            if !all.contains(&name) {
+                all.push(name);
+            }
+        }
+        listed(&all)
+    };
+    let (model_name, data_name) = (several(&|r| &r.model_name), several(&|r| &r.data_name));
+    let differ = results.len() == 2;
+    let results = results.into_iter().zip(&short).map(|(r, name)| Grouped { name: name.clone(), ..r }).collect();
+    let mut report = beside(results, differ);
+    if differ {
+        report.notes.insert(0, format!("Differences are {} minus {}.", short[1], short[0]));
+    }
+    Report { method: "Comparison".into(), title: format!("Comparison of {}", listed(&short)), model_name, data_name, ..report }
+}
+
+/// Names without what all of them begin or end with: "Loyalty, PLS-SEM" and
+/// "Loyalty, Bootstrapping" are "PLS-SEM" and "Bootstrapping".
+fn short_names(names: &[String]) -> Vec<String> {
+    let mut parts: Vec<Vec<&str>> = names.iter().map(|n| n.split(", ").collect()).collect();
+    for last in [false, true] {
+        loop {
+            let end = |p: &[&str]| if last { p.last() } else { p.first() }.map(|s| s.to_string());
+            let first = parts.first().and_then(|p| end(p));
+            if parts.iter().any(|p| p.len() < 2 || end(p) != first) {
+                break;
+            }
+            for p in &mut parts {
+                p.remove(if last { p.len() - 1 } else { 0 });
+            }
+        }
+    }
+    parts.iter().map(|p| p.join(", ")).collect()
+}
+
+fn beside(groups: Vec<Grouped>, differ: bool) -> Report {
     let Some(first) = groups.first().map(|g| g.report.clone()) else { return Report::default() };
     let mut sections: Vec<Section> = Vec::new();
     let all = groups.iter().flat_map(|g| &g.report.sections);
     for section in all {
         if !sections.iter().any(|s| s.title == section.title) {
             let found: Vec<(&str, &Section)> = groups.iter().filter_map(|g| Some((g.name.as_str(), g.report.sections.iter().find(|s| s.title == section.title)?))).collect();
-            sections.push(together(section, &found));
+            sections.push(together(section, &found, differ));
         }
     }
     // One that only some groups have comes last, but still with others of its kind.
@@ -61,16 +108,17 @@ fn notes(groups: &[Grouped]) -> Vec<String> {
 }
 
 /// A section with the tables that some groups have in common.
-fn together(like: &Section, found: &[(&str, &Section)]) -> Section {
+fn together(like: &Section, found: &[(&str, &Section)], differ: bool) -> Section {
     let mut tables: Vec<Table> = Vec::new();
     for table in found.iter().flat_map(|(_, s)| &s.tables) {
         if !tables.iter().any(|t| t.title == table.title) {
             let of: Vec<(&str, &Table)> = found.iter().filter_map(|(name, s)| Some((*name, s.tables.iter().find(|t| t.title == table.title)?))).collect();
-            tables.extend(merged(table, &of));
+            tables.extend(merged(table, &of, differ));
         }
     }
     // Only if all of the groups are in the first table.
-    let first = like.tables.first().filter(|l| !like.charts.is_empty() && found.len() <= COLOURS && found.iter().all(|(_, s)| s.tables.iter().any(|t| t.title == l.title)));
+    let has = |s: &Section, like: &Table| s.tables.iter().any(|t| t.title == like.title && t.columns.iter().zip(&like.columns).take(1).all(|(a, b)| a.title == b.title));
+    let first = like.tables.first().filter(|l| !like.charts.is_empty() && found.len() <= COLOURS && found.iter().all(|(_, s)| has(s, l)));
     let charts = first.and_then(|l| bars(tables.iter().find(|t| t.title == l.title)?, &l.columns.first()?.title, found)).into_iter().collect();
     Section { group: like.group.clone(), title: like.title.clone(), about: like.about.clone(), tables, charts }
 }
@@ -87,8 +135,9 @@ fn places(table: &Table) -> Vec<(&str, usize)> {
 }
 
 /// The same table of several groups as one. Nothing if it would be too wide, or
-/// if its rows are others in each group, such as those of outliers.
-fn merged(like: &Table, of: &[(&str, &Table)]) -> Option<Table> {
+/// if its rows are others in each group, such as those of outliers. With
+/// `differ`, a column says how far apart the first numbers of two groups are.
+fn merged(like: &Table, of: &[(&str, &Table)], differ: bool) -> Option<Table> {
     let mut columns: Vec<&Column> = Vec::new();
     for column in of.iter().flat_map(|(_, t)| &t.columns) {
         if !columns.iter().any(|c| c.title == column.title) {
@@ -115,12 +164,24 @@ fn merged(like: &Table, of: &[(&str, &Table)]) -> Option<Table> {
     if !known.values().any(|n| *n > 1) {
         return None;
     }
-    let titles = columns.iter().flat_map(|c| of.iter().map(move |(name, _)| Column { title: format!("{} ({name})", c.title), ..(*c).clone() }));
-    // Which column it is in each of the tables.
-    let wanted: Vec<Vec<Option<usize>>> = columns.iter().map(|c| of.iter().map(|(_, t)| t.columns.iter().position(|o| o.title == c.title)).collect()).collect();
-    let cell = |name: &(&str, usize), group: usize, column: Option<usize>| -> Option<Cell> { of[group].1.rows[*at[group].get(name)?].cells.get(column?)?.clone() };
-    let rows = names.iter().map(|name| Row { name: name.0.into(), cells: wanted.iter().flat_map(|c| c.iter().enumerate().map(|(group, column)| cell(name, group, *column))).collect() });
-    Some(Table { title: like.title.clone(), of: like.of.clone(), columns: titles.collect(), rows: rows.collect() })
+    // Which column it is in each of the tables. Some have columns that others lack.
+    let wanted = columns.iter().flat_map(|c| of.iter().enumerate().filter_map(|(group, (_, t))| Some((*c, group, t.columns.iter().position(|o| o.title == c.title)?))));
+    let wanted: Vec<(&Column, usize, usize)> = wanted.collect();
+    let cell = |name: &(&str, usize), group: usize, column: usize| -> Option<Cell> { of[group].1.rows[*at[group].get(name)?].cells.get(column)?.clone() };
+    let mut titles: Vec<Column> = wanted.iter().map(|(c, group, _)| Column { title: format!("{} ({})", c.title, of[*group].0), ..(*c).clone() }).collect();
+    let mut rows: Vec<Row> = names.iter().map(|name| Row { name: name.0.into(), cells: wanted.iter().map(|(_, group, column)| cell(name, *group, *column)).collect() }).collect();
+    let numbers = |at: usize| move |r: &Row| if let (Some(Some(Cell::Number(a))), Some(Some(Cell::Number(b)))) = (r.cells.get(at), r.cells.get(at + 1)) { Some(b - a) } else { None };
+    // How far apart two p values or numbers of rows are says nothing.
+    let tells = |c: &Column| !c.whole && !matches!(c.rule, Some(Rule::P(_) | Rule::Holds(_)));
+    let pair = || (0..wanted.len().saturating_sub(1)).find(|i| wanted[*i].0.title == wanted[*i + 1].0.title && tells(wanted[*i].0) && rows.iter().any(|r| numbers(*i)(r).is_some()));
+    if let Some(at) = differ.then(pair).flatten() {
+        let apart: Vec<Option<f64>> = rows.iter().map(numbers(at)).collect();
+        titles.insert(at + 2, Column::new("Difference"));
+        for (row, apart) in rows.iter_mut().zip(apart) {
+            row.cells.insert(at + 2, apart.and_then(Cell::number));
+        }
+    }
+    Some(Table { title: like.title.clone(), of: like.of.clone(), columns: titles, rows })
 }
 
 /// The first numbers of a table that has several groups, with a bar for each.
@@ -183,5 +244,31 @@ mod tests {
     fn rows_that_no_two_groups_share_are_not_compared() {
         let groups = [("A", "1"), ("B", "2")].map(|(name, row)| Grouped { name: name.into(), report: report("", &[(row, 1.0)], false) });
         assert!(side_by_side(groups.into()).sections.is_empty());
+    }
+
+    #[test]
+    fn two_results_are_compared() {
+        let named = |name: &str, report: Arc<Report>| Grouped { name: name.into(), report };
+        let mut other = Report::clone(&report("", &[("y", 4.5), ("x", 1.0)], false));
+        other.model_name = "N".into();
+        // Another method has other columns.
+        other.sections[0].tables[0].columns[1].title = "P values".into();
+        let all = compared(vec![named("M, PLS-SEM", report("", &[("x", 1.5), ("y", 3.0)], false)), named("N, PLS-SEM", Arc::new(other))]);
+        assert_eq!((all.name().as_str(), all.method.as_str(), all.model_name.as_str()), ("Comparison of M and N", "Comparison", "M and N"));
+        assert_eq!(all.notes[0], "Differences are N minus M.");
+        let t = &all.sections[0].tables[0];
+        assert_eq!(t.columns.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["Value (M)", "Value (N)", "Difference", "Word (M)", "P values (N)"]);
+        assert_eq!(t.rows[0].cells[..3], [Cell::number(1.5), Cell::number(1.0), Cell::number(-0.5)]);
+        let Chart::Groups { bars, .. } = &all.sections[0].charts[0] else { panic!("bars") };
+        assert_eq!(bars[1], ("y".to_string(), vec![3.0, 4.5]));
+    }
+
+    #[test]
+    fn names_lose_what_all_have_in_common() {
+        let short = |names: &[&str]| short_names(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+        assert_eq!(short(&["Loyalty, PLS-SEM", "Loyalty, Bootstrapping"]), ["PLS-SEM", "Bootstrapping"]);
+        assert_eq!(short(&["Loyalty, PLS-SEM", "Theory, PLS-SEM"]), ["Loyalty", "Theory"]);
+        assert_eq!(short(&["Loyalty, PLS-SEM", "Loyalty, PLS-SEM 2"]), ["PLS-SEM", "PLS-SEM 2"]);
+        assert_eq!(short(&["First look", "Second look"]), ["First look", "Second look"]);
     }
 }

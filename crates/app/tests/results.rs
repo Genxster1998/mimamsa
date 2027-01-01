@@ -153,6 +153,92 @@ fn tables_are_copied_by_name() {
 }
 
 #[test]
+fn tables_are_sorted_and_filtered_by_name() {
+    let mut run = Run::example();
+    run.long("bootstrap_pls", json!({ "samples": 200, "seed": 1 }));
+    let names = |answer: &Value| -> Vec<String> { answer.as_str().unwrap().lines().skip(1).map(|l| l.split('\t').next().unwrap().into()).collect() };
+    let copy = |run: &mut Run| {
+        run.ask("copy_table", json!({}));
+        json!(run.0.app.clipboard.kept().unwrap().text)
+    };
+    let all = run.ask("arrange_table", json!({ "section": "Path coefficients", "sort_by": [{ "column": "t statistics (|o/stdev|)", "descending": true }] }));
+    assert_eq!((&all["table"], &all["rows"]), (&json!("Path coefficients"), &all["of_rows"]));
+    assert_eq!(all["arrangement"]["sort_by"][0]["column"], "T statistics (|O/STDEV|)", "written as the table does");
+    let read = run.ask("read_results", json!({ "sections": ["Path coefficients"] }))["sections"][0]["tables"][0].clone();
+    let t = read["columns"].as_array().unwrap().iter().position(|c| c == "T statistics (|O/STDEV|)").unwrap();
+    let mut rows: Vec<(String, f64)> = read["rows"].as_array().unwrap().iter().map(|r| (r["name"].as_str().unwrap().into(), r["cells"][t].as_f64().unwrap())).collect();
+    rows.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let shown = copy(&mut run);
+    assert_eq!(names(&shown), rows.iter().map(|r| r.0.clone()).collect::<Vec<_>>(), "what is copied is what is shown");
+
+    // What is left out stays as it is.
+    let some = run.ask("arrange_table", json!({ "containing": "→ loy", "limits": [{ "column": "P values", "test": "good" }], "hidden_columns": ["T statistics (|O/STDEV|)"] }));
+    assert!(some["rows"].as_u64() < some["of_rows"].as_u64() && some["rows"].as_u64() > Some(0), "{some}");
+    assert!(!some["columns"].as_array().unwrap().contains(&json!("T statistics (|O/STDEV|)")));
+    let shown = copy(&mut run);
+    assert!(names(&shown).iter().all(|n| n.ends_with("→ LOY")), "{shown}");
+    let status = run.ask("open_results", json!({}));
+    assert_eq!(status["shown"]["arranged"]["containing"], "→ loy");
+    assert_eq!(run.ask("read_results", json!({ "sections": ["Path coefficients"] }))["sections"][0]["tables"][0], read, "nothing is lost");
+
+    // Files have all of it, unless the window's view is asked for.
+    let folder = std::env::temp_dir().join(format!("mimamsa-arranged-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut file = |name: &str, arranged: bool| {
+        let path = folder.join(name);
+        run.long("export_results", json!({ "path": path.display().to_string(), "arranged": arranged }));
+        std::fs::read_to_string(path).unwrap().matches("<tr").count()
+    };
+    let (whole, less) = (file("whole.html", false), file("less.html", true));
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(whole - less, (some["of_rows"].as_u64().unwrap() - some["rows"].as_u64().unwrap()) as usize);
+
+    assert!(run.fails("arrange_table", json!({ "hidden_columns": ["Size"] })).contains("It has: "));
+    assert!(run.fails("arrange_table", json!({ "section": "R-square", "table": "Nothing" })).contains("It has: "));
+    // Calculated again, it is still seen in the same way.
+    run.long("bootstrap_pls", json!({ "samples": 300, "seed": 1 }));
+    assert_eq!(run.ask("open_results", json!({}))["shown"]["arranged"]["containing"], "→ loy");
+    let none = run.ask("arrange_table", json!({ "sort_by": [], "containing": "", "limits": [], "hidden_columns": [] }));
+    assert_eq!(none["rows"], none["of_rows"]);
+    assert_eq!(run.ask("open_results", json!({}))["shown"]["arranged"], Value::Null);
+}
+
+#[test]
+fn results_stand_side_by_side() {
+    let mut run = Run::example();
+    run.long("estimate_pls", json!({}));
+    assert!(run.fails("compare_results", json!({ "results": ["Loyalty, PLS-SEM"] })).contains("two or more"));
+    assert!(run.fails("open_dialog", json!({ "dialog": "compare_results" })).contains("something else"));
+    let before = run.path("SAT → LOY");
+    run.ask("copy_model", json!({ "model": "Loyalty", "name": "Without price" }));
+    run.ask("delete_from_model", json!({ "parts": { "constructs": ["PRICE"] } }));
+    run.long("estimate_pls", json!({}));
+    let after = run.path("SAT → LOY");
+    let done = run.long("compare_results", json!({ "results": ["Loyalty, PLS-SEM", "Without price, PLS-SEM"] }));
+    assert_eq!((&done["name"], &done["method"], &done["model_changed"]), (&json!("Comparison of Loyalty and Without price"), &json!("Comparison"), &json!(false)));
+    assert_eq!(done["notes"][0], "Differences are Without price minus Loyalty.");
+    let cell = |run: &mut Run, column: &str| run.number(None, ["Path coefficients", "Path coefficients", "SAT → LOY", column]);
+    assert_eq!((cell(&mut run, "Path coefficient (Loyalty)"), cell(&mut run, "Path coefficient (Without price)")), (before, after));
+    near(cell(&mut run, "Difference"), after - before, 1e-9);
+    // Each of them is there by itself, too, with its model.
+    let one = run.ask("open_results", json!({ "group": "Without price", "section": "Model" }));
+    assert_eq!(one["shown"]["section"], "Model");
+    assert!(run.fails("add_scores_to_data", json!({})).contains("side by side"));
+
+    // The same again is there already, and a comparison isn't compared.
+    let again = run.long("compare_results", json!({ "results": ["Loyalty, PLS-SEM", "Without price, PLS-SEM"] }));
+    assert_eq!((&again["name"], run.results().len()), (&done["name"], 3));
+    assert!(run.fails("compare_results", json!({ "results": ["Loyalty, PLS-SEM", "Comparison of Loyalty and Without price"] })).contains("comparison itself"));
+    // It stays as it is without what it was made of.
+    run.ask("delete_results", json!({ "results": ["Loyalty, PLS-SEM"] }));
+    let name = run.project()["name"].clone();
+    run.ask("close_project", json!({}));
+    run.ask("open_project", json!({ "project": name }));
+    run.ask("open_results", json!({ "results": "Comparison of Loyalty and Without price" }));
+    near(cell(&mut run, "Path coefficient (Loyalty)"), before, 1e-9);
+}
+
+#[test]
 fn what_cant_be_calculated_says_why() {
     let mut run = Run::example();
     run.ask("copy_model", json!({ "name": "Theory", "kind": "cb_sem" }));

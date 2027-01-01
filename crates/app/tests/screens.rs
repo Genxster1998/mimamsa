@@ -771,6 +771,33 @@ const SCREENS: &[Screen] = &[
         panel(h);
         run(h, "open_results", json!({ "section": "The panel", "page": "Charts" }));
     }),
+    ("an arranged table", |h| {
+        arranged(h);
+    }),
+    ("arrange a table", |h| {
+        arranged(h);
+        run(h, "open_dialog", json!({ "dialog": "arrange_table" }));
+    }),
+    ("an arranged table without rows", |h| {
+        arranged(h);
+        run(h, "arrange_table", json!({ "containing": "nobody" }));
+    }),
+    ("compare results", |h| {
+        compared(h);
+        run(h, "open_dialog", json!({ "dialog": "compare_results" }));
+    }),
+    ("results side by side", |h| {
+        compared(h);
+        run(h, "open_results", json!({ "section": "Path coefficients" }));
+    }),
+    ("bars of results side by side", |h| {
+        compared(h);
+        run(h, "open_results", json!({ "section": "Path coefficients", "page": "Charts" }));
+    }),
+    ("export arranged results", |h| {
+        arranged(h);
+        run(h, "open_dialog", json!({ "dialog": "export_results" }));
+    }),
     ("rename results", |h| {
         calculated(h);
         run(h, "open_dialog", json!({ "dialog": "rename_results" }));
@@ -1002,6 +1029,30 @@ fn two_groups(h: &mut Headless) -> Vec<String> {
     two_groups_of(h, "Loyalty")
 }
 
+/// Outer loadings as someone wants to see them.
+fn arranged(h: &mut Headless) {
+    model(h);
+    run(h, "bootstrap_pls", json!({ "samples": 200, "seed": 1 }));
+    let how = json!({
+        "section": "Outer loadings",
+        "sort_by": [{ "column": "T statistics (|O/STDEV|)", "descending": true }],
+        "containing": "LOY",
+        "limits": [{ "column": "P values", "test": "good" }],
+        "hidden_columns": ["Sample mean (M)"],
+    });
+    run(h, "arrange_table", how);
+}
+
+/// The example's model with and without one of its constructs.
+fn compared(h: &mut Headless) {
+    model(h);
+    run(h, "estimate_pls", json!({}));
+    run(h, "copy_model", json!({ "model": "Loyalty", "name": "Without price" }));
+    run(h, "delete_from_model", json!({ "parts": { "constructs": ["PRICE"] } }));
+    run(h, "estimate_pls", json!({}));
+    run(h, "compare_results", json!({ "results": ["Loyalty, PLS-SEM", "Without price, PLS-SEM"] }));
+}
+
 /// The example's model for two groups and for all rows, side by side.
 fn several(h: &mut Headless) {
     model(h);
@@ -1138,7 +1189,9 @@ fn every_screen_is_ready_for_ais_next_look() {
             t.nodes.sort_by_key(|(id, _)| id.0);
             t.nodes
         };
-        assert!(sorted(soon) == sorted(tree(&mut h)), "`{name}` still changed after AI's next look");
+        let (soon, later) = (sorted(soon), sorted(tree(&mut h)));
+        let new: Vec<_> = later.iter().filter(|n| !soon.contains(n)).take(3).collect();
+        assert!(soon == later, "`{name}` still changed after AI's next look: {new:?}");
     }
 }
 

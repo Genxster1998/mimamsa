@@ -213,7 +213,8 @@ impl Place {
         }
         self.to = starts.nearest(self.to);
         let left = self.to - self.at;
-        if left.abs() < 0.5 {
+        // Nothing glides while AI looks.
+        if left.abs() < 0.5 || ui.style().animation_time == 0.0 {
             self.at = self.to;
         } else {
             self.at += left * (1.0 - (-passed * 25.0).exp());

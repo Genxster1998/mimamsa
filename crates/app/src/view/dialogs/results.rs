@@ -35,6 +35,8 @@ pub(crate) struct Drafts {
     new_name: String,
     pub path: String,
     pub replace: bool,
+    /// Tables are written as the window has arranged them.
+    arranged: bool,
 }
 
 impl App {
@@ -49,7 +51,7 @@ impl App {
             if dialog == Dialog::RenameResults {
                 d.new_name = name;
             } else {
-                (d.path, d.replace) = (shortened(&folder.join(format!("{}.xlsx", mimamsa_data::tidy(&file)))), false);
+                (d.path, d.replace, d.arranged) = (shortened(&folder.join(format!("{}.xlsx", mimamsa_data::tidy(&file)))), false, false);
             }
             return Ok(());
         }
@@ -185,6 +187,11 @@ impl App {
                 _ => "The model with the numbers that are on it now.",
             };
             ui.label(ui::hint(text));
+            let arranged = matches!(kind, Some(Export::Excel | Export::Html)) && app.binders.iter().any(|b| b.result == app.drafts.results.of && !b.arranged.is_empty());
+            if arranged {
+                ui.add_space(space::S);
+                ui.checkbox(&mut app.drafts.results.arranged, "Sort, filter and hide columns as in the window");
+            }
             ui.add_space(space::M);
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -210,7 +217,7 @@ impl App {
             } else if path.is_file() && !d.replace {
                 Err("There is a file of this name.".into())
             } else {
-                Ok(("export_results", json!({ "results": name, "path": d.path.trim(), "replace": d.replace })))
+                Ok(("export_results", json!({ "results": name, "path": d.path.trim(), "replace": d.replace, "arranged": arranged && d.arranged })))
             };
             app.end("Export", true, ready);
         });

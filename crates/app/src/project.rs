@@ -32,10 +32,10 @@ const FILE: &str = "project.json";
 /// Gaussian copulas and all that builds on PLS-SEM with 5, other estimators
 /// and several groups of CB-SEM with 6, methods that need no model with 7, and
 /// starting weights, direct antecedents, copulas in regressions and several
-/// groups one by one with 8.
+/// groups one by one with 8, and comparisons of results with 9.
 /// A project without them is still written as before, so that older versions
 /// can open it.
-const FORMAT: u32 = 8;
+const FORMAT: u32 = 9;
 /// How many steps can be undone.
 const STEPS: usize = 200;
 
@@ -104,6 +104,9 @@ pub struct Calculation {
     /// All rows were calculated, too, beside these groups.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub with_all: bool,
+    /// Nothing was calculated: these are other results, side by side.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compared: Vec<u64>,
 }
 
 impl From<Which> for Calculation {
@@ -509,7 +512,7 @@ impl Project {
         // Who reads only older ones would take another estimator for maximum likelihood.
         let estimates = |r: &ResultSet| r.how.cbsem.as_ref().is_some_and(|cb| cb.estimator != Estimator::Ml) || r.how.analysis.as_ref().is_some_and(Analysis::is_covariance_based);
         // And would leave these out without a word.
-        let latest = |r: &ResultSet| {
+        let further = |r: &ResultSet| {
             let of_data = r.how.procedure.as_ref().is_some_and(|p| p.settings.contains_key("copulas"));
             let of_model = match &r.how.analysis {
                 Some(Analysis::Predict(p) | Analysis::Compare { predict: p, .. }) => p.antecedents != Antecedents::Earliest,
@@ -519,7 +522,8 @@ impl Project {
             of_data || of_model || !r.how.pls.starting_weights.is_empty() || !r.how.groups.is_empty()
         };
         new.format = match (new.results.is_empty(), new.models.is_empty()) {
-            _ if new.results.iter().any(latest) => FORMAT,
+            _ if new.results.iter().any(|r| !r.how.compared.is_empty()) => FORMAT,
+            _ if new.results.iter().any(further) => 8,
             _ if new.results.iter().any(|r| r.how.procedure.is_some()) => 7,
             _ if new.results.iter().any(estimates) => 6,
             _ if new.results.iter().any(builds_on) || new.models.iter().any(copula) => 5,

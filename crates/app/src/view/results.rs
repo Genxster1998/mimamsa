@@ -1,18 +1,23 @@
 //! Results: the list of them on the left, their tables, charts and the model
 //! with its numbers in the middle, and what there is to know about them on the right.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use egui::{Sense, vec2};
+use mimamsa_data::SortBy;
 use mimamsa_model::Point;
-use mimamsa_report::{Cell, Chart, Mark, Part, Report, Section, Table, Tint};
+use mimamsa_report::{Arrangement, Cell, Chart, Limit, Mark, Part, Report, Section, Sorted, Table, Test, Tint};
 use mimamsa_ui::{self as ui, Cells, GRID_ROW, Grid, GridColumn, GridState, IconRow, Look, Status, space};
 use serde_json::{Value as Json, json};
 
-use super::actions::{ADD_SCORES, ADD_SEGMENTS, Action, BOOTSTRAP, ESTIMATE, EXPORT_RESULTS, MAKE_MODEL, MULTIGROUP, NEW_MODEL, PREDICT, RENAME_RESULTS, action_for, made_by};
+use super::actions::{
+    ADD_SCORES, ADD_SEGMENTS, ARRANGE_TABLE, Action, BOOTSTRAP, COMPARE_RESULTS, ESTIMATE, EXPORT_RESULTS, MAKE_MODEL, MULTIGROUP, NEW_MODEL, PREDICT, RENAME_RESULTS, action_for, made_by,
+};
 use super::canvas::{dots, paint, zoom_bar};
 use super::details::fact;
 use super::moves::View;
+use super::pages::{chip, sorted_by};
 use super::sidebar::heading;
 use super::title;
 use crate::analysis::Analysis;
@@ -46,7 +51,7 @@ enum Line {
 
 pub(super) fn results_icon(set: &ResultSet) -> &'static str {
     match &set.how {
-        how if how.analysis.is_some() || how.procedure.is_some() => made_by(how).icon,
+        how if how.analysis.is_some() || how.procedure.is_some() || !how.compared.is_empty() => made_by(how).icon,
         how if how.bootstrap.is_some() => BOOTSTRAP.icon,
         _ => "chart-column",
     }
@@ -54,6 +59,9 @@ pub(super) fn results_icon(set: &ResultSet) -> &'static str {
 
 /// What people usually do after such a calculation.
 fn next(how: &Calculation) -> Vec<&'static Action> {
+    if !how.compared.is_empty() {
+        return Vec::new();
+    }
     if let Some(procedure) = &how.procedure {
         let others = procedure.offer().map(|o| o.next).unwrap_or_default().iter().filter_map(|name| action_for(name));
         return others.chain(procedure.regression().map(|_| &MAKE_MODEL)).collect();
@@ -103,13 +111,15 @@ impl App {
         let whole = open.and_then(|(id, _)| self.report_of(id).ok());
         let report = open.and_then(|(id, _)| self.shown_report(id).ok());
         let group = self.binder().and_then(|b| b.group);
+        // Side by side are either groups or other results.
+        let comparison = open.and_then(|(id, _)| self.result(id).ok()).is_some_and(|r| !r.how.compared.is_empty());
         let mut lines = vec![Line::Heading { id: "list-results".into(), title: "Calculated".into(), count: document.results.len() }];
         if ui::is_open("list-results", true) {
             // The newest first.
             lines.extend((0..document.results.len()).rev().map(Line::Results));
         }
         if let Some(whole) = whole.as_ref().filter(|w| !w.groups.is_empty()) {
-            lines.push(Line::Heading { id: "list-shown-groups".into(), title: "Groups".into(), count: whole.groups.len() });
+            lines.push(Line::Heading { id: "list-shown-groups".into(), title: if comparison { "Compared" } else { "Groups" }.into(), count: whole.groups.len() });
             if ui::is_open("list-shown-groups", true) {
                 lines.extend(std::iter::once(None).chain((0..whole.groups.len()).map(Some)).map(Line::Group));
             }
@@ -136,7 +146,7 @@ impl App {
                 Line::Results(at) => self.results_row(ui, &document, &document.results[*at]),
                 Line::Group(at) => {
                     let name = at.and_then(|g| whole.as_ref()?.groups.get(g)).map(|g| g.name.as_str());
-                    let (icon, text) = name.map_or(("columns-2", "Side by side"), |name| ("users-round", name));
+                    let (icon, text) = name.map_or(("columns-2", "Side by side"), |name| (if comparison { "chart-column" } else { "users-round" }, name));
                     if ui::icon_row(ui, IconRow { icon, text, selected: *at == group, depth: 1, ..Default::default() }).clicked() {
                         self.ask("open_results", json!({ "group": name }));
                     }
@@ -155,6 +165,8 @@ impl App {
     fn results_row(&mut self, ui: &mut egui::Ui, document: &Document, set: &ResultSet) {
         let open = self.binder().is_some_and(|b| b.result == set.id);
         let row = ui::icon_row(ui, IconRow { icon: results_icon(set), text: &set.name, note: &when::ago(set.when()), selected: open, ..Default::default() });
+        // What these results can be compared with.
+        let front = self.binder().and_then(|b| document.result(b.result)).filter(|r| r.id != set.id && r.how.compared.is_empty() && set.how.compared.is_empty());
         let of = document.model(set.model).map_or_else(|| set.method.clone(), |m| format!("{} of {}", set.method, m.name));
         let row = row.on_hover_text(of);
         if row.clicked() && !open {
@@ -165,7 +177,12 @@ impl App {
                 self.ask("open_results", json!({ "results": set.name }));
             }
             if open {
-                self.menu(ui, &[&RENAME_RESULTS, &EXPORT_RESULTS, &ADD_SCORES]);
+                self.menu(ui, &[&RENAME_RESULTS, &EXPORT_RESULTS, &COMPARE_RESULTS, &ADD_SCORES]);
+            }
+            if let Some(front) = front
+                && ui.button(ui::icons::with(COMPARE_RESULTS.icon, &format!("Compare with {}", front.name))).clicked()
+            {
+                self.ask("compare_results", json!({ "results": [front.name, set.name] }));
             }
             if ui.button(ui::icons::with("trash-2", "Delete")).clicked() {
                 self.ask("delete_results", json!({ "results": [set.name] }));
@@ -217,6 +234,9 @@ impl App {
                 {
                     self.ask("copy_table", json!({ "section": section.title, "table": table.title }));
                 }
+                if table.is_some() && ui::row_icon(ui, ARRANGE_TABLE.icon, "Sort, filter and hide columns").clicked() {
+                    self.press(&ARRANGE_TABLE);
+                }
                 self.decimals(ui);
             });
             let names = section.tables.iter().map(|t| t.title.as_str()).chain((!section.charts.is_empty()).then_some(CHARTS));
@@ -234,16 +254,36 @@ impl App {
             if let Some(limits) = table.and_then(Table::colours) {
                 ui.add(egui::Label::new(ui::hint(limits)).wrap());
             }
+            if let Some(table) = table {
+                self.arrangement(ui, table);
+            }
             ui.add_space(space::XS);
         });
         let digits = usize::from(self.settings.decimals);
         match table {
             Some(table) => {
                 let Some(binder) = self.binder_mut() else { return };
+                let (how, arranged) = binder.arranged_now().map(|a| (a.how.clone(), a.table.clone())).unzip();
+                let (how, whole) = (how.unwrap_or_default(), table);
+                let table = arranged.as_deref().unwrap_or(table);
+                if table.rows.is_empty() && !whole.rows.is_empty() {
+                    ui.add_space(space::XL);
+                    ui.vertical_centered(|ui| {
+                        ui.label("No rows match the filter.");
+                        ui.add_space(space::S);
+                        if ui.button("Show all rows").clicked() {
+                            self.ask("arrange_table", json!({ "containing": "", "limits": [] }));
+                        }
+                    });
+                    return;
+                }
                 let mut state = std::mem::take(&mut binder.grid);
-                let copied = show_table(ui, table, digits, &mut state);
+                let (copied, asked) = show_table(ui, table, &how, digits, &mut state);
                 if let Some(binder) = self.binder_mut() {
                     binder.grid = state;
+                }
+                if let Some(change) = asked {
+                    self.ask("arrange_table", change);
                 }
                 if let Some(part) = copied
                     && let Err(problem) = self.clipboard.put(table.copied(&part, digits))
@@ -253,6 +293,36 @@ impl App {
             }
             None => show_charts(ui, section, digits),
         }
+    }
+
+    /// How the table is sorted and filtered, and which columns are hidden. A press undoes each.
+    fn arrangement(&mut self, ui: &mut egui::Ui, table: &Table) {
+        let Some((how, left)) = self.binder().and_then(|b| b.arranged_now()).map(|a| (a.how.clone(), a.table.rows.len())) else { return };
+        ui::flow(ui, "arrangement", |bar| {
+            let mut undo = |icon: &str, text: &str, tip: &str, change: Json| {
+                if bar.piece(|ui| chip(ui, icon, text, &format!("{tip}. Press to undo that."))).clicked() {
+                    self.ask("arrange_table", change);
+                }
+            };
+            for (i, by) in how.sort_by.iter().enumerate() {
+                let (arrow, order) = if by.descending { ("arrow-down", "highest first") } else { ("arrow-up", "lowest first") };
+                undo(arrow, &by.column, &format!("Sorted by {}, {order}", by.column), json!({ "sort_by": without(&how.sort_by, i) }));
+            }
+            if !how.containing.is_empty() {
+                undo("search", &how.containing, &format!("Only rows that contain {}", how.containing), json!({ "containing": "" }));
+            }
+            for (i, limit) in how.limits.iter().enumerate() {
+                let words = limit.in_words();
+                undo("funnel", &words, &format!("Only rows with {words}"), json!({ "limits": without(&how.limits, i) }));
+            }
+            if !how.hidden_columns.is_empty() {
+                let text = format!("{} hidden", mimamsa_data::count(how.hidden_columns.len(), "column", "columns"));
+                undo("eye-off", &text, &format!("Without {}", how.hidden_columns.join(", ")), json!({ "hidden_columns": [] }));
+            }
+            if how.is_filter() {
+                bar.piece(|ui| ui.label(ui::hint(format!("{left} of {}", mimamsa_data::count(table.rows.len(), "row", "rows")))));
+            }
+        });
     }
 
     /// The model with its numbers.
@@ -372,6 +442,7 @@ impl App {
         }
         self.large(ui, &EXPORT_RESULTS);
         match set.how.procedure.as_ref().and_then(|p| p.offer().ok()) {
+            None if !set.how.compared.is_empty() => {}
             None => self.large(ui, &ADD_SCORES),
             Some(offer) if offer.adds.is_empty() => {}
             Some(offer) => self.large_as(ui, &ADD_SCORES, offer.adds),
@@ -398,6 +469,10 @@ fn choose_mark(ui: &mut egui::Ui, name: &str, marks: &[Mark], now: Option<usize>
     next
 }
 
+fn without<T: Clone>(all: &[T], at: usize) -> Vec<T> {
+    all.iter().enumerate().filter(|(i, _)| *i != at).map(|(_, one)| one.clone()).collect()
+}
+
 /// What a page is called below the title of its section.
 fn page_name(section: &str, table: &str) -> String {
     // "Standardized path coefficients" below "Path coefficients" are the standardized ones.
@@ -419,8 +494,8 @@ fn page_name(section: &str, table: &str) -> String {
     }
 }
 
-/// The table, and which part of it is to be copied.
-fn show_table(ui: &mut egui::Ui, table: &Table, digits: usize, state: &mut GridState) -> Option<Part> {
+/// The table, which part of it is to be copied, and how it is to be arranged from now on.
+fn show_table(ui: &mut egui::Ui, table: &Table, how: &Arrangement, digits: usize, state: &mut GridState) -> (Option<Part>, Option<Json>) {
     let font = egui::FontId::proportional(ui::size::BODY);
     let wide = |ui: &egui::Ui, texts: &mut dyn Iterator<Item = &str>| {
         // The longest one is the widest, or nearly so.
@@ -428,7 +503,18 @@ fn show_table(ui: &mut egui::Ui, table: &Table, digits: usize, state: &mut GridS
         let width = ui.painter().layout_no_wrap(longest.into(), font.clone(), egui::Color32::WHITE).size().x;
         (width + 3.0 * space::M).clamp(*NAMES.start(), *NAMES.end())
     };
-    let mut columns = vec![GridColumn { title: table.of.clone(), width: wide(ui, &mut table.rows.iter().map(|r| r.name.as_str())), ..Default::default() }];
+    // What is sorted by a title, and what a press on it does.
+    let sorted = |title: &str| how.sort_by.iter().find(|s| s.column == title).map(|s| s.descending);
+    let press = |title: &str| {
+        let next = match sorted(title) {
+            None => "lowest first",
+            Some(false) => "highest first",
+            Some(true) => "not any more",
+        };
+        format!("Sort by {title}: {next}")
+    };
+    let names = wide(ui, &mut table.rows.iter().map(|r| r.name.as_str()));
+    let mut columns = vec![GridColumn { title: table.of.clone(), width: names, sorted: sorted(&table.of), press: press(&table.of), ..Default::default() }];
     for (at, column) in table.columns.iter().enumerate() {
         let mut texts = table.rows.iter().filter_map(|r| match r.cells.get(at) {
             Some(Some(Cell::Text(text))) => Some(text.as_str()),
@@ -442,7 +528,8 @@ fn show_table(ui: &mut egui::Ui, table: &Table, digits: usize, state: &mut GridS
             let longest = table.rows.iter().filter_map(|r| r.cells.get(at)).map(|cell| column.show(cell, digits).len()).max().unwrap_or(0);
             (longest as f32 * DIGIT + space::L).max(NUMBERS)
         };
-        columns.push(GridColumn { title: column.title.clone(), width, right: !text, about: column.rule.map(|r| r.meaning()).unwrap_or_default(), ..Default::default() });
+        let about = column.rule.map(|r| r.meaning()).unwrap_or_default();
+        columns.push(GridColumn { title: column.title.clone(), width, right: !text, sorted: sorted(&column.title), press: press(&column.title), about });
     }
     let (good, bad) = (ui::good(ui), ui::error(ui));
     let part = |(high, wide): &Cells, titled: bool| Part { rows: *high.start()..high.end() + 1, columns: *wide.start()..wide.end() + 1, titled };
@@ -462,7 +549,29 @@ fn show_table(ui: &mut egui::Ui, table: &Table, digits: usize, state: &mut GridS
             chosen = Some(table.all());
         }
     };
-    let shown = Grid::new(&table.title, table.rows.len(), &columns).frozen(1).two_lines().cell_menu(menu).show(ui, state, |row, column, cell| {
+    let asked = RefCell::new(None);
+    let title_menu = |ui: &mut egui::Ui, at: usize| {
+        let Some(title) = columns.get(at).map(|c| &c.title) else { return };
+        let mut offer = |icon: &str, text: &str, change: Json| {
+            if ui.button(ui::icons::with(icon, text)).clicked() {
+                *asked.borrow_mut() = Some(change);
+            }
+        };
+        offer("arrow-up", "Lowest first", json!({ "sort_by": [{ "column": title }] }));
+        offer("arrow-down", "Highest first", json!({ "sort_by": [{ "column": title, "descending": true }] }));
+        let Some(column) = at.checked_sub(1).and_then(|c| table.columns.get(c)) else { return };
+        if column.rule.is_some() {
+            for (icon, text, test) in [("circle-check", "Only what is green", Test::Good), ("circle-alert", "Only what is red", Test::Bad)] {
+                let limits = how.limits.iter().filter(|l| l.column != *title).cloned().chain([Limit { column: title.clone(), test, value: None }]);
+                offer(icon, text, json!({ "limits": limits.collect::<Vec<_>>() }));
+            }
+        }
+        if table.columns.len() > 1 {
+            let hidden: Vec<&String> = how.hidden_columns.iter().chain([title]).collect();
+            offer("eye-off", "Hide this column", json!({ "hidden_columns": hidden }));
+        }
+    };
+    let shown = Grid::new(&table.title, table.rows.len(), &columns).frozen(1).two_lines().title_menu(title_menu).cell_menu(menu).show(ui, state, |row, column, cell| {
         let Some(row) = table.rows.get(row) else { return };
         let Some(at) = column.checked_sub(1) else { return cell.set(&row.name, Look::Plain) };
         let (Some(column), Some(value)) = (table.columns.get(at), row.cells.get(at)) else { return };
@@ -471,7 +580,13 @@ fn show_table(ui: &mut egui::Ui, table: &Table, digits: usize, state: &mut GridS
     });
     // All of it is pasted as a table of its own, a part often into another one.
     let all = table.all();
-    chosen.or_else(|| shown.copy.map(|cells| part(&cells, false)).map(|p| if (&p.rows, &p.columns) == (&all.rows, &all.columns) { all } else { p }))
+    let copied = chosen.or_else(|| shown.copy.map(|cells| part(&cells, false)).map(|p| if (&p.rows, &p.columns) == (&all.rows, &all.columns) { all } else { p }));
+    let pressed = shown.title.and_then(|(at, keys)| Some((&columns.get(at)?.title, keys.shift))).map(|(title, more)| {
+        let now = how.sort_by.iter().map(|s| SortBy { variable: s.column.clone(), descending: s.descending }).collect();
+        let next = sorted_by(now, title, more).into_iter().map(|s| Sorted { column: s.variable, descending: s.descending });
+        json!({ "sort_by": next.collect::<Vec<_>>() })
+    });
+    (copied, asked.into_inner().or(pressed))
 }
 
 fn show_charts(ui: &mut egui::Ui, section: &Section, digits: usize) {

@@ -74,6 +74,8 @@ pub enum Dialog {
     AddSegments,
     RenameResults,
     ExportResults,
+    ArrangeTable,
+    CompareResults,
     SummarizeVariables,
     TabulateValues,
     CrossTabulate,
@@ -540,9 +542,9 @@ impl App {
             self.chosen_model(&None)?;
         } else if !dialog.calculates().is_empty() || dialog == Dialog::MakeTwoStages {
             self.to_calculate(&None)?;
-        } else if matches!(dialog, Dialog::RenameResults | Dialog::ExportResults | Dialog::AddSegments | Dialog::MakeModelOfRegression) {
+        } else if matches!(dialog, Dialog::RenameResults | Dialog::ExportResults | Dialog::ArrangeTable | Dialog::AddSegments | Dialog::MakeModelOfRegression) {
             self.chosen_result(&None)?;
-        } else if matches!(dialog, Dialog::RenameProject | Dialog::DeleteProject | Dialog::NewModel) {
+        } else if matches!(dialog, Dialog::RenameProject | Dialog::DeleteProject | Dialog::NewModel | Dialog::CompareResults) {
             self.project_mut()?;
         }
         if !self.dialogs.contains(&dialog) {

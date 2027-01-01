@@ -50,6 +50,8 @@ pub(crate) enum Needs {
     Results,
     /// Results with a table in front.
     Table,
+    /// Two results or more.
+    SeveralResults,
     /// Results with segments.
     Segments,
     /// Results of a linear regression.
@@ -318,8 +320,14 @@ pub(crate) fn action_for(command: &str) -> Option<&'static Action> {
     ANALYZE.opens.iter().copied().flatten().copied().find(|a| a.title == title)
 }
 
+/// Why there is nothing to compare.
+pub(crate) const LACKS_RESULTS: &str = "Calculate something else first, such as another model. Then there are results to compare.";
+
 /// What made these results, to do it again.
 pub(crate) fn made_by(how: &Calculation) -> &'static Action {
+    if !how.compared.is_empty() {
+        return &COMPARE_RESULTS;
+    }
     if let Some(procedure) = &how.procedure {
         return action_for(&procedure.name).unwrap_or(&ANALYZE);
     }
@@ -352,6 +360,23 @@ pub(crate) const ADD_SCORES: Action = Action {
     ..PLAIN
 };
 const COPY_TABLE: Action = Action { icon: "copy", title: "Copy the table", also: "clipboard word excel paste results", needs: Needs::Table, runs: |_| ("copy_table", json!({})), ..PLAIN };
+pub(crate) const ARRANGE_TABLE: Action = Action {
+    icon: "list-filter",
+    title: "Arrange the table",
+    also: "sort filter hide columns rows order results significant",
+    needs: Needs::Table,
+    runs: |_| dialog("arrange_table"),
+    on: Some(|app| app.binder().is_some_and(|b| b.arranged_now().is_some())),
+    ..PLAIN
+};
+pub(crate) const COMPARE_RESULTS: Action = Action {
+    icon: "columns-2",
+    title: "Compare results",
+    also: "side by side difference two models calculations before after",
+    needs: Needs::SeveralResults,
+    runs: |_| dialog("compare_results"),
+    ..PLAIN
+};
 const FEWER_DECIMALS: Action = Action {
     icon: "decimals-arrow-left",
     title: "Fewer decimals",
@@ -420,7 +445,8 @@ pub(crate) const MODEL_TOOLBAR: &[&[&Action]] = &[
 ];
 
 /// While results are in front.
-pub(crate) const RESULTS_TOOLBAR: &[&[&Action]] = &[&[&NEW_MODEL, &IMPORT, &EXPORT_RESULTS], &[&UNDO, &REDO], &[&ESTIMATE, &BOOTSTRAP, &MORE, &ANALYZE], &[&ADD_SCORES, &ADD_SEGMENTS]];
+pub(crate) const RESULTS_TOOLBAR: &[&[&Action]] =
+    &[&[&NEW_MODEL, &IMPORT, &EXPORT_RESULTS], &[&UNDO, &REDO], &[&ESTIMATE, &BOOTSTRAP, &MORE, &ANALYZE], &[&COMPARE_RESULTS, &ADD_SCORES, &ADD_SEGMENTS]];
 #[cfg(any(test, target_os = "macos"))]
 const LINE_UP: Action = Action { icon: "align-start-vertical", title: "Line up", needs: Needs::Several, opens: &[&[&LEFTS, &CENTERS, &RIGHTS, &TOPS, &MIDDLES, &BOTTOMS], &[&ACROSS, &DOWN]], ..PLAIN };
 pub(crate) const ALIGNMENTS: &[&Action] = &[&LEFTS, &CENTERS, &RIGHTS, &TOPS, &MIDDLES, &BOTTOMS, &ACROSS, &DOWN];
@@ -446,7 +472,7 @@ pub(crate) const MENUS: &[(&str, &[&[&Action]])] = &[
     ),
     ("Calculate", &[&[&ESTIMATE, &BOOTSTRAP], &[&PREDICT, &COMPARE_MODELS], &[&PERMUTE, &INVARIANCE, &MULTIGROUP], &[&IMPORTANCE], &[&FIMIX, &POS], &[&PROCESS], &[&TETRADS, &COMPONENTS, &BLINDFOLD]]),
     ("Analyze", ANALYZE.opens),
-    ("Results", &[&[&COPY_TABLE], &[&FEWER_DECIMALS, &MORE_DECIMALS], &[&ADD_SCORES, &ADD_SEGMENTS, &MAKE_MODEL], &[&RENAME_RESULTS]]),
+    ("Results", &[&[&COPY_TABLE, &ARRANGE_TABLE], &[&FEWER_DECIMALS, &MORE_DECIMALS], &[&COMPARE_RESULTS], &[&ADD_SCORES, &ADD_SEGMENTS, &MAKE_MODEL], &[&RENAME_RESULTS]]),
 ];
 
 /// Everything that can be searched for, the most usual first.
@@ -528,7 +554,9 @@ pub(crate) const ALL: &[&Action] = &[
     &ADD_SCORES,
     &ADD_SEGMENTS,
     &MAKE_MODEL,
+    &COMPARE_RESULTS,
     &COPY_TABLE,
+    &ARRANGE_TABLE,
     &FEWER_DECIMALS,
     &MORE_DECIMALS,
     &CLOSE_TAB,
@@ -650,6 +678,7 @@ impl App {
             })
         };
         let all_groups = || self.binder().is_some_and(|b| b.group.is_none() && self.result(b.result).is_ok_and(|r| !r.how.groups.is_empty()));
+        let comparison = || self.binder().and_then(|b| self.result(b.result).ok()).is_some_and(|r| !r.how.compared.is_empty());
         let nothing_to_add = || method().is_some_and(|o| o.adds.is_empty());
         match action.needs {
             Needs::Undo if steps().0.is_none() => Some("There is nothing to undo."),
@@ -660,6 +689,8 @@ impl App {
             Needs::Results | Needs::Table | Needs::Segments | Needs::Scores | Needs::Regression if self.binder().is_none() => Some("Open some results first."),
             Needs::Table if !table() => Some("Turn to a table first."),
             Needs::Regression if !regression() => Some(crate::stages::NO_REGRESSION),
+            Needs::SeveralResults if self.project.as_ref().is_none_or(|p| p.document.results.iter().filter(|r| r.how.compared.is_empty()).count() < 2) => Some(LACKS_RESULTS),
+            Needs::Scores if comparison() => Some(crate::results::COMPARISON),
             Needs::Scores if nothing_to_add() => Some(crate::procedures::NOTHING_TO_ADD),
             Needs::Scores if all_groups() => Some("Turn to one of the groups first."),
             Needs::Rows if self.to_analyze(&None).is_err() => Some("Open some data with rows of answers first."),

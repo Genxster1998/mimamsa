@@ -1,11 +1,13 @@
 //! Results: calculating them, and how those that are open are looked at.
 
+use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use mimamsa_data::{Column, Condition, Data, Matrix, Progress, Rows, Scale, Variable, matching};
 use mimamsa_model::{Kind, Model, Point};
-use mimamsa_report::{About, Chosen, Grouped, Report, bootstrap_report, cb_bootstrap_report, cbsem_report, pls_report, side_by_side};
+use mimamsa_report::{About, Arrangement, Chosen, Grouped, Report, Table, bootstrap_report, cb_bootstrap_report, cbsem_report, compared, pls_report, side_by_side};
 use mimamsa_stats::{Layout, Plan, Pls, Sample, Scheme, Units, bootstrap, bootstrap_cb, estimate, estimate_cb, explained_by, factor_scores, fit, mean_scores, scores};
 use mimamsa_ui::GridState;
 use serde::Serialize;
@@ -27,6 +29,21 @@ pub const CHARTS: &str = "Charts";
 /// More decimals than this aren't shown.
 pub const DECIMALS: u8 = 8;
 
+/// Why nothing about rows can be taken from a comparison.
+pub const COMPARISON: &str = "These are other results side by side. Open one of them by itself first.";
+/// More results than this can't be read side by side.
+const MOST_COMPARED: usize = 8;
+
+/// Which table of results: of which group, if it isn't of all of them side by
+/// side, in which section, and which of its tables. All by their places.
+pub type TablePlace = (Option<usize>, usize, usize);
+
+/// A table as someone wants to see it.
+pub struct Arranged {
+    pub how: Arrangement,
+    pub table: Arc<Table>,
+}
+
 /// Results that are open.
 pub struct Binder {
     pub result: u64,
@@ -43,12 +60,14 @@ pub struct Binder {
     pub fit: bool,
     pub zoom: f32,
     pub centre: Point,
+    /// The tables that someone sorted, filtered or hid columns of.
+    pub arranged: HashMap<TablePlace, Arranged>,
     pub(crate) grid: GridState,
 }
 
 impl Binder {
     fn new(result: u64) -> Self {
-        Self { result, group: None, section: None, page: 0, chosen: Chosen::FIRST, fit: true, zoom: 1.0, centre: Point::default(), grid: GridState::default() }
+        Self { result, group: None, section: None, page: 0, chosen: Chosen::FIRST, fit: true, zoom: 1.0, centre: Point::default(), arranged: HashMap::new(), grid: GridState::default() }
     }
 
     /// Turns to another page.
@@ -58,6 +77,47 @@ impl Binder {
             self.grid = GridState::default();
         }
     }
+
+    /// The table that is shown, unless it is the model or a chart.
+    pub(crate) fn place(&self) -> Option<TablePlace> {
+        Some((self.group, self.section?, self.page))
+    }
+
+    /// How the table that is shown is arranged, if it is.
+    pub(crate) fn arranged_now(&self) -> Option<&Arranged> {
+        self.arranged.get(&self.place()?)
+    }
+
+    /// Arranges a table of these results. It has to fit.
+    pub(crate) fn arrange(&mut self, place: TablePlace, table: &Table, how: Arrangement) {
+        if self.place() == Some(place) {
+            // Other cells stand where the selected ones were.
+            self.grid.select_none();
+            if self.arranged.get(&place).is_some_and(|a| a.how.hidden_columns == how.hidden_columns) {
+                self.grid.to_top();
+            }
+        }
+        if how.is_none() {
+            self.arranged.remove(&place);
+        } else {
+            self.arranged.insert(place, Arranged { table: Arc::new(table.arranged(&how)), how });
+        }
+    }
+}
+
+/// A report as its tables are arranged in the window.
+fn as_arranged(report: &Report, arranged: &HashMap<TablePlace, Arranged>) -> Report {
+    let mut report = report.clone();
+    for ((group, section, page), one) in arranged {
+        let of = match group {
+            None => Some(&mut report),
+            Some(g) => report.groups.get_mut(*g).map(|g| Arc::make_mut(&mut g.report)),
+        };
+        if let Some(table) = of.and_then(|r| r.sections.get_mut(*section)).and_then(|s| s.tables.get_mut(*page)) {
+            *table = Table::clone(&one.table);
+        }
+    }
+    report
 }
 
 /// What a model is calculated from.
@@ -154,9 +214,25 @@ impl App {
         let page = if section.is_some() { binder.page } else { 0 };
         // Side by side, tables are wider, and a page may be a chart there.
         let pages = section.and_then(|s| after.sections.get(s)).map_or(0, |s| s.tables.len() + usize::from(!s.charts.is_empty()));
+        // All of them side by side have no model to show.
+        let section = section.or((!after.has_picture()).then_some(0));
         binder.turn(section, if page < pages { page } else { 0 });
-        binder.group = group;
+        self.turn_to_place(id, group)
+    }
+
+    /// Turns to one of several groups by its place, or to all of them.
+    pub(crate) fn turn_to_place(&mut self, id: u64, group: Option<usize>) -> Result<(), String> {
+        let binder = self.binder_for(id)?;
+        if binder.group != group {
+            (binder.group, binder.grid) = (group, GridState::default());
+        }
         Ok(())
+    }
+
+    /// Results as the window has arranged their tables, or as they are.
+    pub(crate) fn arranged_report(&self, id: u64, report: Arc<Report>) -> Arc<Report> {
+        let binder = self.binders.iter().find(|b| b.result == id).filter(|b| !b.arranged.is_empty());
+        binder.map_or_else(|| report.clone(), |b| Arc::new(as_arranged(&report, &b.arranged)))
     }
 
     /// The results in front.
@@ -210,6 +286,7 @@ impl App {
         // Who calculates again wants to see the same part as before.
         let method = self.result(id)?.method.clone();
         let before = self.binder().filter(|s| self.result(s.result).is_ok_and(|r| r.method == method)).map(|s| (s.section, s.page, s.chosen, s.group));
+        let arranged: Vec<(TablePlace, Arrangement)> = self.binder().filter(|_| before.is_some()).map(|b| b.arranged.iter().map(|(at, a)| (*at, a.how.clone())).collect()).unwrap_or_default();
         let new = !self.binders.iter().any(|s| s.result == id);
         let report = self.report_of(id)?;
         let groups = report.groups.len();
@@ -221,6 +298,7 @@ impl App {
         let how = &self.result(id)?.how;
         let first = how.analysis.as_ref().map(|a| if matches!(a, Analysis::Importance { .. }) { report.sections.first().map_or(0, |s| s.tables.len()) } else { 0 });
         let first = first.or(how.procedure.as_ref().map(|_| 0));
+        let all = report.clone();
         let binder = self.binder_for(id)?;
         if let Some(page) = first.filter(|_| new) {
             (binder.section, binder.page) = (Some(0), page);
@@ -231,6 +309,18 @@ impl App {
                 (binder.section, binder.page) = (section, page);
             }
             (binder.chosen, binder.group) = (chosen, same);
+        }
+        let of = |group: Option<usize>| group.map_or(Some(&*all), |g| all.groups.get(g).map(|g| &*g.report));
+        if binder.section.is_none() && of(binder.group).is_some_and(|r| !r.has_picture()) {
+            binder.section = Some(0);
+        }
+        // And to see it in the same way, as far as it has the same columns.
+        for (place, how) in arranged.into_iter().filter(|_| new) {
+            if let Some(table) = of(place.0).and_then(|r| r.sections.get(place.1)?.tables.get(place.2))
+                && let Ok(how) = how.fitted(table)
+            {
+                binder.arrange(place, table, how);
+            }
         }
         self.front = Some(Front::Results(id));
         if matches!(self.settings.view, View::Data | View::Models) {
@@ -297,23 +387,74 @@ impl App {
             progress.check()?;
             Ok((files.save_report(&report)?, report))
         };
-        let begun = std::time::Instant::now();
+        let begun = Instant::now();
         self.start(title, size, work, move |app, (file, report)| {
-            let project = app.project_in(&folder)?;
-            // The very same again only brings up what is there.
-            let same: Vec<u64> = project.document.results.iter().filter(|r| asked.is_none() && r.model == model && r.how == how).map(|r| r.id).collect();
-            for old in same {
-                if project.report(old).is_ok_and(|r| *r == report) {
-                    app.took.insert(old, begun.elapsed());
-                    app.show_result(old)?;
-                    return done(app, old);
-                }
+            let id = app.keep_results(&folder, asked.as_deref(), (model, data), how, file, &report, begun.elapsed())?;
+            done(app, id)
+        })
+    }
+
+    /// Adds what was calculated to the project and shows it. The very same again
+    /// only brings up what is there.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn keep_results(&mut self, folder: &Path, asked: Option<&str>, (model, data): (u64, u64), how: Calculation, file: u64, report: &Report, took: Duration) -> Result<u64, String> {
+        let project = self.project_in(folder)?;
+        let same: Vec<u64> = project.document.results.iter().filter(|r| asked.is_none() && r.model == model && r.data == data && r.how == how).map(|r| r.id).collect();
+        let id = match same.into_iter().find(|old| project.report(*old).is_ok_and(|r| *r == *report)) {
+            Some(old) => old,
+            None => {
+                let made = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                let set = ResultSet { id: 0, name: String::new(), file, method: report.method.clone(), model, data, made, how };
+                project.add_results(asked, &report.name(), set)?
             }
-            let made = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            let set = ResultSet { id: 0, name: String::new(), file, method: report.method.clone(), model, data, made, how };
-            let id = project.add_results(asked.as_deref(), &report.name(), set)?;
-            app.took.insert(id, begun.elapsed());
-            app.show_result(id)?;
+        };
+        self.took.insert(id, took);
+        self.show_result(id)?;
+        Ok(id)
+    }
+
+    /// Puts results that are there side by side, and keeps that as results, too.
+    pub(crate) fn compare_results<O: Serialize + 'static>(&mut self, of: Vec<u64>, name: Option<String>, done: fn(&mut App, u64) -> Result<O, String>) -> Result<Later<O>, String> {
+        if of.len() < 2 {
+            return Err("Choose two or more results to compare.".into());
+        }
+        let mut found: Vec<Grouped> = Vec::new();
+        for (i, id) in of.iter().enumerate() {
+            let set = self.result(*id)?;
+            let name = set.name.clone();
+            if of[..i].contains(id) {
+                return Err(format!("{name} is there twice. Choose each of them once."));
+            }
+            if !set.how.compared.is_empty() {
+                return Err(format!("{name} is a comparison itself. Choose the results that it compares."));
+            }
+            let report = self.report_of(*id)?;
+            if report.groups.is_empty() {
+                found.push(Grouped { name, report });
+            } else {
+                found.extend(report.groups.iter().map(|g| Grouped { name: format!("{name}: {}", g.name), report: g.report.clone() }));
+            }
+        }
+        if found.len() > MOST_COMPARED {
+            return Err(format!("{} results, counting each group, are too many to read side by side. Choose up to {MOST_COMPARED}.", found.len()));
+        }
+        let project = self.project_mut()?;
+        let (files, folder) = (project.files(), project.folder().to_path_buf());
+        let asked = name.filter(|n| !n.trim().is_empty());
+        if let Some(name) = &asked {
+            project.document.new_result_name(Some(name), "")?;
+        }
+        let work = move |progress: &Progress| {
+            let report = compared(found);
+            progress.check()?;
+            if report.sections.iter().all(|s| s.title == "Settings") {
+                return Err("These results have no tables in common. Compare results of similar methods.".into());
+            }
+            Ok((files.save_report(&report)?, report))
+        };
+        let begun = Instant::now();
+        self.start("Comparing results", usize::MAX, work, move |app, (file, report)| {
+            let id = app.keep_results(&folder, asked.as_deref(), (0, 0), Calculation { compared: of, ..Calculation::default() }, file, &report, begun.elapsed())?;
             done(app, id)
         })
     }
@@ -373,6 +514,9 @@ impl App {
     /// Of several groups it is the one that is named, or else shown.
     pub(crate) fn add_scores<O: Serialize + 'static>(&mut self, result: u64, group: Option<String>, done: fn(Vec<Variable>) -> O) -> Result<Later<O>, String> {
         let mut set = self.result(result)?.clone();
+        if !set.how.compared.is_empty() {
+            return Err(COMPARISON.into());
+        }
         let whole = self.report_of(result)?;
         let shown = self.binders.iter().find(|b| b.result == result).and_then(|b| b.group);
         let group = group.map(|name| group_in(&whole, &name)).transpose()?.or(shown);
