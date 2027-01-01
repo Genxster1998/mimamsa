@@ -2,7 +2,7 @@
 //! needs a window.
 
 use egui::{Pos2, vec2};
-use mimamsa_model::{Covariance, Ends, Model, Moderation, One, Parts, Place, Places, Point, Rect, along, distance};
+use mimamsa_model::{Constraint, Covariance, ERROR, Ends, ErrorCovariance, Kind, Model, Moderation, One, Param, Parts, Place, Places, Point, Rect, along, distance};
 use serde_json::{Value, json};
 
 /// What the window shows of the canvas.
@@ -67,6 +67,7 @@ pub(super) enum Hit {
     Bend(Ends, usize),
     Moderation(Moderation),
     Covariance(Covariance),
+    ErrorCovariance(ErrorCovariance),
     Note(usize),
 }
 
@@ -87,6 +88,7 @@ impl Hit {
             Self::Path(p) | Self::Bend(p, _) => parts.paths.contains(p),
             Self::Moderation(m) => parts.moderations.contains(m),
             Self::Covariance(c) => parts.covariances.contains(c),
+            Self::ErrorCovariance(c) => parts.error_covariances.contains(c),
             Self::Note(n) => parts.notes.contains(n),
         }
     }
@@ -105,6 +107,7 @@ impl Hit {
             Self::Path(p) | Self::Bend(p, _) => flip(&mut parts.paths, p),
             Self::Moderation(m) => flip(&mut parts.moderations, m),
             Self::Covariance(c) => flip(&mut parts.covariances, c),
+            Self::ErrorCovariance(c) => flip(&mut parts.error_covariances, c),
             Self::Note(n) => flip(&mut parts.notes, n),
         }
     }
@@ -128,10 +131,12 @@ pub(super) fn hit(m: &Model, places: &Places, picked: &Parts, at: Point, near: f
         return Some(Hit::Note(n + 1));
     }
     for (c, place) in m.constructs.iter().zip(&places.constructs).rev() {
-        if let Some(i) = place.boxes.iter().position(|b| b.has(at)) {
+        // An error is a part of what it is the error of.
+        let on = |e: &Point| (*e - at).length() <= ERROR + near * 0.5;
+        if let Some(i) = place.boxes.iter().position(|b| b.has(at)).or_else(|| place.errors.iter().position(on)) {
             return Some(Hit::Indicator(One { construct: c.name.clone(), indicator: c.indicators[i].name.clone() }));
         }
-        if place.has(at, 0.0) {
+        if place.has(at, 0.0) || place.rest.as_ref().is_some_and(on) {
             return Some(Hit::Construct(c.name.clone()));
         }
     }
@@ -145,7 +150,56 @@ pub(super) fn hit(m: &Model, places: &Places, picked: &Parts, at: Point, near: f
     if let Some(n) = nearest(&mut places.moderations.iter().map(|(_, l)| l)) {
         return Some(Hit::Moderation(m.moderations[n].clone()));
     }
-    nearest(&mut places.covariances.iter()).map(|n| Hit::Covariance(m.covariances[n].clone()))
+    if let Some(n) = nearest(&mut places.covariances.iter()) {
+        return Some(Hit::Covariance(m.covariances[n].clone()));
+    }
+    nearest(&mut places.error_covariances.iter()).map(|n| Hit::ErrorCovariance(m.error_covariances[n].clone()))
+}
+
+/// The numbers that CB-SEM estimates for these parts. None for constructs, as
+/// they have several.
+pub(super) fn numbers_of(parts: &Parts) -> Vec<Param> {
+    let paths = parts.paths.iter().map(|p| Param::Path { from: p.from.clone(), to: p.to.clone() });
+    let loadings = parts.indicators.iter().map(|i| Param::Loading { construct: i.construct.clone(), indicator: i.indicator.clone() });
+    let covariances = parts.covariances.iter().map(|c| Param::Covariance { a: c.a.clone(), b: c.b.clone() });
+    let errors = parts.error_covariances.iter().map(|c| Param::ErrorCovariance { a: c.a.clone(), b: c.b.clone() });
+    paths.chain(loadings).chain(covariances).chain(errors).collect()
+}
+
+/// A label that no number of the model has yet.
+pub(super) fn new_label(m: &Model) -> String {
+    let taken = |l: &String| m.constraints.iter().any(|c| c.label.as_ref() == Some(l));
+    ('a'..='z').map(String::from).chain((1..).map(|n| format!("a{n}"))).find(|l| !taken(l)).unwrap_or_default()
+}
+
+/// What `constrain_model` needs to estimate these parts as equal. Nothing if
+/// they already are, or if there is only one.
+pub(super) fn equal(m: &Model, parts: &Parts) -> Option<Value> {
+    let all = numbers_of(parts);
+    if m.kind != Kind::CbSem || all.len() < 2 || all.len() < parts.len() {
+        return None;
+    }
+    let label = |of: &Param| m.constraint(of).and_then(|c| c.label.clone());
+    let first = label(&all[0]);
+    if first.is_some() && all.iter().all(|of| label(of) == first) {
+        return None;
+    }
+    let shared = all.iter().find_map(label).unwrap_or_else(|| new_label(m));
+    let start = |of: &Param| m.constraint(of).and_then(|c| c.start);
+    let constraints: Vec<Constraint> = all.into_iter().map(|of| Constraint { start: start(&of), of, fixed: None, label: Some(shared.clone()) }).collect();
+    Some(json!({ "constraints": constraints }))
+}
+
+/// The pairs among these indicators whose errors don't covary yet.
+pub(super) fn apart(m: &Model, parts: &Parts) -> Vec<ErrorCovariance> {
+    if m.kind != Kind::CbSem || parts.len() > parts.indicators.len() {
+        return Vec::new();
+    }
+    let mut names: Vec<&String> = parts.indicators.iter().map(|i| &i.indicator).collect();
+    names.sort();
+    names.dedup();
+    let pairs = names.iter().enumerate().flat_map(|(n, a)| names[n + 1..].iter().map(move |b| ErrorCovariance { a: (*a).clone(), b: (*b).clone() }));
+    pairs.filter(|p| !m.error_covariances.iter().any(|c| c.is_of(&p.a, &p.b))).collect()
 }
 
 /// What a frame that is drawn around things selects.
@@ -155,8 +209,9 @@ pub(super) fn inside(m: &Model, places: &Places, frame: Rect) -> Parts {
     parts.notes = places.notes.iter().enumerate().filter(|(_, r)| r.meets(frame)).map(|(n, _)| n + 1).collect();
     if parts.constructs.is_empty() {
         for (c, place) in m.constructs.iter().zip(&places.constructs) {
-            let some = c.indicators.iter().zip(&place.boxes).filter(|(_, b)| b.meets(frame));
-            parts.indicators.extend(some.map(|(i, _)| One { construct: c.name.clone(), indicator: i.name.clone() }));
+            let error = |i: usize| place.errors.get(i).is_some_and(|e| Rect::around(*e, Point::new(ERROR, ERROR)).meets(frame));
+            let some = c.indicators.iter().zip(&place.boxes).enumerate().filter(|(i, (_, b))| b.meets(frame) || error(*i));
+            parts.indicators.extend(some.map(|(_, (i, _))| One { construct: c.name.clone(), indicator: i.name.clone() }));
         }
     }
     parts
@@ -177,7 +232,7 @@ pub(super) fn moved(m: &Model, parts: &Parts, by: Point) -> Model {
         let Ok(at) = m.find(&one.construct) else { continue };
         let c = &m.constructs[at];
         let Some(i) = c.indicators.iter().position(|i| i.name == one.indicator) else { continue };
-        if let Some(place) = Place::of(c).boxes.get(i) {
+        if let Some(place) = Place::of(c, m.kind == Kind::CbSem).boxes.get(i) {
             new.constructs[at].indicators[i].at = Some((place.centre() + by - c.at).rounded());
         }
     }
@@ -280,7 +335,7 @@ pub(super) fn middle(m: &Model, places: &Places, path: usize) -> Point {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mimamsa_model::{Kind, Note};
+    use mimamsa_model::Note;
 
     /// Three constructs in a row, with 200 between them.
     fn model() -> Model {
@@ -338,6 +393,40 @@ mod tests {
         assert!(path.is_in(&parts));
         path.flip(&mut parts);
         assert!(parts.is_empty());
+    }
+
+    #[test]
+    fn errors_belong_to_what_they_are_of() {
+        let mut m = model();
+        m.covary_errors("A1", "B2").unwrap();
+        let places = m.places();
+        let (e, rest) = (places.constructs[0].errors[1], places.constructs[1].rest.unwrap());
+        assert_eq!(at(&m, e.x, e.y), Some(Hit::Indicator(One { construct: "A".into(), indicator: "A2".into() })));
+        assert_eq!(at(&m, rest.x, rest.y), Some(Hit::Construct("B".into())));
+        assert!(places.constructs[0].rest.is_none(), "nothing leads to it");
+        let middle = along(&places.error_covariances[0], 0.5);
+        assert_eq!(at(&m, middle.x, middle.y), Some(Hit::ErrorCovariance(m.error_covariances[0].clone())));
+    }
+
+    #[test]
+    fn numbers_become_equal() {
+        let mut m = model();
+        let one = |c: &str, i: &str| One { construct: c.into(), indicator: i.into() };
+        let parts = Parts { indicators: vec![one("A", "A2"), one("B", "B2")], ..Parts::default() };
+        assert_eq!(apart(&m, &parts), [ErrorCovariance { a: "A2".into(), b: "B2".into() }]);
+        let asked = |m: &mut Model, parts: &Parts| {
+            let all: Vec<Constraint> = serde_json::from_value(equal(m, parts)?["constraints"].clone()).unwrap();
+            all.into_iter().for_each(|c| m.constrain(c).unwrap());
+            Some(m.constraints.iter().map(|c| c.label.clone().unwrap()).collect::<String>())
+        };
+        assert_eq!(asked(&mut m, &parts).unwrap(), "aa");
+        assert_eq!(asked(&mut m, &parts), None, "they are equal already");
+        let paths = m.paths.iter().map(|p| Ends { from: p.from.clone(), to: p.to.clone() }).collect();
+        assert_eq!(asked(&mut m, &Parts { paths, ..Parts::default() }).unwrap(), "aabb");
+        assert_eq!(asked(&mut m, &Parts { indicators: vec![one("A", "A2"), one("C", "C2")], ..Parts::default() }).unwrap(), "aabba", "it joins those with a label");
+        assert_eq!(equal(&m, &some(&["A", "B"])), None);
+        m.covary_errors("B2", "A2").unwrap();
+        assert!(apart(&m, &parts).is_empty());
     }
 
     #[test]

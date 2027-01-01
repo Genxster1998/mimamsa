@@ -18,7 +18,7 @@ use std::time::SystemTime;
 use mimamsa_data::{Column, Condition, Data, Group, Matrix, Scale, Variable, store, tidy};
 use mimamsa_model::{Known, Model, trouble};
 use mimamsa_report::Report;
-use mimamsa_stats::{Bootstrap, Pls};
+use mimamsa_stats::{Bootstrap, CbSem, Pls};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::board::Checked;
@@ -26,9 +26,10 @@ use crate::tabs::Which;
 
 const FILE: &str = "project.json";
 /// Versions of the app that need another kind of file count this up. Models
-/// came with 2 and results with 3. A project without them is still written as
-/// before, so that older versions can open it.
-const FORMAT: u32 = 3;
+/// came with 2, results with 3, and constraints and results of CB-SEM with 4. A
+/// project without them is still written as before, so that older versions can
+/// open it.
+const FORMAT: u32 = 4;
 /// How many steps can be undone.
 const STEPS: usize = 200;
 
@@ -73,6 +74,9 @@ pub struct ResultSet {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Calculation {
     pub pls: Pls,
+    /// For CB-SEM. Then the settings for PLS-SEM don't count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cbsem: Option<CbSem>,
     /// Nothing if the model was only estimated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bootstrap: Option<Bootstrap>,
@@ -444,8 +448,10 @@ impl Project {
     fn replace(&mut self, mut new: Document) -> Result<Arc<Document>, String> {
         new.revision = self.document.revision + 1;
         new.last = new.last.max(self.document.last);
+        let laid_down = |m: &ModelSet| !m.model.constraints.is_empty() || !m.model.error_covariances.is_empty();
         new.format = match (new.results.is_empty(), new.models.is_empty()) {
-            (false, _) => FORMAT,
+            _ if new.results.iter().any(|r| r.how.cbsem.is_some()) || new.models.iter().any(laid_down) => FORMAT,
+            (false, _) => 3,
             (true, false) => 2,
             (true, true) => 1,
         };
@@ -1061,7 +1067,7 @@ mod tests {
         let p = Project::create(&place.0, "p").unwrap();
         let folder = p.folder().to_path_buf();
         drop(p);
-        fs::write(folder.join(FILE), r#"{"format": 4, "revision": 1, "something": "new"}"#).unwrap();
+        fs::write(folder.join(FILE), r#"{"format": 5, "revision": 1, "something": "new"}"#).unwrap();
         assert!(Project::open(&folder).is_err_and(|e| e.contains("newer version")));
         fs::write(folder.join(FILE), "{ half").unwrap();
         assert!(Project::open(&folder).is_err_and(|e| e.contains("damaged")));

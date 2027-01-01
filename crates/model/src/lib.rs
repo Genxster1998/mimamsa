@@ -10,6 +10,7 @@ mod arrange;
 mod check;
 mod edit;
 mod group;
+mod param;
 mod picture;
 mod place;
 
@@ -20,8 +21,9 @@ pub use arrange::Align;
 pub use check::{Known, Problem, trouble};
 pub use edit::{Ends, One, Parts};
 pub use group::{by_name, name_for};
+pub use param::{Constraint, ErrorCovariance, Param};
 pub use picture::{Ink, Numbers, Picture, SMALL, Shape, cut, light, tip, width, wrapped};
-pub use place::{NODE, Place, Places, Point, Rect, along, distance};
+pub use place::{ERROR, NODE, Place, Places, Point, Rect, along, distance};
 
 /// The method a model is made for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -230,6 +232,11 @@ pub struct Model {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub covariances: Vec<Covariance>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub error_covariances: Vec<ErrorCovariance>,
+    /// What is laid down about the numbers of a CB-SEM model.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub constraints: Vec<Constraint>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<Note>,
 }
 
@@ -272,10 +279,14 @@ impl Model {
             let mut paths: Vec<_> = m.paths.iter().map(|p| (p.from.clone(), p.to.clone())).collect();
             let mut products: Vec<_> = m.moderations.iter().map(|m| (m.to.clone(), m.factors().cloned().collect::<std::collections::BTreeSet<_>>())).collect();
             let mut covariances: Vec<_> = m.covariances.iter().map(|c| [&c.a, &c.b].into_iter().cloned().collect::<std::collections::BTreeSet<_>>()).collect();
+            let mut errors: Vec<_> = m.error_covariances.iter().map(|c| Param::ErrorCovariance { a: c.a.clone(), b: c.b.clone() }.sorted()).collect();
+            let mut constraints: Vec<_> = m.constraints.iter().map(|c| (c.of.sorted(), c.fixed.map(f64::to_bits), c.label.clone())).collect();
             paths.sort();
             products.sort();
             covariances.sort();
-            (m.kind, constructs, paths, products, covariances)
+            errors.sort();
+            constraints.sort();
+            (m.kind, constructs, paths, products, covariances, errors, constraints)
         };
         sorted(self) == sorted(other)
     }

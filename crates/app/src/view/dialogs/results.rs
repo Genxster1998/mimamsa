@@ -2,7 +2,8 @@
 //! and files of them.
 
 use mimamsa_data::Gaps;
-use mimamsa_stats::{Bootstrap, Interval, Pls, Scheme, Units};
+use mimamsa_model::{Kind, Measurement};
+use mimamsa_stats::{Bootstrap, CbSem, Interval, Means, Pls, Scale, Scheme, Start, Units};
 use mimamsa_ui::{self as ui, Status, space};
 use serde_json::{Value, json};
 
@@ -24,6 +25,7 @@ pub(crate) struct Drafts {
     model: u64,
     which: Which,
     pls: Pls,
+    cbsem: CbSem,
     bootstrap: Bootstrap,
     /// Empty for any.
     seed: String,
@@ -52,6 +54,10 @@ impl App {
         }
         // As the results in front were made, or else the last ones of this model.
         let model = self.to_calculate(&None)?;
+        let set = self.model(model)?;
+        if Some(set.model.kind) != dialog.calculates() {
+            return Err(format!("{} is a {} model. Open the window for that.", set.name, set.model.kind.name()));
+        }
         let front = self.binder().map(|b| b.result);
         let document = self.project_mut()?.document.clone();
         let of_model = || document.results.iter().rev().filter(|r| r.model == model);
@@ -62,6 +68,7 @@ impl App {
         d.model = model;
         d.which = last.map(|r| r.how.which.clone()).filter(|w| !w.filtered && w.group.as_ref().is_none_or(|g| groups.iter().any(|one| one.name == *g))).unwrap_or_default();
         d.pls = last.map(|r| r.how.pls.clone()).unwrap_or_default();
+        d.cbsem = last.and_then(|r| r.how.cbsem.clone()).unwrap_or_default();
         d.bootstrap = bootstrap.unwrap_or_default();
         d.seed = d.bootstrap.seed.map_or_else(String::new, |s| s.to_string());
         Ok(())
@@ -72,7 +79,8 @@ impl App {
         let Ok(set) = self.model(id).cloned() else { return self.close_dialog(Some(dialog)) };
         let problems = self.checked(id).problems.clone();
         let rows = set.data.filter(|d| self.set(*d).is_ok_and(|d| !d.is_matrix()));
-        let bootstrap = dialog == Dialog::BootstrapPls;
+        let bootstrap = matches!(dialog, Dialog::BootstrapPls | Dialog::BootstrapCbsem);
+        let covariance_based = dialog.calculates() == Some(Kind::CbSem);
         let (icon, title) = if bootstrap { ("dices", format!("Bootstrapping of {}", set.name)) } else { ("play", format!("Calculate {}", set.name)) };
         self.sheet(ctx, dialog, icon, title, ui::width::MODAL_MD, |app, ui| {
             for problem in problems.iter().take(FEW) {
@@ -86,34 +94,56 @@ impl App {
             }
             let mut d = std::mem::take(&mut app.drafts.results);
             let seed = if bootstrap { samples(ui, &mut d) } else { Ok(None) };
-            ui::segmented(ui, "Method", &mut d.pls.consistent, &[(false, "PLS-SEM"), (true, "Consistent PLS-SEM")]);
-            let about = if d.pls.consistent {
-                "Corrects for measurement error in reflective constructs, so that results are like those of CB-SEM."
+            let about = if covariance_based {
+                if set.model.paths.is_empty() {
+                    "A confirmatory factor analysis (CFA): how well the indicators measure the constructs. There are no paths to estimate."
+                } else {
+                    ui::segmented(ui, "Model", &mut d.cbsem.measurement_only, &[(false, "Whole model"), (true, "Measurement only (CFA)")]);
+                    if d.cbsem.measurement_only {
+                        "How well the indicators measure the constructs. Paths are left out, and all constructs covary. Look at this first."
+                    } else {
+                        "How the constructs are measured, and what has an effect on what."
+                    }
+                }
             } else {
-                "The usual choice: predicts and explains as much of the constructs as possible."
+                ui::segmented(ui, "Method", &mut d.pls.consistent, &[(false, "PLS-SEM"), (true, "Consistent PLS-SEM")]);
+                if d.pls.consistent {
+                    "Corrects for measurement error in reflective constructs, so that results are like those of CB-SEM."
+                } else {
+                    "The usual choice: predicts and explains as much of the constructs as possible."
+                }
             };
             ui.add(egui::Label::new(ui::hint(about)).wrap());
             if let Some(data) = rows {
                 ui::setting_row(ui, "Rows", Some("All of them, a group, or those that the filter leaves."), |ui| choose_rows(app, ui, "calculate", data, &mut d.which));
                 let about = "Mean replacement uses all rows. Casewise deletion leaves out rows that lack an answer to any indicator of the model.";
-                choice(ui, "Missing answers", about, &mut d.pls.missing, &Gaps::ALL, gaps_name);
+                choice(ui, "Missing answers", about, if covariance_based { &mut d.cbsem.missing } else { &mut d.pls.missing }, &Gaps::ALL, gaps_name);
             }
+            let formative = set.model.constructs.iter().any(|c| c.measurement == Measurement::Formative);
+            let d_ref = &mut d;
+            let mut all = |ui: &mut egui::Ui| if covariance_based { more_cbsem(ui, &mut d_ref.cbsem, formative) } else { more(ui, &mut d_ref.pls) };
             if bootstrap {
                 ui.add_space(space::S);
-                ui::fold(ui, "bootstrap-more", "More settings", |ui| more(ui, &mut d.pls));
+                ui::fold(ui, "bootstrap-more", "More settings", all);
             } else {
-                more(ui, &mut d.pls);
+                all(ui);
             }
             let ready = if !problems.is_empty() {
                 Err("The model isn't complete yet.".into())
             } else {
                 seed.map(|seed| {
                     let mut all = which_arguments(&d.which, json!({ "model": set.name }));
-                    add(&mut all, json!(d.pls));
+                    add(&mut all, if covariance_based { json!(d.cbsem) } else { json!(d.pls) });
                     if bootstrap {
                         add(&mut all, json!(Bootstrap { seed, ..d.bootstrap.clone() }));
                     }
-                    (if bootstrap { "bootstrap_pls" } else { "estimate_pls" }, arguments(all))
+                    let command = match (covariance_based, bootstrap) {
+                        (false, false) => "estimate_pls",
+                        (false, true) => "bootstrap_pls",
+                        (true, false) => "estimate_cbsem",
+                        (true, true) => "bootstrap_cbsem",
+                    };
+                    (command, arguments(all))
                 })
             };
             app.drafts.results = d;
@@ -229,14 +259,39 @@ fn more(ui: &mut egui::Ui, pls: &mut Pls) {
     ui::setting_row(ui, "Most iterations", Some("With 0, all indicators of a construct weigh the same (sum scores)."), |ui| {
         ui.add(ui::Number::new(&mut pls.iterations).range(0..=100_000).step(100.0).width(ui::width::NUM_MD).name("Most iterations"));
     });
-    ui::setting_row(ui, "Stop at a change below", Some("The algorithm stops once the weights change by less than this."), |ui| {
-        let power = |v: f64, _| format!("10^-{v:.0}");
-        let typed = |text: &str| text.trim().rsplit('-').next().and_then(|t| t.parse().ok());
-        ui.add(ui::Number::new(&mut pls.stop).range(1..=12).formatter(power).parser(typed).width(ui::width::NUM_MD).name("Stop criterion"));
-    });
+    stop_at(ui, &mut pls.stop, 1..=12, "The algorithm stops once the weights change by less than this.");
     if pls.consistent {
         ui::setting_toggle(ui, &mut pls.connect_all, "Connect all constructs for the weights", Some("Can make consistent PLS steadier. The paths that are estimated stay those of the model."));
     }
+}
+
+/// The same for CB-SEM.
+fn more_cbsem(ui: &mut egui::Ui, cb: &mut CbSem, formative: bool) {
+    choice(ui, "Scale of constructs", "Constructs have no units of their own. Standardized results are the same either way.", &mut cb.scale, &Scale::ALL, Scale::name);
+    choice(ui, "Means", "Only needed to compare means, or for growth models.", &mut cb.means, &Means::ALL, Means::name);
+    if !cb.measurement_only {
+        ui::setting_toggle(ui, &mut cb.correlate_exogenous, "Exogenous constructs covary", Some("Those that no path leads to. Without this, only the covariances that are drawn count."));
+    }
+    if formative {
+        ui::setting_toggle(ui, &mut cb.correlate_formative, "Formative indicators covary", Some("Those of the same construct, with each other."));
+    }
+    ui::setting_row(ui, "Modification indices from", Some("Smaller ones aren't listed. 3.84 is significant at 5%."), |ui| {
+        ui.add(ui::Number::new(&mut cb.changes_from).range(0.0..=1000.0).step(1.0).width(ui::width::NUM_MD).name("Modification indices from"));
+    });
+    choice(ui, "Start values", "Where the estimation begins. Ones and zeros can help if it finds no solution.", &mut cb.start, &Start::ALL, Start::name);
+    ui::setting_row(ui, "Most rounds", None, |ui| {
+        ui.add(ui::Number::new(&mut cb.iterations).range(1..=100_000).step(100.0).width(ui::width::NUM_MD).name("Most rounds"));
+    });
+    stop_at(ui, &mut cb.stop, 3..=10, "The estimation stops once the numbers change by less than this, compared with how sure they are.");
+}
+
+/// A power of ten.
+fn stop_at(ui: &mut egui::Ui, stop: &mut u32, range: std::ops::RangeInclusive<u32>, about: &str) {
+    ui::setting_row(ui, "Stop at a change below", Some(about), |ui| {
+        let power = |v: f64, _| format!("10^-{v:.0}");
+        let typed = |text: &str| text.trim().rsplit('-').next().and_then(|t| t.parse().ok());
+        ui.add(ui::Number::new(stop).range(range).formatter(power).parser(typed).width(ui::width::NUM_MD).name("Stop criterion"));
+    });
 }
 
 /// A setting with a few choices.

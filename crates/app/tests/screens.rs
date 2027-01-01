@@ -148,6 +148,30 @@ const SCREENS: &[Screen] = &[
         model(h);
         press_with(h, "Path from SAT to LOY", egui::PointerButton::Secondary, 1);
     }),
+    ("covariance-based model", |h| {
+        theory(h);
+        constrained(h);
+        run(h, "select_in_model", json!({ "parts": {} }));
+    }),
+    ("one constrained path", |h| {
+        theory(h);
+        constrained(h);
+        run(h, "select_in_model", json!({ "parts": { "paths": [{ "from": "QUAL", "to": "SAT" }] } }));
+    }),
+    ("one indicator with its error", |h| {
+        theory(h);
+        constrained(h);
+        run(h, "select_in_model", json!({ "parts": { "indicators": [{ "construct": "SAT", "indicator": "SAT1" }] } }));
+    }),
+    ("one covariance of errors", |h| {
+        theory(h);
+        constrained(h);
+        run(h, "select_in_model", json!({ "parts": { "error_covariances": [{ "a": "SAT1", "b": "LOY1" }] } }));
+    }),
+    ("several indicators", |h| {
+        theory(h);
+        run(h, "select_in_model", json!({ "parts": { "indicators": [{ "construct": "SAT", "indicator": "SAT1" }, { "construct": "SAT", "indicator": "SAT2" }] } }));
+    }),
     ("new model", |h| dialog(h, "new_model")),
     ("rename model", |h| of_model(h, "rename_model")),
     ("export model", |h| of_model(h, "export_model")),
@@ -183,6 +207,48 @@ const SCREENS: &[Screen] = &[
         calculated(h);
         run(h, "delete_from_model", json!({ "model": "Loyalty", "parts": { "paths": [{ "from": "TRUST", "to": "LOY" }] } }));
         run(h, "open_results", json!({ "results": "Loyalty, PLS-SEM", "section": "R-square" }));
+    }),
+    ("results of cb-sem", |h| {
+        theory(h);
+        run(h, "estimate_cbsem", json!({}));
+    }),
+    ("results of a cfa", |h| {
+        theory(h);
+        run(h, "estimate_cbsem", json!({ "measurement_only": true }));
+    }),
+    ("model fit", |h| {
+        theory(h);
+        run(h, "estimate_cbsem", json!({}));
+        run(h, "open_results", json!({ "section": "Model fit" }));
+    }),
+    ("modification indices", |h| {
+        theory(h);
+        run(h, "estimate_cbsem", json!({}));
+        run(h, "open_results", json!({ "section": "Modification indices", "page": "Charts" }));
+    }),
+    ("residuals", |h| {
+        theory(h);
+        run(h, "estimate_cbsem", json!({}));
+        run(h, "open_results", json!({ "section": "Residuals", "page": "In standard errors" }));
+    }),
+    ("numbers of a covariance-based model", |h| {
+        theory(h);
+        constrained(h);
+        run(h, "estimate_cbsem", json!({}));
+        run(h, "open_results", json!({ "section": "Numbers of the model" }));
+    }),
+    ("results of cb-sem bootstrapping", |h| {
+        theory(h);
+        run(h, "bootstrap_cbsem", json!({ "samples": 1000, "seed": 1, "complete": true }));
+        run(h, "open_results", json!({ "section": "Path coefficients" }));
+    }),
+    ("calculate cb-sem", |h| {
+        theory(h);
+        run(h, "open_dialog", json!({ "dialog": "estimate_cbsem" }));
+    }),
+    ("calculate cb-sem bootstrapping", |h| {
+        theory(h);
+        run(h, "open_dialog", json!({ "dialog": "bootstrap_cbsem" }));
     }),
     ("calculate", |h| of_model(h, "estimate_pls")),
     ("calculate bootstrapping", |h| of_model(h, "bootstrap_pls")),
@@ -280,6 +346,30 @@ fn of_some(h: &mut Headless, name: &str) {
 fn model(h: &mut Headless) {
     example(h);
     run(h, "open_model", json!({ "model": "Loyalty" }));
+}
+
+/// A covariance-based copy of it with reflective constructs only.
+fn theory(h: &mut Headless) {
+    model(h);
+    run(h, "copy_model", json!({ "name": "Theory", "kind": "cb_sem" }));
+    run(h, "change_constructs", json!({ "changes": [{ "constructs": ["QUAL", "PRICE", "TRUST", "SAT", "LOY", "SWITCH"], "measurement": "reflective" }] }));
+    run(h, "zoom_model", json!({}));
+}
+
+/// Lays down something of each kind.
+fn constrained(h: &mut Headless) {
+    run(h, "add_covariances", json!({ "covariances": [{ "a": "QUAL", "b": "PRICE" }], "error_covariances": [{ "a": "SAT1", "b": "LOY1" }] }));
+    let path = |from: &str, to: &str| json!({ "kind": "path", "from": from, "to": to });
+    let all = json!([
+        { "of": path("QUAL", "SAT"), "label": "a" },
+        { "of": path("PRICE", "SAT"), "label": "a" },
+        { "of": { "kind": "loading", "construct": "SAT", "indicator": "SAT1" } , "start": 0.9 },
+        { "of": { "kind": "variance", "construct": "SAT" }, "fixed": 1 },
+        { "of": { "kind": "error_variance", "indicator": "SAT1" }, "start": 0.5 },
+        { "of": { "kind": "error_covariance", "a": "SAT1", "b": "LOY1" }, "fixed": 0.1 },
+    ]);
+    run(h, "constrain_model", json!({ "constraints": all }));
+    run(h, "zoom_model", json!({}));
 }
 
 /// The same with something selected in it.

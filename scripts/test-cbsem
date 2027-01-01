@@ -1,0 +1,73 @@
+#!/usr/bin/env Rscript
+# Writes what R says about CB-SEM models of examples/simulated-survey.csv, for
+# the tests in crates/stats to compare with. Takes a few minutes, or seconds
+# with `quick`, which leaves the bootstrap as it is.
+#
+# Needs R with lavaan, semTools and jsonlite.
+suppressPackageStartupMessages({ library(lavaan); library(jsonlite) })
+here <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))))
+raw <- read.csv(file.path(here, "..", "examples", "simulated-survey.csv"))
+into <- file.path(here, "..", "crates", "stats", "tests", "right")
+
+sizes <- c(QUAL = 4, PRICE = 3, TRUST = 3, SAT = 3, SWITCH = 3, LOY = 4)
+items <- lapply(names(sizes), function(n) paste0(n, seq_len(sizes[[n]]))); names(items) <- names(sizes)
+raw <- raw[unlist(items)]
+filled <- as.data.frame(lapply(raw, function(x) replace(x, is.na(x), mean(x, na.rm = TRUE))))
+measured <- function(some = names(items)) vapply(some, function(n) paste(n, "=~", paste(items[[n]], collapse = " + ")), "")
+inner <- c("TRUST ~ QUAL", "SAT ~ QUAL + PRICE + TRUST", "LOY ~ SAT + TRUST + SWITCH")
+
+named <- function(v) as.list(unclass(v))
+square <- function(m) { m <- unclass(m); lapply(split(m, row(m)), function(r) as.list(setNames(r, colnames(m)))) |> setNames(rownames(m)) }
+# An estimate is found by what it is of, such as "SAT~QUAL".
+estimates <- function(m) { e <- parameterEstimates(m, remove.nonfree = FALSE); s <- standardizedSolution(m)
+  e <- e[e$op != ":=", ]; of <- paste0(e$lhs, e$op, e$rhs); key <- paste0(s$lhs, s$op, s$rhs)
+  setNames(lapply(seq_len(nrow(e)), function(i) { j <- match(of[i], key); list(est = e$est[i], se = e$se[i], std = s$est.std[j], std_se = s$se[j]) }), of) }
+made <- function(m) { e <- parameterEstimates(m); e <- e[e$op == ":=", ]; setNames(lapply(seq_len(nrow(e)), function(i) list(est = e$est[i], se = e$se[i])), e$lhs) }
+
+WANTED <- c("npar", "fmin", "chisq", "df", "pvalue", "baseline.chisq", "baseline.df", "cfi", "tli", "nfi", "rfi", "ifi", "pnfi", "logl", "unrestricted.logl", "aic", "bic", "bic2",
+  "rmsea", "rmsea.ci.lower", "rmsea.ci.upper", "rmsea.pvalue", "rmr", "srmr", "gfi_lisrel", "agfi_lisrel", "ecvi")
+found <- function(m, indices = TRUE, residuals = TRUE) {
+  out <- list(estimates = estimates(m), fit = named(fitMeasures(m, WANTED)), implied = square(lavInspect(m, "implied")$cov), r2 = named(lavInspect(m, "rsquare")))
+  if (indices) { i <- modindices(m, sort. = TRUE, minimum.value = 1); out$indices <- lapply(seq_len(nrow(i)), function(r) list(of = paste0(i$lhs[r], i$op[r], i$rhs[r]), mi = i$mi[r], epc = i$epc[r], sepc = i$sepc.all[r])) }
+  if (residuals) out$residuals <- list(standardized = square(residuals(m, type = "standardized")$cov), correlation = square(residuals(m, type = "cor.bentler")$cov))
+  out }
+run <- function(lines, data = filled, ...) sem(paste(lines, collapse = "\n"), data, ...)
+
+plain <- run(c(measured(), inner))
+effects <- run(c(measured(), "TRUST ~ a*QUAL", "SAT ~ b*QUAL + c*PRICE + d*TRUST", "LOY ~ e*SAT + f*TRUST + SWITCH",
+  "q_t_s := a*d", "q_t_s_l := a*d*e", "q_s_l := b*e", "indirect_q_l := a*d*e + b*e + a*f", "total_q_s := b + a*d"))
+equal <- run(c("QUAL =~ QUAL1 + a*QUAL2 + a*QUAL3 + QUAL4", measured(names(items)[-1]), "TRUST ~ p*QUAL", "SAT ~ p*QUAL + 0.25*PRICE + TRUST", inner[3], "QUAL1 ~~ QUAL2", "LOY1 ~~ SAT3"))
+means <- run(c(measured(), inner), meanstructure = TRUE)
+growth <- growth(paste(c("level =~ 1*QUAL1 + 1*QUAL2 + 1*QUAL3 + 1*QUAL4", "slope =~ 0*QUAL1 + 1*QUAL2 + 2*QUAL3 + 3*QUAL4", "PRICE =~ PRICE1 + PRICE2 + PRICE3", "PRICE ~ level", "PRICE ~~ 0*slope"), collapse = "\n"), filled)
+second <- run(c(measured(c("QUAL", "TRUST", "SAT", "LOY")), "GOOD =~ QUAL + TRUST + SAT", "LOY ~ GOOD"))
+both <- run(c(measured(), "TRUST ~ QUAL", "SAT ~ QUAL + PRICE + TRUST + LOY", "LOY ~ SAT + SWITCH", "SAT ~~ LOY"))
+cross <- run(c("SAT =~ SAT1 + SAT2 + SAT3 + LOY1", "LOY =~ LOY2 + LOY1 + LOY3 + LOY4", "AGE =~ QUAL1", "LOY ~ SAT + AGE"))
+formative <- run(c(measured(c("QUAL", "SAT", "LOY")), "PRICE =~ 0*QUAL1", "PRICE ~ 1*PRICE1 + PRICE2 + PRICE3", "PRICE ~~ 0*PRICE", "SAT ~ QUAL + PRICE", "LOY ~ SAT + PRICE",
+  "PRICE1 ~~ PRICE1 + PRICE2 + PRICE3 + QUAL", "PRICE2 ~~ PRICE2 + PRICE3 + QUAL", "PRICE3 ~~ PRICE3 + QUAL"), fixed.x = FALSE)
+holzinger <- cov(HolzingerSwineford1939[paste0("x", 1:9)])
+classic <- cfa("visual =~ x1 + x2 + x3\ntextual =~ x4 + x5 + x6\nspeed =~ x7 + x8 + x9", sample.cov = holzinger, sample.nobs = 301)
+
+reliable <- function(m) list(alpha = named(sapply(items, function(i) { S <- cov(filled[i]); k <- length(i); k / (k - 1) * (1 - sum(diag(S)) / sum(S)) })),
+  ave = named(sapply(items, function(i) { l <- with(standardizedSolution(m), est.std[op == "=~" & rhs %in% i]); mean(l^2) })),
+  rho_c = named(sapply(items, function(i) { l <- with(standardizedSolution(m), est.std[op == "=~" & rhs %in% i]); sum(l)^2 / (sum(l)^2 + sum(1 - l^2)) })),
+  omega = named(suppressMessages(semTools::compRelSEM(plain))))
+mardia <- function(x) { x <- scale(as.matrix(x), scale = FALSE); n <- nrow(x); W <- solve(crossprod(x) / n); d <- x %*% W %*% t(x); p <- ncol(x)
+  skew <- sum(d^3) / n^2; kurt <- sum(diag(d)^2) / n; list(skewness = skew, skew_chi2 = n * skew / 6, skew_df = p * (p + 1) * (p + 2) / 6, skew_p = pchisq(n * skew / 6, p * (p + 1) * (p + 2) / 6, lower.tail = FALSE),
+    kurtosis = kurt, kurt_z = (kurt - p * (p + 2)) / sqrt(8 * p * (p + 2) / n)) }
+
+all <- list(plain = found(plain), casewise = found(run(c(measured(), inner), na.omit(raw)), FALSE, FALSE), cfa = found(cfa(paste(measured(), collapse = "\n"), filled)),
+  variance = found(run(c(measured(), inner), std.lv = TRUE), FALSE, FALSE), equal = found(equal), means = found(means), growth = found(growth, FALSE, FALSE), second = found(second),
+  both = found(both, FALSE), cross = found(cross, FALSE), formative = found(formative, FALSE, FALSE), classic = found(classic),
+  effects = made(effects), scores = lapply(as.data.frame(lavPredict(plain)[1:5, ]), c), reliability = reliable(plain), mardia = mardia(filled),
+  released = { t <- lavTestScore(equal)$uni; lapply(seq_len(nrow(t)), function(i) list(a = t$lhs[i], b = t$rhs[i], mi = t$X2[i])) },
+  chances = list(chi2 = pchisq(c(3, 50, 161.6), c(2, 60, 160), lower.tail = FALSE), far = pchisq(c(10, 200, 85.3), c(5, 160, 24), ncp = c(3, 20, 60.5))),
+  matrix = list(names = colnames(holzinger), values = lapply(1:9, function(i) unname(holzinger[i, ])), cases = 301))
+write(toJSON(all, digits = 12, auto_unbox = TRUE, na = "null"), file.path(into, "cbsem.json"))
+
+if (!"quick" %in% commandArgs(TRUE)) {
+  set.seed(1)
+  b <- bootstrapLavaan(plain, R = 2000, FUN = function(m) c(coef(m), setNames(standardizedSolution(m)$est.std, paste0("std:", with(standardizedSolution(m), paste0(lhs, op, rhs))))), parallel = "multicore", ncpus = 8)
+  t <- bootstrapLavaan(plain, R = 2000, type = "bollen.stine", FUN = fitMeasures, fit.measures = "chisq", parallel = "multicore", ncpus = 8)
+  write(toJSON(list(se = as.list(apply(b, 2, sd, na.rm = TRUE)), low = as.list(apply(b, 2, quantile, 0.025, na.rm = TRUE)), high = as.list(apply(b, 2, quantile, 0.975, na.rm = TRUE)),
+    chisq = list(mean = mean(t), p = mean(t >= fitMeasures(plain, "chisq")), q95 = quantile(t, 0.95)[[1]])), digits = 8, auto_unbox = TRUE, na = "null"), file.path(into, "cbsem-bootstrap.json"))
+}

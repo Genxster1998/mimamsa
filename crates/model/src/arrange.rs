@@ -37,6 +37,8 @@ const BETWEEN: f32 = 30.0;
 const WIDER: f32 = 60.0;
 /// From one construct with its indicators to the one below.
 const ROWS: f32 = 40.0;
+/// How much more that is with errors, which have numbers beside them.
+const ERRORS: f32 = 20.0;
 /// How far a column is moved out of the way of a path.
 const SHIFT: f32 = 110.0;
 
@@ -49,7 +51,7 @@ impl Model {
         if some.len() < least {
             return Err(format!("This takes at least {least} constructs."));
         }
-        let ovals: Vec<Rect> = some.iter().map(|&i| Place::of(&self.constructs[i]).oval()).collect();
+        let ovals: Vec<Rect> = some.iter().map(|&i| Place::of(&self.constructs[i], false).oval()).collect();
         let all = ovals.iter().fold(Rect::NOTHING, |all, r| all.and(*r));
         let mean = |of: fn(Point) -> f32| ovals.iter().map(|r| of(r.centre())).sum::<f32>() / ovals.len() as f32;
         let (x, y) = (mean(|p| p.x), mean(|p| p.y));
@@ -127,6 +129,8 @@ struct Plan {
     paths: Vec<(usize, usize)>,
     /// Each moderator with the path that it is for.
     moderators: Vec<(usize, usize, usize)>,
+    /// Whether what paths leave unexplained of a construct is drawn.
+    rests: Vec<bool>,
 }
 
 impl Plan {
@@ -142,13 +146,16 @@ impl Plan {
         columns.retain(|c| !c.is_empty());
         let mut below = vec![false; m.constructs.len()];
         columns.iter().flat_map(|c| &c[c.len().div_ceil(2)..]).for_each(|i| below[*i] = true);
-        Self { shifts: vec![0; columns.len()], gaps: vec![0; columns.len()], rows: vec![0; columns.len()], columns, below, paths, moderators }
+        let rests = m.constructs.iter().map(|c| m.kind == crate::Kind::CbSem && m.is_explained(&c.name)).collect();
+        Self { shifts: vec![0; columns.len()], gaps: vec![0; columns.len()], rows: vec![0; columns.len()], columns, below, paths, moderators, rests }
     }
 
     /// The place and the side of every construct, and the room it takes with
     /// its indicators.
     fn places(&self, m: &Model) -> (Vec<(Point, Side)>, Vec<Place>) {
         let last = self.columns.len() - 1;
+        let errors = m.kind == crate::Kind::CbSem;
+        let rows = ROWS + if errors { ERRORS } else { 0.0 };
         let mut places = vec![(Point::default(), Side::Left); m.constructs.len()];
         let mut found: Vec<Option<Place>> = vec![None; m.constructs.len()];
         let (mut left, mut last_oval, mut last_after) = (0.0, 0.0, 0.0);
@@ -163,7 +170,8 @@ impl Plan {
                 };
                 let mut c = m.constructs[i].clone();
                 (c.at, c.side) = (Point::default(), side);
-                parts.push((i, side, Place::of(&c)));
+                let place = Place::of(&c, errors);
+                parts.push((i, side, if self.rests[i] { place.with_rest(&c) } else { place }));
             }
             let most = |of: fn(&Place) -> f32| parts.iter().map(|(_, _, p)| of(p)).fold(0.0, f32::max);
             let (oval, before, after) = (most(|p| p.radii.x), most(|p| -p.whole().min.x), most(|p| p.whole().max.x));
@@ -176,7 +184,7 @@ impl Plan {
             for (_, _, p) in &parts {
                 let whole = p.whole();
                 heights.push(top - whole.min.y);
-                top += whole.size().y + ROWS + self.rows[n] as f32 * SHIFT;
+                top += whole.size().y + rows + self.rows[n] as f32 * SHIFT;
             }
             let middle = (heights[0] + heights[heights.len() - 1]) * 0.5 - self.shifts[n] as f32 * SHIFT;
             for ((i, side, mut place), y) in parts.iter().cloned().zip(heights) {
@@ -184,7 +192,7 @@ impl Plan {
                 places[i] = (at, side);
                 place.centre = at;
                 place.boxes.iter_mut().for_each(|b| *b = Rect { min: b.min + at, max: b.max + at });
-                place.arms.iter_mut().flatten().for_each(|p| *p = *p + at);
+                place.arms.iter_mut().flatten().chain(&mut place.errors).chain(&mut place.rest).for_each(|p| *p = *p + at);
                 found[i] = Some(place);
             }
         }
@@ -211,7 +219,8 @@ impl Plan {
                 let through = !ends.contains(&n) && place::distance(&place.scaled(one), Point::default()) < 1.0;
                 let boxes = place.boxes.iter().filter(|b| b.grown(3.0).crossed(*one)).count();
                 let arms = place.arms.iter().filter(|arm| !ends.contains(&n) && cross(*one, **arm)).count();
-                cost += if through { 100.0 } else { 0.0 } + boxes as f32 * 60.0 + arms as f32 * 12.0;
+                let errors = place.errors.iter().chain(&place.rest).filter(|e| !ends.contains(&n) && place::circle(**e).grown(10.0).crossed(*one)).count();
+                cost += if through { 100.0 } else { 0.0 } + boxes as f32 * 60.0 + errors as f32 * 30.0 + arms as f32 * 12.0;
             }
             for (other, theirs) in &lines[..i] {
                 let related = ends.iter().any(|e| theirs.contains(e));

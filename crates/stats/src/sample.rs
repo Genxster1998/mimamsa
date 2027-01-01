@@ -7,7 +7,7 @@ use std::sync::Arc;
 use mimamsa_data::{Answers, Data, Gaps, Matrix, MatrixKind, Progress, Rows, relations};
 use rayon::prelude::*;
 
-use crate::matrix::Mat;
+use crate::matrix::{Cholesky, Mat};
 use crate::plan::Plan;
 
 /// How many rows are worked on together, so that they fit in fast memory.
@@ -28,14 +28,16 @@ pub struct Sample {
     pub deviations: Vec<f64>,
     pub correlations: Mat,
     pub gaps: Gaps,
+    /// A matrix may come without means. They are 0 then.
+    means_known: bool,
     /// There are none if only a matrix is known.
     rows: Option<(Data, Vec<usize>, Rows)>,
 }
 
 impl Sample {
-    /// Reads the variables of a model in some rows.
-    pub fn new(data: &Data, rows: &Rows, plan: &Plan, gaps: Gaps, progress: &Progress) -> Result<Self, String> {
-        let variables = plan.variables.iter().map(|name| data.find(name)).collect::<Result<Vec<_>, _>>()?;
+    /// Reads the variables with these names in some rows.
+    pub fn new(data: &Data, rows: &Rows, names: &[String], gaps: Gaps, progress: &Progress) -> Result<Self, String> {
+        let variables = names.iter().map(|name| data.find(name)).collect::<Result<Vec<_>, _>>()?;
         let answers: Vec<Answers> = variables.iter().map(|&v| data.answers(v)).collect();
         let mut used = rows.clone();
         if gaps == Gaps::Casewise && answers.iter().any(|a| (0..rows.len()).any(|place| a.number(rows.at(place)).is_nan())) {
@@ -52,7 +54,7 @@ impl Sample {
         }
         progress.check()?;
         let found: Vec<(f64, f64, usize)> = answers.par_iter().map(|a| spread(a, &used, gaps)).collect();
-        for ((_, deviation, found), name) in found.iter().zip(&plan.variables) {
+        for ((_, deviation, found), name) in found.iter().zip(names) {
             if *found == 0 {
                 return Err(format!("{name} has no answers in these rows."));
             }
@@ -73,13 +75,14 @@ impl Sample {
             deviations: found.iter().map(|f| f.1).collect(),
             correlations,
             gaps,
+            means_known: true,
             rows: Some((data.clone(), variables, used)),
         })
     }
 
     /// From a covariance or correlation matrix, without any rows.
-    pub fn of_matrix(matrix: &Matrix, plan: &Plan) -> Result<Self, String> {
-        let at = plan.variables.iter().map(|name| matrix.names.iter().position(|n| n == name).ok_or_else(|| format!("{name} isn't in the matrix."))).collect::<Result<Vec<_>, _>>()?;
+    pub fn of_matrix(matrix: &Matrix, names: &[String]) -> Result<Self, String> {
+        let at = names.iter().map(|name| matrix.names.iter().position(|n| n == name).ok_or_else(|| format!("{name} isn't in the matrix."))).collect::<Result<Vec<_>, _>>()?;
         let values = Mat::from_fn(at.len(), at.len(), |i, j| matrix.values[at[i]][at[j]]);
         let trouble = "This matrix can't be calculated with: some variables don't vary, or values are missing.";
         let correlations = values.correlations().filter(Mat::is_finite).ok_or(trouble)?;
@@ -96,12 +99,17 @@ impl Sample {
             deviations: (0..at.len()).map(deviation).collect(),
             correlations,
             gaps: Gaps::Casewise,
+            means_known: matrix.means.is_some(),
             rows: None,
         })
     }
 
     pub fn has_rows(&self) -> bool {
         self.rows.is_some()
+    }
+
+    pub fn has_means(&self) -> bool {
+        self.means_known
     }
 
     /// Hands over the standardized answers of one part of the rows, a block at
@@ -160,6 +168,75 @@ impl Sample {
         };
         let parts: Vec<_> = (0..self.parts()).into_par_iter().map(one).collect();
         (0..lines.len()).map(|c| parts.iter().flat_map(|p| p[c].iter().copied()).collect()).collect()
+    }
+
+    /// How the answers are spread, once `solver` has made them independent of
+    /// each other: the squares of all third moments (if `full`), and the sum
+    /// of the fourth powers of how far each row is from the middle.
+    pub(crate) fn shape(&self, solver: &Cholesky, full: bool, progress: &Progress) -> Result<Option<(f64, f64)>, String> {
+        let p = self.means.len();
+        if !self.has_rows() {
+            return Ok(None);
+        }
+        let one = |part: usize| -> Result<(Vec<f64>, f64), String> {
+            let (mut cubes, mut fourth) = (vec![0.0; if full { p * (p + 1) * (p + 2) / 6 } else { 0 }], 0.0);
+            let (mut even, mut pair, mut row, mut far) = (vec![0.0; p * BLOCK], vec![0.0; BLOCK], vec![0.0; p], vec![0.0; BLOCK]);
+            let mut stopped = Ok(());
+            self.part(part, |block, n| {
+                if stopped.is_err() {
+                    return;
+                }
+                stopped = progress.check();
+                far.fill(0.0);
+                for i in 0..n {
+                    (0..p).for_each(|v| row[v] = block[v * BLOCK + i]);
+                    solver.forward(&mut row);
+                    (0..p).for_each(|v| even[v * BLOCK + i] = row[v]);
+                    far[i] = row.iter().map(|x| x * x).sum();
+                }
+                fourth += far[..n].iter().map(|d| d * d).sum::<f64>();
+                if !full {
+                    return;
+                }
+                let mut at = 0;
+                for a in 0..p {
+                    for b in a..p {
+                        pair[..n].iter_mut().zip(&even[a * BLOCK..]).zip(&even[b * BLOCK..]).for_each(|((o, x), y)| *o = x * y);
+                        for c in b..p {
+                            cubes[at] += dot(&pair[..n], &even[c * BLOCK..][..n]);
+                            at += 1;
+                        }
+                    }
+                }
+            });
+            stopped.map(|()| (cubes, fourth))
+        };
+        let parts: Vec<_> = (0..self.parts()).into_par_iter().map(one).collect::<Result<_, _>>()?;
+        let (mut sums, mut fourth) = (vec![0.0; parts.first().map_or(0, |p| p.0.len())], 0.0);
+        for (cubes, more) in &parts {
+            sums.iter_mut().zip(cubes).for_each(|(s, c)| *s += c);
+            fourth += more;
+        }
+        // Each comes as often as its three variables can be put in order.
+        let (mut all, mut at) = (0.0, 0);
+        if full {
+            for a in 0..p {
+                for b in a..p {
+                    for c in b..p {
+                        let times = if a == c {
+                            1.0
+                        } else if a == b || b == c {
+                            3.0
+                        } else {
+                            6.0
+                        };
+                        all += times * sums[at] * sums[at];
+                        at += 1;
+                    }
+                }
+            }
+        }
+        Ok(Some((all, fourth)))
     }
 
     /// Which of the data's rows are used, in the order of the scores.
@@ -397,8 +474,9 @@ pub(crate) struct Spare {
 }
 
 impl Stored {
-    pub fn spare(&self, plan: &Plan) -> Spare {
-        Spare { counts: vec![0.0; BLOCK], block: vec![0.0; BLOCK], nodes: vec![0.0; plan.nodes() * BLOCK], first: Moments::new(self.columns) }
+    /// `nodes` are the constructs and products that are worked out row by row.
+    pub fn spare(&self, nodes: usize) -> Spare {
+        Spare { counts: vec![0.0; BLOCK], block: vec![0.0; BLOCK], nodes: vec![0.0; nodes * BLOCK], first: Moments::new(self.columns) }
     }
 
     fn each(&self, counts: &[u8], spare: &mut [f32], mut give: impl FnMut(&[f32], &[f32], usize)) {

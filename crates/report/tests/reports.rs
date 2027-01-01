@@ -6,8 +6,8 @@ use std::path::Path;
 use calamine::{Data as Value, Reader, Xlsx, open_workbook_from_rs};
 use mimamsa_data::{Contents, Options, Progress, Rows, read};
 use mimamsa_model::{Kind, Measurement, Model};
-use mimamsa_report::{About, Cell, Chart, Chosen, Report, Table, bootstrap_report, excel, html, pls_report, sheet_names};
-use mimamsa_stats::{Bootstrap, Plan, Pls, Sample, Units, bootstrap, estimate, fit};
+use mimamsa_report::{About, Cell, Chart, Chosen, Report, Table, bootstrap_report, cb_bootstrap_report, cbsem_report, excel, html, pls_report, sheet_names};
+use mimamsa_stats::{Bootstrap, CbSem, Layout, Means, Plan, Pls, Sample, Units, bootstrap, bootstrap_cb, estimate, estimate_cb, fit};
 
 fn model() -> Model {
     let mut m = Model::new(Kind::PlsSem);
@@ -26,13 +26,34 @@ fn reports(m: &Model, how: &Pls, complete: bool) -> (Report, Report) {
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/simulated-survey.csv");
     let Ok(Contents::Rows(data, _)) = read(&file, &Options::default(), &Progress::default()) else { panic!("the survey can't be read") };
     let plan = Plan::new(m).unwrap();
-    let sample = Sample::new(&data, &Rows::All(data.rows), &plan, how.missing, &Progress::default()).unwrap();
+    let sample = Sample::new(&data, &Rows::All(data.rows), &plan.variables, how.missing, &Progress::default()).unwrap();
     let e = estimate(&plan, &sample, how).unwrap();
     let about = About { model_name: "Loyalty <1>".into(), data_name: "Survey".into(), group: None };
     let fits = fit(&plan, &e, &sample.correlations, sample.cases);
     let settings = Bootstrap { samples: 200, complete, ..Bootstrap::default() };
     let b = bootstrap(&plan, &sample, how, &settings, 7, &e, &Progress::default()).unwrap();
     (pls_report(&about, m, &plan, &sample, how, &e, &fits), bootstrap_report(&about, m, &plan, &sample, how, &settings, &e, &b))
+}
+
+fn cb_reports(m: &Model, how: &CbSem, complete: bool) -> (Report, Report) {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/simulated-survey.csv");
+    let Ok(Contents::Rows(data, _)) = read(&file, &Options::default(), &Progress::default()) else { panic!("the survey can't be read") };
+    let layout = Layout::new(m, how).unwrap();
+    let sample = Sample::new(&data, &Rows::All(data.rows), &layout.variables, how.missing, &Progress::default()).unwrap();
+    let e = estimate_cb(&layout, &sample, how, &Progress::default()).unwrap();
+    let about = About { model_name: "Loyalty <1>".into(), data_name: "Survey".into(), group: None };
+    let settings = Bootstrap { samples: 200, complete, ..Bootstrap::default() };
+    let b = bootstrap_cb(&layout, &sample, how, &settings, 7, &e, &Progress::default()).unwrap();
+    (cbsem_report(&about, m, &layout, &sample, how, &e), cb_bootstrap_report(&about, m, &layout, &sample, how, &settings, &e, &b))
+}
+
+fn cb_model(formative: bool) -> Model {
+    let mut m = model();
+    m.set_kind(Kind::CbSem);
+    if !formative {
+        m.constructs[1].measurement = Measurement::Reflective;
+    }
+    m
 }
 
 fn table<'a>(r: &'a Report, section: &str, title: &str) -> &'a Table {
@@ -121,6 +142,63 @@ fn numbers_stand_on_the_model() {
     assert!(lines.iter().flatten().all(|[x, y]| (1.0..=7.5).contains(x) && (1.0..=7.5).contains(y)), "{lines:?}");
 }
 
+#[test]
+fn a_covariance_based_report_has_all_results() {
+    let (cb, boot) = cb_reports(&cb_model(false), &CbSem::default(), true);
+    whole(&cb);
+    whole(&boot);
+    assert_eq!((cb.method.as_str(), boot.method.as_str()), ("CB-SEM", "CB-SEM bootstrapping"));
+    let paths = table(&cb, "Path coefficients", "Path coefficients");
+    assert!((value(paths, "QUAL → TRUST", "Standardized") - 0.5638).abs() < 1e-3 && value(paths, "QUAL → TRUST", "P values") < 1e-6);
+    let loadings = table(&cb, "Outer loadings", "Outer loadings");
+    assert!(value(loadings, "QUAL1 ← QUAL", "Unstandardized") == 1.0 && loadings.rows[0].cells[2].is_none(), "it is fixed");
+    assert!(loadings.columns[0].rule.is_some() && loadings.columns[1].rule.is_none());
+    assert!((value(table(&cb, "Model fit", "Model fit"), "Chi-square", "Estimated model") - 159.603).abs() < 1e-2);
+    assert!((value(table(&cb, "Model fit", "Size"), "Degrees of freedom", "Null model") - 190.0).abs() < 1e-9);
+    assert_eq!(table(&cb, "Covariances", "Covariances of constructs").rows.len(), 3);
+    assert_eq!(table(&cb, "Variances", "Variances of constructs").rows[2].name, "TRUST (unexplained)");
+    let first = &table(&cb, "Modification indices", "Covariances of errors").rows[0];
+    assert!(first.name == "TRUST3 ↔ SWITCH1" && matches!(first.cells[0], Some(Cell::Number(v)) if (v - 7.2029).abs() < 1e-3), "{first:?}");
+    assert!(cb.section("Means and intercepts").is_err() && cb.section("Normality").is_ok());
+
+    let tested = table(&boot, "Path coefficients", "Standardized path coefficients");
+    assert!(tested.rows.len() == 7 && value(tested, "QUAL → TRUST", "P values") < 0.001);
+    assert_eq!(boot.section("Path coefficients").unwrap().charts.len(), 7);
+    assert_eq!(table(&boot, "Outer loadings", "Unstandardized outer loadings").rows.len(), 14, "the other six are fixed");
+    assert!(value(table(&boot, "Model fit", "Chi-square"), "Chi-square", "P values") > 0.2);
+    assert_eq!(boot.sections[1].title, "Indirect effects");
+}
+
+#[test]
+fn a_measurement_model_is_shown_as_it_was_calculated() {
+    let (cfa, boot) = cb_reports(&cb_model(false), &CbSem { measurement_only: true, means: Means::Indicators, ..CbSem::default() }, false);
+    whole(&cfa);
+    whole(&boot);
+    assert_eq!(cfa.method, "CFA");
+    assert!(cfa.section("Path coefficients").is_err() && cfa.section("Means and intercepts").is_ok() && boot.section("Total effects").is_err());
+    let drawn = cfa.shown();
+    assert_eq!((drawn.paths.len(), drawn.covariances.len(), cfa.model.paths.len()), (0, 15, 7));
+    let n = cfa.numbers(Chosen::FIRST, 3);
+    assert!(n.covariances.len() == 15 && n.covariances.iter().all(|c| c.starts_with("0.") || c.starts_with("-0.")), "{n:?}");
+    assert!(n.errors.iter().flatten().all(|e| !e.is_empty()) && n.rests.iter().all(|r| r == "1.000"));
+}
+
+#[test]
+fn formative_constructs_have_weights() {
+    let mut m = cb_model(true);
+    m.covary_errors("SAT1", "LOY1").unwrap();
+    let (cb, boot) = cb_reports(&m, &CbSem::default(), true);
+    whole(&cb);
+    whole(&boot);
+    assert_eq!(table(&cb, "Outer loadings", "Weights of formative indicators").rows.len(), 3);
+    assert_eq!(table(&cb, "Covariances", "Covariances of formative indicators").rows.len(), 3);
+    let n = cb.numbers(Chosen { indicators: Some(1), ..Chosen::FIRST }, 2);
+    assert!(n.arms[1][0] == "1.00" && !n.error_covariances[0].is_empty() && !n.errors[1][0].is_empty());
+    assert!(cb.section("Reliability and validity").unwrap().tables[0].rows.iter().all(|r| r.name != "PRICE"));
+    let page = html(&cb, Chosen::FIRST, 3, "Made with Mimamsa", "Mimamsa (2026).");
+    assert!(!page.contains("NaN") && !page.contains(">inf"));
+}
+
 /// The smallest PNG there is.
 fn dot(_: &str, _: f32) -> Result<Vec<u8>, String> {
     Ok(vec![
@@ -132,7 +210,8 @@ fn dot(_: &str, _: f32) -> Result<Vec<u8>, String> {
 #[test]
 fn excel_files_hold_every_table() {
     let (pls, boot) = reports(&model(), &Pls::default(), true);
-    for report in [&pls, &boot] {
+    let (cb, cb_boot) = cb_reports(&cb_model(false), &CbSem::default(), true);
+    for report in [&pls, &boot, &cb, &cb_boot] {
         let bytes = excel(report, Chosen::FIRST, 3, "Made with Mimamsa", &dot).unwrap();
         let mut book: Xlsx<_> = open_workbook_from_rs(Cursor::new(bytes)).unwrap();
         let names = book.sheet_names();

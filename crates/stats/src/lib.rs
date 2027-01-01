@@ -5,6 +5,7 @@
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 mod bootstrap;
+mod cb;
 mod chance;
 mod fit;
 mod matrix;
@@ -13,6 +14,7 @@ mod pls;
 mod sample;
 
 pub use bootstrap::{Bootstrap, Bootstrapped, Exact, Interval, Part, Tested, bootstrap};
+pub use cb::{CbEstimate, CbFit, CbSem, Change, Effects, Estimated, Layout, Mardia, Means, Number, Reason, Role, Scale, Spot, Start, bootstrap_cb, estimate_cb, factor_scores};
 pub use fit::{Fit, fit};
 pub use matrix::Mat;
 pub use plan::{Moderated, Plan, Product, Weights};

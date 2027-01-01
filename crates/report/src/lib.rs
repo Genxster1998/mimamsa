@@ -4,19 +4,23 @@
 //! A report holds finished numbers and the model as it was, so that it stays
 //! the same whatever happens to the data, the model or the app.
 
+mod cbsem;
 mod chart;
 mod excel;
 mod html;
+mod parts;
 mod pls;
 
-use mimamsa_model::{Model, Numbers};
+use mimamsa_model::{Model, Numbers, Point};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub use cbsem::{cb_bootstrap_report, cbsem_report};
 pub use chart::{Chart, Drawn, Spot};
 pub use excel::{excel, sheet_names};
 pub use html::html;
-pub use pls::{About, bootstrap_report, pls_report};
+pub use parts::About;
+pub use pls::{bootstrap_report, pls_report};
 
 /// Later versions that write reports older ones can't read count this up.
 pub const FORMAT: u32 = 1;
@@ -34,6 +38,10 @@ pub struct Report {
     pub notes: Vec<String>,
     /// The model as it was.
     pub model: Model,
+    /// The model as it was calculated, if that is another one: a measurement
+    /// model without its paths, or one with covariances that nobody drew.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drawn: Option<Model>,
     pub marks: Marks,
     pub sections: Vec<Section>,
 }
@@ -48,6 +56,18 @@ pub struct Marks {
     pub paths: Vec<Mark>,
     /// For each indicator, construct after construct.
     pub indicators: Vec<Mark>,
+    /// For CB-SEM, what goes with each choice for the paths: on the covariances
+    /// of constructs, and beside what paths leave unexplained of them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub covariances: Vec<Mark>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rests: Vec<Mark>,
+    /// What goes with each choice for the indicators: beside their errors, and
+    /// on the covariances of these.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<Mark>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub error_covariances: Vec<Mark>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -140,6 +160,8 @@ pub enum Rule {
     F2,
     Htmt,
     Vif,
+    /// How far a covariance is from what the model implies, in standard errors.
+    Residual,
     /// A p value at this significance level.
     P(f64),
 }
@@ -160,6 +182,7 @@ impl Rule {
             Self::F2 => (value >= 0.15, value < 0.02),
             Self::Htmt => (value <= 0.85, value > 0.9),
             Self::Vif => (value <= 3.0, value > 5.0),
+            Self::Residual => (false, value.abs() > 2.58),
             Self::P(level) => (value <= level, value > level),
         };
         if good { Some(Tint::Good) } else { bad.then_some(Tint::Bad) }
@@ -173,6 +196,7 @@ impl Rule {
             Self::F2 => "Green from 0.15, red below 0.02".into(),
             Self::Htmt => "Green up to 0.85, red above 0.90".into(),
             Self::Vif => "Green up to 3, red above 5".into(),
+            Self::Residual => "Red beyond 2.58 in either direction".into(),
             Self::P(level) => format!("Green up to {}, red above", mimamsa_data::short(level)),
         }
     }
@@ -185,7 +209,7 @@ impl Rule {
             Self::F2 => Some(0.15),
             Self::Htmt => Some(0.85),
             Self::Vif => Some(3.0),
-            Self::P(_) => None,
+            Self::Residual | Self::P(_) => None,
         }
     }
 }
@@ -291,27 +315,42 @@ impl Report {
         format!("{}, {}", self.model_name, self.method)
     }
 
+    /// The model as its picture shows it.
+    pub fn shown(&self) -> &Model {
+        self.drawn.as_ref().unwrap_or(&self.model)
+    }
+
     /// The results to write on the picture of the model.
     pub fn numbers(&self, chosen: Chosen, digits: usize) -> Numbers {
         let of = |marks: &[Mark], at: Option<usize>, count: usize| {
             let mark = at.and_then(|at| marks.get(at));
             (0..count).map(|i| mark.map(|m| m.text(i, digits)).unwrap_or_default()).collect::<Vec<_>>()
         };
-        let m = &self.model;
-        let mut paths = of(&self.marks.paths, chosen.paths, m.paths.len() + m.moderations.len());
+        let (m, marks) = (self.shown(), &self.marks);
+        let mut paths = of(&marks.paths, chosen.paths, m.paths.len() + m.moderations.len());
         let moderations = paths.split_off(m.paths.len());
-        let mut indicators = of(&self.marks.indicators, chosen.indicators, m.constructs.iter().map(|c| c.indicators.len()).sum()).into_iter();
+        let of_items = |marks: &[Mark]| {
+            let mut all = of(marks, chosen.indicators, m.constructs.iter().map(|c| c.indicators.len()).sum()).into_iter();
+            m.constructs.iter().map(|c| all.by_ref().take(c.indicators.len()).collect()).collect()
+        };
         Numbers {
-            constructs: of(&self.marks.constructs, chosen.constructs, m.constructs.len()),
+            constructs: of(&marks.constructs, chosen.constructs, m.constructs.len()),
             paths,
             moderations,
-            arms: m.constructs.iter().map(|c| indicators.by_ref().take(c.indicators.len()).collect()).collect(),
+            arms: of_items(&marks.indicators),
+            covariances: of(&marks.covariances, chosen.paths, m.covariances.len()),
+            error_covariances: of(&marks.error_covariances, chosen.indicators, m.error_covariances.len()),
+            errors: of_items(&marks.errors),
+            rests: of(&marks.rests, chosen.paths, m.constructs.len()),
+            spread: true,
         }
     }
 
-    /// The model with its results, as an SVG image on white.
-    pub fn picture(&self, chosen: Chosen, digits: usize) -> String {
-        self.model.picture_with(&|_, _| false, &self.numbers(chosen, digits)).svg(self.model.bounds().grown(16.0), true)
+    /// The model with its results, as an SVG image on white, and its size.
+    pub fn picture(&self, chosen: Chosen, digits: usize) -> (String, Point) {
+        let (m, numbers) = (self.shown(), self.numbers(chosen, digits));
+        let room = m.bounds_with(&numbers).grown(16.0);
+        (m.picture_with(&|_, _| false, &numbers).svg(room, true), room.size())
     }
 }
 

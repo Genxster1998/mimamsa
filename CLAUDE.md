@@ -21,12 +21,18 @@ the backup, and its minutes cost money: start `Mac app` only when it's needed.
 - `crates/data`: reading files, conditions, sorting, statistics, new variables.
   No interface code. Missing answers stay in a column and `Answers` hides them.
 - `crates/model`: path models. Changing, checking, arranging and drawing them, as
-  shapes that the canvas and the exported images share. No interface code.
-- `crates/stats`: PLS-SEM and bootstrapping. `plan.rs` turns a model into what has
-  to be worked out, `sample.rs` goes through the rows, `pls.rs` estimates,
-  `fit.rs` is model fit, `bootstrap.rs` the samples. No interface code.
+  shapes that the canvas and the exported images share. `param.rs` names the
+  numbers of a CB-SEM model and holds its constraints. No interface code.
+- `crates/stats`: PLS-SEM, CB-SEM and bootstrapping. `plan.rs` turns a model into
+  what has to be worked out, `sample.rs` goes through the rows, `pls.rs`
+  estimates, `fit.rs` is model fit, `bootstrap.rs` the samples. No interface code.
+- `crates/stats/src/cb/`: CB-SEM. `layout.rs` turns a model into matrices of
+  numbers, `start.rs` says where to begin, `solve.rs` is maximum likelihood,
+  `fit.rs` the fit indices, `results.rs` all that is derived, `again.rs` the
+  bootstrap. It follows lavaan's conventions.
 - `crates/report`: results as sections of tables and charts, with SmartPLS's
-  limits for colours (`Rule`). The app, Excel and HTML all show these.
+  limits for colours (`Rule`). `pls.rs` and `cbsem.rs` write them from what
+  `parts.rs` offers. The app, Excel and HTML all show these.
 - `crates/app`: the app. `command.rs` and `commands/` are what it can do,
   `app.rs` its state, `project.rs` projects on disk and undo, `tabs.rs` what is
   open, `board.rs` how an open model is shown, `image.rs` models as image files,
@@ -39,7 +45,8 @@ the backup, and its minutes cost money: start `Mac app` only when it's needed.
   `results.rs` the pages of results.
 - `examples/`: a simulated survey whose right results are known, to check with.
 - `scripts/test-*` make the files and right results that tests compare with.
-  `test-pls` needs R with seminr and cSEM. R may run on the Mac.
+  `test-pls` needs R with seminr and cSEM, `test-cbsem` R with lavaan. R may run
+  on the Mac.
 - `refs/` (git-ignored): Mapache, GridCraft and the SmartPLS docs, to read.
 
 ## AI can do everything a person can

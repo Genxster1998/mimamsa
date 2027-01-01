@@ -16,7 +16,7 @@ Measured on this Mac in the finished stage 2, with 5M rows × 24 columns (354 MB
 - **Scrolling:** our own table widget. A frame takes 0.3 ms of work, and the slowest took 3.6 ms; a 120 Hz screen allows 8.3 ms. egui's built-in scrolling, which `egui_table` also uses, gets stuck near 1M rows.
 - **Sorting and filtering:** a filter took 5 ms, a sort 31 to 65 ms, all correlations 0.2 s.
 - **Memory:** about 400 MB with that data open.
-- **Analysis:** measured on the workstation in the finished stage 4, with 1M rows × 20 indicators. A PLS-SEM model takes 0.03 s and 1,000 bootstrap runs 2.8 s, so 10,000 would take about half a minute.
+- **Analysis:** measured on the workstation in the finished stage 4, with 1M rows × 20 indicators. A PLS-SEM model takes 0.03 s and 1,000 bootstrap runs 2.8 s, so 10,000 would take about half a minute. In stage 5, a CB-SEM model with 24 indicators takes 0.14 s and 500 bootstrap runs 2 s.
 - **No freezing:** loading, sorting, filtering and analysis run in the background. Long jobs show progress and can be cancelled.
 
 ## The main window
@@ -54,7 +54,7 @@ Arranged like VS Code, with Mapache's look:
 2. **Data and the main window:** build the window described above. Import CSV, TXT, Excel, SPSS, Stata and covariance matrices. Add scale types, missing values, groups and derived indicators. Done when 5M rows scroll, sort and filter smoothly. **Built.**
 3. **Model editor:** models in the left sidebar, drag indicators onto the canvas, connect constructs, reflective or formative, moderators, alignment, undo and image export. **Built.**
 4. **PLS-SEM core:** PLS, consistent PLS, bootstrapping, reliability, validity, model fit, mediation and moderation. Reports use SmartPLS's colour rules and export to Excel and HTML. This is the first usable version. **Built.**
-5. **CB-SEM core:** maximum likelihood, CFA, fit indices, constraints, mean structure, modification indices and bootstrapping.
+5. **CB-SEM core:** maximum likelihood, CFA, fit indices, constraints, mean structure, modification indices and bootstrapping. **Built.**
 6. **Rest of PLS-SEM:** PLSpredict, CVPAT, MICOM, MGA, permutation, IPMA, FIMIX, PLS-POS, CTA-PLS, higher-order and nonlinear models, model comparison, Gaussian copulas, weighted PLS, PCA, blindfolding and power analysis.
 7. **Rest of CB-SEM:** the other eight estimators (MLM, MLMV, MLMVS, MLR, GLS, ULS, DWLS, WLS), multigroup analysis, invariance, model comparison and moderation.
 8. **Beyond:** SmartPLS's regression, PROCESS, NCA and GSCA. Then descriptives, t-tests, ANOVA, nonparametric tests, factor analysis and panel models.

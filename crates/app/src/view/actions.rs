@@ -28,8 +28,8 @@ pub(crate) enum Needs {
     Picked,
     /// A model for CB-SEM.
     CbSem,
-    /// A model for PLS-SEM, or results of one.
-    PlsSem,
+    /// A model, or results of one.
+    Calculated,
     Results,
     Undo,
     Redo,
@@ -158,11 +158,11 @@ const DELETE_PARTS: Action = Action {
 };
 pub(crate) const ESTIMATE: Action = Action {
     icon: "play",
-    title: "Calculate PLS-SEM",
-    also: "estimate run algorithm consistent plsc path coefficients r-square reliability validity",
+    title: "Calculate the model",
+    also: "estimate run algorithm pls-sem cb-sem cfa factor analysis consistent plsc path coefficients r-square reliability validity fit",
     keys: "Cmd+R",
-    needs: Needs::PlsSem,
-    runs: |_| dialog("estimate_pls"),
+    needs: Needs::Calculated,
+    runs: |app| dialog(if covariance_based(app) { "estimate_cbsem" } else { "estimate_pls" }),
     ..PLAIN
 };
 pub(crate) const BOOTSTRAP: Action = Action {
@@ -170,8 +170,8 @@ pub(crate) const BOOTSTRAP: Action = Action {
     title: "Bootstrapping",
     also: "calculate significance test p values t confidence intervals mediation moderation",
     keys: "Cmd+Shift+R",
-    needs: Needs::PlsSem,
-    runs: |_| dialog("bootstrap_pls"),
+    needs: Needs::Calculated,
+    runs: |app| dialog(if covariance_based(app) { "bootstrap_cbsem" } else { "bootstrap_pls" }),
     ..PLAIN
 };
 pub(crate) const EXPORT_RESULTS: Action =
@@ -209,6 +209,11 @@ pub(crate) const RESULTS: Action =
     Action { icon: "chart-column", title: "Results", also: "show view", keys: "Cmd+4", runs: |app| view(app, View::Results), on: Some(|app| shows(app, View::Results)), ..PLAIN };
 pub(crate) const SETTINGS: Action = Action { icon: "settings", title: "Settings", also: "preferences theme dark light ai connect", keys: "Cmd+,", runs: |_| dialog("settings"), ..PLAIN };
 pub(crate) const ABOUT: Action = Action { icon: "info", title: "About Mimamsa", also: "version licence help", runs: |_| dialog("about"), ..PLAIN };
+
+/// Whether what would be calculated now is a CB-SEM model.
+fn covariance_based(app: &App) -> bool {
+    app.to_calculate(&None).and_then(|id| app.model(id)).is_ok_and(|m| m.model.kind == mimamsa_model::Kind::CbSem)
+}
 
 /// The toolbar, in groups.
 pub(crate) const TOOLBAR: &[&[&Action]] = &[&[&NEW_PROJECT, &IMPORT, &EXPORT], &[&UNDO, &REDO], &[&FILTER, &SORT, &MAKE_GROUPS, &LABELS], &[&REVERSE, &RECODE, &COMBINE, &DUMMIES], &[&CORRELATIONS]];
@@ -359,7 +364,6 @@ impl App {
         let steps = || self.project.as_ref().map(|p| p.steps()).unwrap_or_default();
         let matrix = || self.tab().and_then(|t| self.set(t.data).ok()).is_some_and(|d| d.is_matrix());
         let model = self.board().and_then(|b| self.model(b.model).ok()).map(|m| &m.model);
-        let calculated = || self.to_calculate(&None).ok().and_then(|id| self.model(id).ok());
         match action.needs {
             Needs::Undo if steps().0.is_none() => Some("There is nothing to undo."),
             Needs::Redo if steps().1.is_none() => Some("There is nothing to redo."),
@@ -367,11 +371,7 @@ impl App {
             Needs::Data | Needs::Answers if self.tab().is_none() => Some("Open some data first."),
             Needs::Tab if self.front.is_none() => Some("Open some data or a model first."),
             Needs::Results if self.binder().is_none() => Some("Open some results first."),
-            Needs::PlsSem => match calculated() {
-                None => Some("Open a model first."),
-                Some(m) if m.model.kind != mimamsa_model::Kind::PlsSem => Some("CB-SEM models can't be calculated yet."),
-                Some(_) => None,
-            },
+            Needs::Calculated if self.to_calculate(&None).is_err() => Some("Open a model first."),
             Needs::Model | Needs::Constructs | Needs::Several | Needs::Picked | Needs::CbSem if model.is_none() => Some("Open a model first."),
             Needs::Constructs if model.is_some_and(|m| m.constructs.is_empty()) => Some("The model has no constructs yet."),
             Needs::Several if self.board().is_some_and(|b| b.picked.constructs.len() < 2) => Some("Select two or more constructs first."),

@@ -11,7 +11,7 @@ use serde_json::{Value as Json, json};
 
 use super::actions::{ARRANGE, EXPORT_MODEL, FROM_NAMES, IMPORT, TOOL_CONSTRUCT};
 use super::dialogs::take_keyboard;
-use super::moves::{Hit, View, bent, hit, inside, line_up, lined_up, middle, moved, placement, segment};
+use super::moves::{Hit, View, apart, bent, equal, hit, inside, line_up, lined_up, middle, moved, placement, segment};
 use crate::app::App;
 use crate::board::{Board, Checked, Hand, Named, Tool, Typing, ZOOM};
 
@@ -52,7 +52,7 @@ impl App {
         let bar = zoom_bar(room);
         let Some(board) = self.board_mut() else { return };
         if std::mem::take(&mut board.fit) {
-            let view = View::of_all(room, set.model.bounds());
+            let view = View::of_all(room, set.model.bounds_with(&set.model.laid_down()));
             (board.zoom, board.centre) = (view.zoom, view.centre);
         }
         let find = |name: &str| data.and_then(|d| d.variables().iter().find(|v| v.variable.name == name)).map(|v| &v.variable);
@@ -279,10 +279,7 @@ impl Canvas<'_> {
         let hit = self.hit(places, Some(from));
         self.board.hand = match (self.board.tool, hit) {
             (Tool::Construct | Tool::Note, _) => Hand::Empty,
-            (Tool::Connect | Tool::Covary, hit) => match hit.as_ref().and_then(Hit::construct) {
-                Some(name) => Hand::Line { from: name.into() },
-                None => Hand::Pan,
-            },
+            (Tool::Connect | Tool::Covary, hit) => self.begun(hit.as_ref()).unwrap_or(Hand::Pan),
             (Tool::Select, Some(Hit::Bend(path, at))) => Hand::Bend { path: (path.from, path.to), at, new: false },
             (Tool::Select, Some(hit)) => {
                 if !hit.is_in(&self.board.picked) {
@@ -293,7 +290,7 @@ impl Canvas<'_> {
                         let n = self.model.paths.iter().position(|p| p.from == path.from && p.to == path.to).unwrap_or(0);
                         Hand::Bend { at: segment(&places.paths[n], from), path: (path.from, path.to), new: true }
                     }
-                    Hit::Moderation(_) | Hit::Covariance(_) => Hand::Empty,
+                    Hit::Moderation(_) | Hit::Covariance(_) | Hit::ErrorCovariance(_) => Hand::Empty,
                     _ => Hand::Move { from },
                 }
             }
@@ -313,8 +310,8 @@ impl Canvas<'_> {
                 let (by, _) = lined_up(self.model, places, &self.board.picked, at - from, self.near());
                 self.put(by);
             }
-            (Hand::Line { from }, at) => {
-                self.join(&from, self.hit(places, at));
+            (line @ (Hand::Line { .. } | Hand::Bow { .. }), at) => {
+                self.join(&line, self.hit(places, at));
             }
             (Hand::Bend { path, at: n, new }, Some(at)) => {
                 let bends = self.bend(&path, n, new, at);
@@ -339,16 +336,12 @@ impl Canvas<'_> {
             },
             Tool::Connect | Tool::Covary => match std::mem::take(&mut self.board.hand) {
                 // The second press ends the line that the first one began.
-                Hand::Line { from } => {
-                    if !self.join(&from, hit.clone()) && hit.is_some() {
-                        self.board.hand = Hand::Line { from };
+                line @ (Hand::Line { .. } | Hand::Bow { .. }) => {
+                    if !self.join(&line, hit.clone()) && hit.is_some() {
+                        self.board.hand = line;
                     }
                 }
-                _ => {
-                    if let Some(name) = hit.as_ref().and_then(Hit::construct) {
-                        self.board.hand = Hand::Line { from: name.into() };
-                    }
-                }
+                _ => self.board.hand = self.begun(hit.as_ref()).unwrap_or_default(),
             },
             Tool::Construct => {
                 self.ask("add_constructs", json!({ "constructs": [{ "x": at.x, "y": at.y }] }));
@@ -369,9 +362,29 @@ impl Canvas<'_> {
         }
     }
 
-    /// Draws a line from a construct to what was hit. False if that can't be.
-    fn join(&mut self, from: &str, to: Option<Hit>) -> bool {
+    /// The line that begins at what was hit.
+    fn begun(&self, hit: Option<&Hit>) -> Option<Hand> {
+        match hit? {
+            Hit::Indicator(one) if self.board.tool == Tool::Covary => Some(Hand::Bow { from: one.clone() }),
+            hit => hit.construct().map(|name| Hand::Line { from: name.into() }),
+        }
+    }
+
+    /// Ends a line at what was hit. False if that can't be.
+    fn join(&mut self, line: &Hand, to: Option<Hit>) -> bool {
         let covary = self.board.tool == Tool::Covary;
+        let from = match line {
+            Hand::Line { from } => from.as_str(),
+            Hand::Bow { from } => {
+                let Some(Hit::Indicator(to)) = to.filter(|_| covary) else { return false };
+                if to.indicator == from.indicator {
+                    return false;
+                }
+                self.ask("add_covariances", json!({ "error_covariances": [{ "a": from.indicator, "b": to.indicator }] }));
+                return true;
+            }
+            _ => return false,
+        };
         match to {
             Some(hit) if hit.construct().is_some_and(|to| to != from) => {
                 let to = hit.construct().unwrap_or_default();
@@ -437,7 +450,7 @@ impl Canvas<'_> {
         match (&self.board.hand, self.board.tool) {
             (Hand::Pan, _) => return CursorIcon::Grabbing,
             (Hand::Move { .. } | Hand::Bend { .. }, _) => return CursorIcon::Move,
-            (Hand::Frame { .. } | Hand::Line { .. }, _) | (_, Tool::Construct | Tool::Note) => return CursorIcon::Crosshair,
+            (Hand::Frame { .. } | Hand::Line { .. } | Hand::Bow { .. }, _) | (_, Tool::Construct | Tool::Note) => return CursorIcon::Crosshair,
             _ => {}
         }
         if ui.input(|i| i.key_down(Key::Space)) {
@@ -533,7 +546,12 @@ impl Canvas<'_> {
         painter.rect_filled(view.room, 0.0, ui::diagram::canvas_bg(ui));
         dots(ui, view);
         let z = view.zoom;
-        paint(ui, view, &m.picture(&|_, name| self.checked.wrong.contains(name)).shapes);
+        let shapes = m.picture_with(&|_, name| self.checked.wrong.contains(name), &m.laid_down()).shapes;
+        // Selected lines are above the others, and below what is written on them.
+        let lines = shapes.iter().take_while(|s| matches!(s, Shape::Line { .. } | Shape::Tip { .. } | Shape::Oval { line: Ink::Arm, .. })).count();
+        paint(ui, view, &shapes[..lines]);
+        self.paint_picked_lines(ui, m, places);
+        paint(ui, view, &shapes[lines..]);
         // What is wrong with a construct is told by its name, and marked here.
         for (c, place) in m.constructs.iter().zip(&places.constructs) {
             if self.checked.problems.iter().any(|p| p.construct.as_ref() == Some(&c.name)) {
@@ -572,6 +590,9 @@ impl Canvas<'_> {
         for (one, line) in m.covariances.iter().zip(&places.covariances) {
             node(ui, Hit::Covariance(one.clone()), small(mimamsa_model::along(line, 0.5)), format!("Covariance of {} and {}", one.a, one.b));
         }
+        for (one, line) in m.error_covariances.iter().zip(&places.error_covariances).filter(|(_, l)| l.len() > 1) {
+            node(ui, Hit::ErrorCovariance(one.clone()), small(mimamsa_model::along(line, 0.5)), format!("Covariance of the errors of {} and {}", one.a, one.b));
+        }
         for (one, (at, _)) in m.moderations.iter().zip(&places.moderations) {
             node(ui, Hit::Moderation(one.clone()), small(*at), format!("{} on {}", one.name(), one.to));
         }
@@ -608,21 +629,28 @@ impl Canvas<'_> {
                 painter.rect_stroke(view.shown_rect(*rect).expand(2.0), 4.0, accent, egui::StrokeKind::Middle);
             }
         }
-        for (p, line) in m.paths.iter().zip(&places.paths).filter(|(p, l)| l.len() > 1 && picked.paths.iter().any(|e| e.from == p.from && e.to == p.to)) {
-            painter.line(line.iter().map(|p| view.shown(*p)).collect(), Stroke::new(2.5, accent.color));
-            arrow_tip(ui, view, line[line.len() - 1], line[line.len() - 2], accent.color);
-            for bend in &p.bends {
-                painter.rect(egui::Rect::from_center_size(view.shown(*bend), egui::Vec2::splat(8.0)), 1.0, ui::diagram::canvas_bg(ui), accent, egui::StrokeKind::Middle);
-            }
-        }
-        for (_, line) in m.covariances.iter().zip(&places.covariances).filter(|(c, _)| picked.covariances.contains(c)) {
-            painter.line(line.iter().map(|p| view.shown(*p)).collect(), Stroke::new(2.5, accent.color));
+        for bend in m.paths.iter().filter(|p| picked.paths.iter().any(|e| e.from == p.from && e.to == p.to)).flat_map(|p| &p.bends) {
+            painter.rect(egui::Rect::from_center_size(view.shown(*bend), egui::Vec2::splat(8.0)), 1.0, ui::diagram::canvas_bg(ui), accent, egui::StrokeKind::Middle);
         }
         for (_, (at, _)) in m.moderations.iter().zip(&places.moderations).filter(|(a, _)| picked.moderations.contains(a)) {
             painter.circle_stroke(view.shown(*at), mimamsa_model::NODE * view.zoom + 3.0, accent);
         }
         for (_, rect) in places.notes.iter().enumerate().filter(|(n, _)| picked.notes.contains(&(n + 1))) {
             painter.rect_stroke(view.shown_rect(*rect).expand(2.0), 5.0, accent, egui::StrokeKind::Middle);
+        }
+    }
+
+    fn paint_picked_lines(&self, ui: &egui::Ui, m: &Model, places: &Places) {
+        let (view, picked, accent) = (&self.view, &self.board.picked, ui::color::accent_indicator(ui));
+        let paths = m.paths.iter().zip(&places.paths).filter(|(p, _)| picked.paths.iter().any(|e| e.from == p.from && e.to == p.to)).map(|(_, l)| (l, false));
+        let bows = m.covariances.iter().zip(&places.covariances).filter(|(c, _)| picked.covariances.contains(c)).map(|(_, l)| (l, true));
+        let more = m.error_covariances.iter().zip(&places.error_covariances).filter(|(c, _)| picked.error_covariances.contains(c)).map(|(_, l)| (l, true));
+        for (line, both) in paths.chain(bows).chain(more).filter(|(l, _)| l.len() > 1) {
+            ui.painter().line(line.iter().map(|p| view.shown(*p)).collect(), Stroke::new(2.5, accent));
+            arrow_tip(ui, view, line[line.len() - 1], line[line.len() - 2], accent);
+            if both {
+                arrow_tip(ui, view, line[0], line[1], accent);
+            }
         }
     }
 
@@ -667,6 +695,24 @@ impl Canvas<'_> {
                 let begin = start.edge(end);
                 painter.extend(egui::Shape::dashed_line(&[view.shown(begin), view.shown(end)], Stroke::new(2.0, accent), 6.0, 4.0));
                 arrow_tip(ui, view, end, begin, accent);
+            }
+            Hand::Bow { from } => {
+                let beside = |one: &mimamsa_model::One| {
+                    let (c, place) = self.model.constructs.iter().zip(&places.constructs).find(|(c, _)| c.name == one.construct)?;
+                    let i = c.indicators.iter().position(|i| i.name == one.indicator)?;
+                    Some((*place.boxes.get(i)?, place.errors.get(i).copied()))
+                };
+                let Some((rect, error)) = beside(from) else { return };
+                let begin = error.unwrap_or(rect.centre());
+                let mut end = at;
+                if let Some(Hit::Indicator(to)) = hit(self.model, places, &Parts::default(), at, self.near())
+                    && to.indicator != from.indicator
+                    && let Some((rect, error)) = beside(&to)
+                {
+                    painter.rect_stroke(view.shown_rect(rect).expand(2.0), 4.0, Stroke::new(3.0, accent), egui::StrokeKind::Middle);
+                    end = error.unwrap_or(rect.centre());
+                }
+                painter.extend(egui::Shape::dashed_line(&[view.shown(begin), view.shown(end)], Stroke::new(2.0, accent), 6.0, 4.0));
             }
             Hand::Move { .. } => {
                 if let Some(to) = self.new_home(places, at) {
@@ -779,6 +825,20 @@ impl Canvas<'_> {
                 if !out.is_empty() && item(ui, "undo-2", "Put back in the row") {
                     self.ask("place_in_model", json!({ "indicators": out }));
                 }
+            }
+            if let ([one], 1, Kind::CbSem) = (picked.indicators.as_slice(), picked.len(), self.model.kind)
+                && item(ui, "spline", "Draw a covariance of its error")
+            {
+                (self.board.tool, self.board.hand) = (Tool::Covary, Hand::Bow { from: one.clone() });
+            }
+            let pairs = apart(self.model, &picked);
+            if !pairs.is_empty() && item(ui, "spline", "Let their errors covary") {
+                self.ask("add_covariances", json!({ "error_covariances": pairs }));
+            }
+            if let Some(constraints) = equal(self.model, &picked)
+                && item(ui, "equal", "Estimate as equal")
+            {
+                self.ask("constrain_model", constraints);
             }
             if let ([n], 1) = (picked.notes.as_slice(), picked.len())
                 && item(ui, "pencil", "Change the text")

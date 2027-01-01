@@ -96,6 +96,87 @@ pub fn t_quantile(p: f64, freedom: f64) -> f64 {
     0.5 * (low + high)
 }
 
+/// The part of a gamma distribution with shape `a` above `x`.
+fn gamma_above(a: f64, x: f64) -> f64 {
+    if !(a > 0.0) || x.is_nan() {
+        return f64::NAN;
+    }
+    if x <= 0.0 {
+        return 1.0;
+    }
+    let front = (a * x.ln() - x - libm::lgamma(a)).exp();
+    if x < a + 1.0 {
+        // A series for the part below.
+        let (mut term, mut sum, mut n) = (1.0 / a, 1.0 / a, a);
+        while term > sum * 1e-17 {
+            n += 1.0;
+            term *= x / n;
+            sum += term;
+        }
+        return 1.0 - front * sum;
+    }
+    // A continued fraction, worked out from its front (Lentz).
+    let mut b = x + 1.0 - a;
+    let mut c = 1e300;
+    let mut d = 1.0 / b;
+    let mut f = d;
+    for i in 1..100_000 {
+        let i = f64::from(i);
+        let over = -i * (i - a);
+        b += 2.0;
+        d = 1.0 / (over * d + b);
+        c = b + over / c;
+        f *= c * d;
+        if (c * d - 1.0).abs() < 1e-15 {
+            break;
+        }
+    }
+    front * f
+}
+
+/// How likely a chi² value is at least this large if the model is right.
+pub fn chi2_above(chi2: f64, freedom: f64) -> f64 {
+    gamma_above(freedom * 0.5, chi2 * 0.5)
+}
+
+/// How likely a chi² value is at most this large if the model is off by `far`
+/// (the non-central chi² distribution).
+pub fn chi2_far(chi2: f64, freedom: f64, far: f64) -> f64 {
+    let (a, x, mean) = (freedom * 0.5, chi2 * 0.5, far * 0.5);
+    if mean <= 0.0 {
+        return 1.0 - chi2_above(chi2, freedom);
+    }
+    if x <= 0.0 {
+        return 0.0;
+    }
+    // A mixture of chi² distributions, from the most likely one outwards.
+    let middle = mean.floor();
+    let weight = (middle * mean.ln() - mean - libm::lgamma(middle + 1.0)).exp();
+    let below = 1.0 - gamma_above(a + middle, x);
+    let step = ((a + middle) * x.ln() - x - libm::lgamma(a + middle + 1.0)).exp();
+    let mut sum = weight * below;
+    let (mut w, mut b, mut s, mut j) = (weight, below, step, middle);
+    while w > 1e-18 {
+        b -= s;
+        j += 1.0;
+        s *= x / (a + j);
+        w *= mean / j;
+        if b <= 0.0 {
+            break;
+        }
+        sum += w * b;
+    }
+    let (mut w, mut b, mut s, mut j) = (weight, below, step, middle);
+    while j > 0.0 && w > 1e-18 {
+        s *= (a + j) / x;
+        b += s;
+        w *= j / mean;
+        j -= 1.0;
+        sum += w * b.min(1.0);
+    }
+    sum.clamp(0.0, 1.0)
+}
+
 /// Random numbers that are the same for the same seed, in every version of the
 /// app and on every computer (xoshiro256++, by Blackman and Vigna).
 pub struct Random([u64; 4]);
@@ -167,6 +248,14 @@ mod tests {
         near(t_both(0.0, 7.0), 1.0);
         near(t_quantile(0.975, 9999.0), 1.960201263621357);
         near(t_quantile(0.05, 4.0), -2.13184678632665);
+        near(chi2_above(3.0, 2.0), 0.2231301601484298);
+        near(chi2_above(50.0, 60.0), 0.8178960840225);
+        near(chi2_above(0.0, 1.0), 1.0);
+        near(chi2_far(10.0, 5.0, 3.0), 0.7172368464311);
+        near(chi2_far(200.0, 160.0, 20.0), 0.8417860508575);
+        near(chi2_far(85.3, 24.0, 60.5), 0.540754044954);
+        near(chi2_far(10.0, 5.0, 0.0), 1.0 - chi2_above(10.0, 5.0));
+        assert!(chi2_far(85.3, 24.0, 5000.0) < 1e-100);
     }
 
     #[test]

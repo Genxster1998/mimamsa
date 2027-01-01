@@ -142,7 +142,7 @@ fn contents(sheet: &mut Worksheet, report: &Report, chosen: Chosen, digits: usiz
         Ok(row)
     };
     write().map_err(trouble)?;
-    let image = png(&report.picture(chosen, digits), SHARP)?;
+    let image = png(&report.picture(chosen, digits).0, SHARP)?;
     sheet.insert_image(3, 2, &picture(&image).map_err(trouble)?).map_err(trouble)?;
     Ok(())
 }

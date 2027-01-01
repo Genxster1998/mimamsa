@@ -66,7 +66,20 @@ impl Default for Bootstrap {
 
 /// The results of one sample: all numbers, those of the fit, and how sure the
 /// numbers are if that was asked for.
-type One = (Vec<f32>, [f64; 6], Vec<f32>);
+type One = (Vec<f32>, Vec<f64>, Vec<f32>);
+
+/// A model that can be estimated again from some of the rows.
+pub(crate) trait Again: Sync {
+    /// Memory that one sample after another can use.
+    type Spare;
+
+    fn spare(&self) -> Self::Spare;
+
+    /// Estimates it from a sample that has each row this often: all numbers
+    /// that are tested and, if `fit` is wanted, how well a model that is right
+    /// would fit. `None` if it can't be estimated.
+    fn again(&self, counts: &[u8], spare: &mut Self::Spare, fit: bool) -> Option<(Vec<f32>, Vec<f64>)>;
+}
 
 /// A kind of result that is tested.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -95,6 +108,13 @@ pub enum Part {
     /// Between each construct and those before it in the model.
     Htmt,
     Correlations,
+    /// Of CB-SEM: all of `Layout::numbers`, as they are and standardized.
+    Numbers,
+    Standardized,
+    /// Of CB-SEM: the effects from above, standardized.
+    TotalStandardized,
+    IndirectStandardized,
+    SpecificStandardized,
 }
 
 /// What the samples say about one result.
@@ -133,6 +153,8 @@ pub struct Bootstrapped {
     pub parts: Vec<(Part, Vec<Tested>)>,
     /// SRMR, d_ULS and d_G of the saturated and of the estimated model.
     pub fit: Option<[[Exact; 3]; 2]>,
+    /// The chi² of a CB-SEM model.
+    pub chi2: Option<Exact>,
     pub samples: u32,
     /// Samples in which the model couldn't be estimated.
     pub failed: u32,
@@ -198,17 +220,23 @@ impl Run<'_> {
     fn known<'a>(&'a self, drawn: &'a Drawn, correlations: &'a Mat) -> Known<'a> {
         Known { cases: self.stored.rows as f64, correlations, means: &drawn.means, deviations: &drawn.deviations, own_means: &self.sample.means, own_deviations: &self.sample.deviations }
     }
+}
 
-    /// Estimates the model from a sample that has each row this often. Also
-    /// gives the fit, if it is wanted.
-    fn one(&self, counts: &[u8], spare: &mut Spare, fit: bool) -> Option<(Vec<f32>, [f64; 6])> {
+impl Again for Run<'_> {
+    type Spare = Spare;
+
+    fn spare(&self) -> Spare {
+        self.stored.spare(self.plan.nodes())
+    }
+
+    fn again(&self, counts: &[u8], spare: &mut Spare, fit: bool) -> Option<(Vec<f32>, Vec<f64>)> {
         let drawn = self.stored.draw(counts, spare)?;
         let again = std::cell::RefCell::new(spare);
         let second = |lines: &[_]| self.stored.second(counts, self.plan, lines, &mut again.borrow_mut());
         let found = solve(self.plan, self.how, &self.known(&drawn, &drawn.correlations), &second, self.complete).ok()?;
         let numbers: Vec<f32> = collect(self.plan, &found, self.complete).into_iter().flat_map(|(_, v)| v).map(|v| v as f32).collect();
         // The same sample of answers that the model does fit (Bollen and Stine).
-        let mut fits = [f64::NAN; 6];
+        let mut fits = vec![f64::NAN; self.turns.len() * 3];
         if fit {
             let plain = Plan { products: Vec::new(), before: (0..self.plan.constructs()).map(|c| self.plan.plain_before(c)).collect(), chains: Vec::new(), moderated: Vec::new(), ..self.plan.clone() };
             for (i, turn) in self.turns.iter().enumerate() {
@@ -226,17 +254,10 @@ impl Run<'_> {
 
 /// Draws samples and estimates the model from each.
 pub fn bootstrap(plan: &Plan, sample: &Sample, how: &Pls, settings: &Bootstrap, seed: u64, estimate: &Estimate, progress: &Progress) -> Result<Bootstrapped, String> {
-    if !sample.has_rows() {
-        return Err("Bootstrapping draws rows of answers, and this data is a matrix.".into());
-    }
-    let samples = settings.samples.clamp(100, 100_000);
     let original = collect(plan, estimate, settings.complete);
-    let width: usize = original.iter().map(|(_, v)| v.len()).sum();
-    if width * samples as usize > 2_000_000_000 {
-        return Err("This model has too many results to keep for so many samples. Choose fewer samples, or only the most important results.".into());
-    }
+    can_draw(sample, settings, &original)?;
     let mut run = Run { plan, how, sample, stored: sample.stored(), complete: settings.complete, turns: Vec::new() };
-    let mut exact = None;
+    let mut exact = Vec::new();
     // An indicator that two constructs have can't be told apart from itself.
     if settings.complete && plan.items.iter().map(Vec::len).sum::<usize>() == plan.variables.len() {
         let s = observed(plan, &sample.correlations);
@@ -248,20 +269,45 @@ pub fn bootstrap(plan: &Plan, sample: &Sample, how: &Pls, settings: &Bootstrap, 
             Some(Mat::from_fn(turn.rows, turn.columns, |i, j| turn[(at(i), at(j))]))
         };
         let models: Option<Vec<Mat>> = [true, false].into_iter().map(|saturated| implied(plan, estimate, &s, saturated)).collect();
-        if let Some(turns) = models.as_ref().and_then(|m| m.iter().map(turn).collect::<Option<Vec<_>>>()) {
+        if let Some(models) = models
+            && let Some(turns) = models.iter().map(turn).collect::<Option<Vec<_>>>()
+        {
             run.turns = turns;
-            exact = models.map(|m| [0, 1].map(|i| compare(&s, &m[i], 0.0, true).numbers()));
+            exact = models.iter().flat_map(|m| compare(&s, m, 0.0, true).numbers()).collect();
         }
     }
+    let (mut out, exact) = repeat(&run, sample.cases, &original, &exact, settings, seed, progress)?;
+    if let Ok(all) = <[Exact; 6]>::try_from(exact) {
+        let [a, b, c, d, e, f] = all;
+        out.fit = Some([[a, b, c], [d, e, f]]);
+    }
+    Ok(out)
+}
+
+/// Whether samples can be drawn, and their results be kept.
+pub(crate) fn can_draw(sample: &Sample, settings: &Bootstrap, original: &[(Part, Vec<f64>)]) -> Result<(), String> {
+    if !sample.has_rows() {
+        return Err("Bootstrapping draws rows of answers, and this data is a matrix.".into());
+    }
+    let width: usize = original.iter().map(|(_, v)| v.len()).sum();
+    if width * settings.samples.clamp(100, 100_000) as usize > 2_000_000_000 {
+        return Err("This model has too many results to keep for so many samples. Choose fewer samples, or only the most important results.".into());
+    }
+    Ok(())
+}
+
+/// Estimates a model from one sample after another, and says how far the
+/// results differ. `exact` is the fit of the original, if that is tested too.
+pub(crate) fn repeat<A: Again>(run: &A, rows: usize, original: &[(Part, Vec<f64>)], exact: &[f64], settings: &Bootstrap, seed: u64, progress: &Progress) -> Result<(Bootstrapped, Vec<Exact>), String> {
+    let samples = settings.samples.clamp(100, 100_000);
     let studentized = settings.interval == Interval::Studentized;
-    let groups = if settings.interval == Interval::BiasCorrected { sample.cases.min(GROUPS) } else { 0 };
+    let groups = if settings.interval == Interval::BiasCorrected { rows.min(GROUPS) } else { 0 };
     progress.begin(u64::from(samples) * if studentized { INNER + 1 } else { 1 } + groups as u64);
 
-    let rows = sample.cases;
-    let draw = |(spare, counts): &mut (Spare, Vec<u8>), number: u32| -> Result<Option<One>, String> {
+    let draw = |(spare, counts): &mut (A::Spare, Vec<u8>), number: u32| -> Result<Option<One>, String> {
         progress.check()?;
         Random::new(seed, u64::from(number)).draw(rows, counts);
-        let done = run.one(counts, spare, !run.turns.is_empty());
+        let done = run.again(counts, spare, !exact.is_empty());
         progress.add(1);
         let Some((numbers, fits)) = done else { return Ok(None) };
         let mut errors = Vec::new();
@@ -274,7 +320,7 @@ pub fn bootstrap(plan: &Plan, sample: &Sample, how: &Pls, settings: &Bootstrap, 
                 Random::new(seed ^ 0x5bd1_e995, u64::from(number) * INNER + i).draw(list.len(), &mut inner);
                 counts.fill(0);
                 inner.iter().zip(&list).for_each(|(n, row)| counts[*row as usize] = counts[*row as usize].saturating_add(*n));
-                if let Some((again, _)) = run.one(counts, spare, false) {
+                if let Some((again, _)) = run.again(counts, spare, false) {
                     for ((n, sum, square), (v, first)) in sums.iter_mut().zip(again.iter().zip(&numbers)) {
                         let off = f64::from(v - first);
                         if off.is_finite() {
@@ -288,14 +334,14 @@ pub fn bootstrap(plan: &Plan, sample: &Sample, how: &Pls, settings: &Bootstrap, 
         }
         Ok(Some((numbers, fits, errors)))
     };
-    let fresh = || (run.stored.spare(plan), Vec::new());
+    let fresh = || (run.spare(), Vec::new());
     let all: Vec<_> = (0..samples).into_par_iter().map_init(fresh, draw).collect::<Result<_, String>>()?;
-    let without = |(spare, counts): &mut (Spare, Vec<u8>), group: usize| -> Result<Option<Vec<f32>>, String> {
+    let without = |(spare, counts): &mut (A::Spare, Vec<u8>), group: usize| -> Result<Option<Vec<f32>>, String> {
         progress.check()?;
         counts.clear();
         counts.resize(rows, 1);
         counts[group * rows / groups..(group + 1) * rows / groups].fill(0);
-        let done = run.one(counts, spare, false).map(|(numbers, _)| numbers);
+        let done = run.again(counts, spare, false).map(|(numbers, _)| numbers);
         progress.add(1);
         Ok(done)
     };
@@ -314,17 +360,14 @@ pub fn bootstrap(plan: &Plan, sample: &Sample, how: &Pls, settings: &Bootstrap, 
     let flat: Vec<(usize, f64)> = original.iter().flat_map(|(_, v)| v.iter().copied()).enumerate().collect();
     let mut tested = flat.into_par_iter().map(judge).collect::<Vec<_>>().into_iter();
     let parts = original.iter().map(|(part, v)| (*part, tested.by_ref().take(v.len()).collect())).collect();
-    let fit = exact.map(|exact: [[f64; 3]; 2]| {
-        [0, 1].map(|model| {
-            [0, 1, 2].map(|i| {
-                let mut values: Vec<f64> = good.iter().map(|g| g.1[model * 3 + i]).filter(|v| v.is_finite()).collect();
-                values.sort_unstable_by(f64::total_cmp);
-                let (original, n) = (exact[model][i], values.len() as f64);
-                Exact { original, mean: values.iter().sum::<f64>() / n, bounds: [quantile(&values, 0.95), quantile(&values, 0.99)], p: values.iter().filter(|v| **v >= original).count() as f64 / n }
-            })
-        })
-    });
-    Ok(Bootstrapped { parts, fit, samples, failed: samples - good.len() as u32, seed })
+    let of = |(i, original): (usize, &f64)| {
+        let mut values: Vec<f64> = good.iter().map(|g| g.1[i]).filter(|v| v.is_finite()).collect();
+        values.sort_unstable_by(f64::total_cmp);
+        let n = values.len() as f64;
+        Exact { original: *original, mean: values.iter().sum::<f64>() / n, bounds: [quantile(&values, 0.95), quantile(&values, 0.99)], p: values.iter().filter(|v| *v >= original).count() as f64 / n }
+    };
+    let exact = exact.iter().enumerate().map(of).collect();
+    Ok((Bootstrapped { parts, fit: None, chi2: None, samples, failed: samples - good.len() as u32, seed }, exact))
 }
 
 /// The value that this part of the sorted ones are below, between two of them

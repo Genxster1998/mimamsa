@@ -5,7 +5,7 @@ use mimamsa_data::tidy;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Construct, Covariance, Indicator, Kind, Model, Moderation, Path, Point, Rect, Side, name_for};
+use crate::{Construct, Covariance, ErrorCovariance, Indicator, Kind, Model, Moderation, Path, Point, Rect, Side, name_for};
 
 /// An indicator of one construct. Another one may have the same variable.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -40,6 +40,8 @@ pub struct Parts {
     pub moderations: Vec<Moderation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub covariances: Vec<Covariance>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub error_covariances: Vec<ErrorCovariance>,
     /// Notes by their numbers in the list of notes, from 1.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<usize>,
@@ -47,7 +49,7 @@ pub struct Parts {
 
 impl Parts {
     pub fn len(&self) -> usize {
-        self.constructs.len() + self.indicators.len() + self.paths.len() + self.moderations.len() + self.covariances.len() + self.notes.len()
+        self.constructs.len() + self.indicators.len() + self.paths.len() + self.moderations.len() + self.covariances.len() + self.error_covariances.len() + self.notes.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -61,6 +63,7 @@ impl Parts {
         self.paths.retain(|p| m.path(&p.from, &p.to).is_some());
         self.moderations.retain(|a| m.moderations.contains(a));
         self.covariances.retain(|a| m.covariances.iter().any(|b| b.is_of(&a.a, &a.b)));
+        self.error_covariances.retain(|a| m.error_covariances.iter().any(|b| b.is_of(&a.a, &a.b)));
         self.notes.retain(|n| (1..=m.notes.len()).contains(n));
     }
 
@@ -77,6 +80,7 @@ impl Parts {
             .or_else(|| first(&self.paths, &known.paths).map(|p| format!("There is no path from {} to {}.", p.from, p.to)))
             .or_else(|| first(&self.moderations, &known.moderations).map(|a| format!("There is no effect of {} on {}.", a.name(), a.to)))
             .or_else(|| first(&self.covariances, &known.covariances).map(|a| format!("There is no covariance of {} and {}.", a.a, a.b)))
+            .or_else(|| first(&self.error_covariances, &known.error_covariances).map(|a| format!("The errors of {} and {} don't covary.", a.a, a.b)))
             .or_else(|| first(&self.notes, &known.notes).map(|n| format!("There is no note {n}.")))
     }
 
@@ -88,6 +92,7 @@ impl Parts {
             let one = one.or_else(|| self.paths.first().map(|p| format!("the path from {} to {}", p.from, p.to)));
             let one = one.or_else(|| self.moderations.first().map(|a| format!("the effect of {} on {}", a.name(), a.to)));
             let one = one.or_else(|| self.covariances.first().map(|a| format!("the covariance of {} and {}", a.a, a.b)));
+            let one = one.or_else(|| self.error_covariances.first().map(|a| format!("the covariance of the errors of {} and {}", a.a, a.b)));
             return one.unwrap_or_else(|| "a note".into());
         }
         if self.len() == self.constructs.len() {
@@ -121,7 +126,7 @@ impl Model {
         let all = self.bounds();
         let mut new = Construct { name: name.clone(), ..Construct::default() };
         new.indicators = checked(&name, indicators)?;
-        let whole = crate::Place::of(&new).whole();
+        let whole = crate::Place::of(&new, self.kind == Kind::CbSem).whole();
         // Without a place it goes below everything else.
         new.at = match at {
             Some(at) => at.rounded(),
@@ -148,7 +153,8 @@ impl Model {
         let paths = self.paths.iter_mut().flat_map(|p| [&mut p.from, &mut p.to]);
         let covariances = self.covariances.iter_mut().flat_map(|c| [&mut c.a, &mut c.b]);
         let moderations = self.moderations.iter_mut().flat_map(|m| [&mut m.from, &mut m.to].into_iter().chain(&mut m.moderators));
-        paths.chain(covariances).chain(moderations).filter(|n| **n == name).for_each(|n| n.clone_from(&new));
+        let constraints = self.constraints.iter_mut().flat_map(|c| c.of.constructs_mut());
+        paths.chain(covariances).chain(moderations).chain(constraints).filter(|n| **n == name).for_each(|n| n.clone_from(&new));
         self.constructs[at].name = new;
         Ok(())
     }
@@ -162,6 +168,7 @@ impl Model {
             one.at = c.indicators.iter().find(|old| old.name == one.name).and_then(|old| old.at);
         }
         c.indicators = new;
+        self.prune();
         Ok(())
     }
 
@@ -204,6 +211,15 @@ impl Model {
         let path = &mut self.paths[at];
         std::mem::swap(&mut path.from, &mut path.to);
         path.bends.reverse();
+        // What is laid down about it goes along.
+        for of in self.constraints.iter_mut().map(|c| &mut c.of) {
+            if let crate::Param::Path { from: a, to: b } = of
+                && a == from
+                && b == to
+            {
+                std::mem::swap(a, b);
+            }
+        }
         Ok(())
     }
 
@@ -275,14 +291,37 @@ impl Model {
         Ok(())
     }
 
+    /// Lets the errors of two indicators vary together.
+    pub fn covary_errors(&mut self, a: &str, b: &str) -> Result<(), String> {
+        if self.kind != Kind::CbSem {
+            return Err("Only CB-SEM models have errors that covary.".into());
+        }
+        if let Some(name) = [a, b].into_iter().find(|v| self.uses(v) == 0) {
+            return Err(format!("{name} isn't an indicator in this model."));
+        }
+        if a == b {
+            return Err("A covariance is between the errors of two different indicators.".into());
+        }
+        if self.error_covariances.iter().any(|c| c.is_of(a, b)) {
+            return Err(format!("The errors of {a} and {b} already covary."));
+        }
+        self.error_covariances.push(ErrorCovariance { a: a.into(), b: b.into() });
+        Ok(())
+    }
+
     /// Makes it a model for another method. Says what had to go for that.
     pub fn set_kind(&mut self, kind: Kind) -> Option<String> {
         self.kind = kind;
-        if kind == Kind::CbSem || self.covariances.is_empty() {
+        let n = [self.covariances.len() + self.error_covariances.len(), self.constraints.len()];
+        if kind == Kind::CbSem || n == [0, 0] {
             return None;
         }
-        let n = std::mem::take(&mut self.covariances).len();
-        Some(format!("{} removed, as PLS-SEM has none.", if n == 1 { "1 covariance was".into() } else { format!("{n} covariances were") }))
+        self.covariances.clear();
+        self.error_covariances.clear();
+        self.constraints.clear();
+        let what = [(n[0], "covariance", "covariances"), (n[1], "constraint", "constraints")].into_iter().filter(|(n, ..)| *n > 0);
+        let what = what.map(|(n, one, many)| mimamsa_data::count(n, one, many)).collect::<Vec<_>>().join(" and ");
+        Some(format!("{what} {} removed, as PLS-SEM has none.", if n[0] + n[1] == 1 { "was" } else { "were" }))
     }
 
     /// Takes parts out of the model, and what hangs on them.
@@ -298,6 +337,10 @@ impl Model {
         self.paths.retain(|p| !parts.paths.iter().any(|e| e.from == p.from && e.to == p.to));
         self.moderations.retain(|m| !parts.moderations.contains(m));
         self.covariances.retain(|c| !parts.covariances.iter().any(|o| o.is_of(&c.a, &c.b)));
+        for gone in &parts.covariances {
+            self.release(&crate::Param::Covariance { a: gone.a.clone(), b: gone.b.clone() });
+        }
+        self.error_covariances.retain(|c| !parts.error_covariances.iter().any(|o| o.is_of(&c.a, &c.b)));
         let mut n = 0;
         self.notes.retain(|_| {
             n += 1;
@@ -330,6 +373,11 @@ impl Model {
                 break;
             }
         }
+        let used: Vec<String> = self.constructs.iter().flat_map(|c| c.indicators.iter().map(|i| i.name.clone())).collect();
+        self.error_covariances.retain(|c| used.contains(&c.a) && used.contains(&c.b));
+        let mut constraints = std::mem::take(&mut self.constraints);
+        constraints.retain(|c| self.has(&c.of).is_ok());
+        self.constraints = constraints;
     }
 
     /// A variable has another name now.
@@ -337,6 +385,9 @@ impl Model {
         for one in self.constructs.iter_mut().flat_map(|c| &mut c.indicators).filter(|i| i.name == old) {
             one.name = new.into();
         }
+        let covariances = self.error_covariances.iter_mut().flat_map(|c| [&mut c.a, &mut c.b]);
+        let constraints = self.constraints.iter_mut().flat_map(|c| c.of.variables_mut());
+        covariances.chain(constraints).filter(|n| **n == old).for_each(|n| *n = new.into());
     }
 }
 

@@ -48,6 +48,15 @@ pub struct Numbers {
     pub moderations: Vec<String>,
     /// For each construct, beside the lines to its indicators.
     pub arms: Vec<Vec<String>>,
+    pub covariances: Vec<String>,
+    pub error_covariances: Vec<String>,
+    /// For each construct, beside the errors of its indicators.
+    pub errors: Vec<Vec<String>>,
+    /// Beside the constructs' own errors.
+    pub rests: Vec<String>,
+    /// Draws everything farther apart if that gives wide numbers room. Only
+    /// for pictures that nobody presses on, as it isn't where `places` says.
+    pub spread: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -93,6 +102,8 @@ pub(crate) const STRONG: f32 = 13.0;
 pub const SMALL: f32 = 12.0;
 /// From one line of text to the next.
 pub(crate) const LINE: f32 = 16.0;
+/// The same where a number on an arrow takes two lines.
+const CLOSE: f32 = 13.0;
 /// How long and how wide the tip of an arrow is.
 pub const TIP: [f32; 2] = [9.0, 7.0];
 /// How far the middle of a capital letter is above the line it stands on, for
@@ -168,15 +179,26 @@ impl Model {
 
     /// The same with results on it.
     pub fn picture_with(&self, wrong: &dyn Fn(&Construct, &str) -> bool, numbers: &Numbers) -> Picture {
-        let places = self.places();
+        let places = self.places_with(numbers);
         let mut shapes = Vec::new();
         for (c, place) in self.constructs.iter().zip(&places.constructs) {
             for arm in &place.arms {
                 let [start, end] = if c.measurement == Measurement::Reflective { *arm } else { [arm[1], arm[0]] };
                 arrow(&mut shapes, vec![start, end], 1.0, false, Ink::Arm);
             }
+            // Errors point to what they are of.
+            let near = |e: &Point, rect: &Rect| {
+                let d = rect.centre() - *e;
+                let half = rect.size() * 0.5;
+                if d.x.abs() > d.y.abs() { Point::new(d.x - half.x * d.x.signum(), 0.0) } else { Point::new(0.0, d.y - half.y * d.y.signum()) }
+            };
+            for (e, d) in place.errors.iter().zip(&place.boxes).map(|(e, rect)| (e, near(e, rect))).chain(place.rest.iter().map(|e| (e, near(e, &place.oval())))) {
+                let start = *e + d * (crate::ERROR / d.length().max(0.01));
+                arrow(&mut shapes, vec![start, *e + d], 1.0, false, Ink::Arm);
+                shapes.push(Shape::Oval { centre: *e, radii: Point::new(crate::ERROR, crate::ERROR), fill: Ink::Paper, line: Ink::Arm, width: 1.0 });
+            }
         }
-        for line in places.covariances.iter().filter(|l| l.len() > 1) {
+        for line in places.covariances.iter().chain(&places.error_covariances).filter(|l| l.len() > 1) {
             arrow(&mut shapes, line.clone(), 1.25, true, Ink::Beside);
             shapes.push(Shape::Tip { at: line[0], from: line[1], ink: Ink::Beside });
         }
@@ -224,7 +246,10 @@ impl Model {
     /// Writes results on the lines, where they don't cover each other.
     fn write_on_lines(&self, shapes: &mut Vec<Shape>, places: &crate::Places, numbers: &Numbers) {
         let mut taken: Vec<Rect> = places.constructs.iter().flat_map(|p| std::iter::once(p.oval()).chain(p.boxes.iter().copied())).collect();
+        taken.extend(places.constructs.iter().flat_map(|p| p.errors.iter().chain(&p.rest)).map(|e| crate::place::circle(*e)));
         taken.extend(places.moderations.iter().map(|(node, _)| Rect::around(*node, Point::new(crate::NODE * 2.0 + 4.0, crate::NODE * 2.0 + 4.0))));
+        let beside = self.beside_errors(places, numbers);
+        taken.extend(beside.iter().map(|(at, text)| Rect::around(*at, Point::new(width(text, SMALL), CLOSE))));
         // The tips of the arrows are to be seen, too.
         let tip = |at: Point, from: Point| {
             let d = from - at;
@@ -238,18 +263,33 @@ impl Model {
         taken.extend(lines.filter(|l| l.len() > 1).map(|l| tip(l[l.len() - 1], l[l.len() - 2])));
         let none = String::new();
         let arms = places.constructs.iter().enumerate().flat_map(|(c, place)| place.arms.iter().enumerate().map(move |(i, arm)| (c, i, arm)));
-        let arms = arms.map(|(c, i, arm)| (arm.to_vec(), numbers.arms.get(c).and_then(|a| a.get(i))));
-        let paths = places.paths.iter().enumerate().map(|(i, line)| (line.clone(), numbers.paths.get(i)));
-        let others = places.moderations.iter().enumerate().map(|(i, (_, line))| (line.clone(), numbers.moderations.get(i)));
-        for (line, text) in arms.chain(paths).chain(others) {
+        // Above and below a construct, arrows are too close to each other for
+        // a number with something beside it. There it stands in two lines.
+        let narrow = |c: usize, i: usize, arm: &[Point; 2]| (places.constructs[c].boxes[i].centre().x - arm[1].x).abs() < 0.5;
+        let arms = arms.map(|(c, i, arm)| (arm.to_vec(), numbers.arms.get(c).and_then(|a| a.get(i)), narrow(c, i, arm)));
+        let paths = places.paths.iter().enumerate().map(|(i, line)| (line.clone(), numbers.paths.get(i), false));
+        let others = places.moderations.iter().enumerate().map(|(i, (_, line))| (line.clone(), numbers.moderations.get(i), false));
+        let bows = places.covariances.iter().zip(numbers.covariances.iter().map(Some).chain(std::iter::repeat(None)));
+        let bows = bows.chain(places.error_covariances.iter().zip(numbers.error_covariances.iter().map(Some).chain(std::iter::repeat(None))));
+        for (line, text, narrow) in arms.chain(paths).chain(others).chain(bows.map(|(line, text)| (line.clone(), text, false))) {
             let text = text.unwrap_or(&none);
             if text.is_empty() || line.len() < 2 {
                 continue;
             }
-            let size = Point::new(width(text, SMALL) + 2.0, LINE - 2.0);
+            let rows: Vec<&str> = match text.find(" (") {
+                Some(at) if narrow => vec![&text[..at], &text[at + 1..]],
+                _ => vec![text],
+            };
+            let size = Point::new(rows.iter().map(|r| width(r, SMALL)).fold(0.0, f32::max) + 2.0, CLOSE * rows.len() as f32 + 1.0);
             // From the middle outwards. If a wide number finds no room on the
             // line, it stands above or below, as far off as a moderator's sign needs.
-            let parts = (0..=16).map(|n| 0.5 + 0.02 * if n % 2 == 0 { n as f32 } else { -n as f32 - 1.0 });
+            // In two lines, from the indicator back to the construct.
+            let double = rows.len() > 1;
+            let parts = (0..=32).map(move |n| match (double, n % 2 == 0) {
+                (true, _) => 0.82 - 0.02 * n as f32,
+                (_, true) => 0.5 + 0.01 * n as f32,
+                _ => 0.49 - 0.01 * n as f32,
+            });
             let d = along(&line, 0.55) - along(&line, 0.45);
             let up = Point::new(d.y, -d.x) * (if d.x < 0.0 { -1.0 } else { 1.0 } / d.length().max(0.01));
             let off = up * (crate::NODE + 3.0 + (size.x * up.x.abs() + size.y * up.y.abs()) / 2.0);
@@ -258,17 +298,54 @@ impl Model {
             let place = spots.find(|s| !taken.iter().any(|t| t.meets(*s))).unwrap_or_else(|| Rect::around(along(&line, 0.5), size));
             taken.push(place);
             shapes.push(Shape::Box { rect: place, corner: 2.0, fill: Ink::Paper, line: Ink::Paper });
-            shapes.push(Shape::Text { at: place.centre(), size: SMALL, strong: false, left: false, ink: Ink::Number, text: text.clone() });
+            let first = place.centre().y - (rows.len() as f32 - 1.0) * CLOSE * 0.5;
+            for (i, row) in rows.into_iter().enumerate() {
+                let at = Point::new(place.centre().x, first + i as f32 * CLOSE);
+                shapes.push(Shape::Text { at, size: SMALL, strong: false, left: false, ink: Ink::Number, text: row.into() });
+            }
         }
+        for (at, text) in beside {
+            shapes.push(Shape::Text { at, size: SMALL, strong: false, left: false, ink: Ink::Number, text: text.clone() });
+        }
+    }
+
+    /// The texts beside the circles of errors, and where their middles are.
+    fn beside_errors<'a>(&self, places: &crate::Places, numbers: &'a Numbers) -> Vec<(Point, &'a String)> {
+        let out = |from: Point, e: Point, text: &String| {
+            let d = e - from;
+            let half = Point::new(width(text, SMALL) * 0.5, LINE * 0.5 - 2.0);
+            e + if d.x.abs() > d.y.abs() { Point::new((crate::ERROR + 4.0 + half.x) * d.x.signum(), 0.0) } else { Point::new(0.0, (crate::ERROR + 3.0 + half.y) * d.y.signum()) }
+        };
+        let mut all = Vec::new();
+        for (at, place) in places.constructs.iter().enumerate() {
+            for ((e, rect), text) in place.errors.iter().zip(&place.boxes).zip(numbers.errors.get(at).into_iter().flatten()) {
+                all.push((out(rect.centre(), *e, text), text));
+            }
+            if let Some((e, text)) = place.rest.zip(numbers.rests.get(at)) {
+                // Beside it, as paths often come from above.
+                all.push((e + Point::new(crate::ERROR + 4.0 + width(text, SMALL) * 0.5, 0.0), text));
+            }
+        }
+        all.retain(|(_, text)| !text.is_empty());
+        all
     }
 
     /// The room everything takes.
     pub fn bounds(&self) -> Rect {
-        let p = self.places();
-        let boxes = p.constructs.iter().map(crate::Place::whole).chain(p.notes.iter().copied());
-        let lines = p.paths.iter().chain(&p.covariances).chain(p.moderations.iter().map(|(_, l)| l)).flatten();
-        lines.fold(boxes.fold(Rect::NOTHING, Rect::and), |all, at| all.with(*at))
+        bounds_of(&self.places())
     }
+
+    /// The same with these numbers, which may stand farther out.
+    pub fn bounds_with(&self, numbers: &Numbers) -> Rect {
+        let places = self.places_with(numbers);
+        self.beside_errors(&places, numbers).iter().fold(bounds_of(&places), |all, (at, text)| all.and(Rect::around(*at, Point::new(width(text, SMALL), LINE))))
+    }
+}
+
+fn bounds_of(p: &crate::Places) -> Rect {
+    let boxes = p.constructs.iter().map(crate::Place::whole).chain(p.notes.iter().copied());
+    let lines = p.paths.iter().chain(&p.covariances).chain(&p.error_covariances).chain(p.moderations.iter().map(|(_, l)| l)).flatten();
+    lines.fold(boxes.fold(Rect::NOTHING, Rect::and), |all, at| all.with(*at))
 }
 
 /// A line with a tip at its end.
@@ -390,7 +467,7 @@ fn escaped(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Note, tests::survey};
+    use crate::{Kind, Note, tests::survey};
 
     #[test]
     fn text_goes_into_lines() {
@@ -426,25 +503,34 @@ mod tests {
         let mut m = survey();
         m.arrange();
         m.moderate("SAT", "LOY", &["SWITCH".into()]).unwrap();
-        for chance in ["", " (0.000)"] {
+        for (chance, kind) in [("", Kind::PlsSem), (" (0.000)", Kind::PlsSem), (" (0.000)", Kind::CbSem)] {
+            m.set_kind(kind);
+            m.arrange();
             let numbers = Numbers {
                 constructs: vec![String::new(), String::new(), "0.242".into(), "0.439".into()],
                 paths: (0..m.paths.len()).map(|i| format!("0.{i}00{chance}")).collect(),
                 moderations: vec![format!("-0.157{chance}")],
-                arms: m.constructs.iter().map(|c| vec!["0.900".into(); c.indicators.len()]).collect(),
+                arms: m.constructs.iter().map(|c| vec![format!("0.900{chance}"); c.indicators.len()]).collect(),
+                spread: true,
+                ..Numbers::default()
             };
+            let places = m.places_with(&numbers);
             let shapes = m.picture_with(&|_, _| false, &numbers).shapes;
             let written: Vec<&str> = shapes.iter().filter_map(|s| if let Shape::Text { ink: Ink::Number, text, .. } = s { Some(text.as_str()) } else { None }).collect();
-            assert_eq!(written.len(), 20 + 7 + 1 + 2);
+            // Of the 20 indicators, 12 are above or below their construct.
+            assert_eq!(written.len(), 20 + if chance.is_empty() { 0 } else { 12 } + 7 + 1 + 2);
             assert!(written.contains(&numbers.moderations[0].as_str()) && written.contains(&"0.439"));
             // What is written on lines covers neither the constructs, nor the
             // moderator's sign, nor each other.
             let boxes: Vec<Rect> = shapes.iter().filter_map(|s| if let Shape::Box { rect, fill: Ink::Paper, .. } = s { Some(*rect) } else { None }).collect();
-            let places = m.places();
             let sign = Rect::around(places.moderations[0].0, Point::new(crate::NODE * 2.0, crate::NODE * 2.0));
             for (i, a) in boxes.iter().enumerate() {
                 assert!(!boxes[..i].iter().any(|b| b.meets(*a)) && !places.constructs.iter().any(|p| p.oval().meets(*a)) && !sign.meets(*a), "number {i}{chance}");
+                assert!(!places.constructs.iter().flat_map(|p| &p.boxes).any(|b| b.meets(*a)), "number {i}{chance} is behind an indicator");
             }
+            // Those of the indicators stand on their own arrows.
+            let arms = places.constructs.iter().flat_map(|p| &p.arms);
+            assert!(arms.zip(&boxes).all(|(arm, b)| b.grown(-4.0).crossed(*arm)), "{kind:?}{chance}");
         }
     }
 
@@ -458,5 +544,32 @@ mod tests {
         let place = &m.places().constructs[0];
         assert!((0..4).all(|i| before[i] == place.arms[i][1] && after[i] == place.arms[i][0]));
         assert_eq!(before[4..], after[4..]);
+    }
+
+    #[test]
+    fn errors_are_drawn_for_covariance_based_models() {
+        let mut m = survey();
+        m.set_kind(Kind::CbSem);
+        m.arrange();
+        m.covary_errors("QUAL1", "QUAL2").unwrap();
+        let svg = |m: &Model| m.picture(&|_, _| false).svg(m.bounds().grown(16.0), true);
+        // A circle for each of 20 indicators and each explained construct.
+        let explained = m.constructs.iter().filter(|c| m.is_explained(&c.name)).count();
+        assert_eq!(svg(&m).matches("<ellipse").count(), 6 + 20 + explained);
+        let numbers = Numbers {
+            error_covariances: vec!["0.12".into()],
+            errors: m.constructs.iter().map(|c| vec!["0.345".into(); c.indicators.len()]).collect(),
+            rests: vec!["0.678".into(); 6],
+            ..Numbers::default()
+        };
+        let shapes = m.picture_with(&|_, _| false, &numbers).shapes;
+        let written: Vec<Rect> =
+            shapes.iter().filter_map(|s| if let Shape::Text { ink: Ink::Number, at, text, .. } = s { Some(Rect::around(*at, Point::new(width(text, SMALL), 10.0))) } else { None }).collect();
+        assert_eq!(written.len(), 1 + 20 + explained);
+        assert!((1..written.len()).all(|i| !written[..i].iter().any(|b| b.meets(written[i]))), "no number covers another");
+        let (all, more) = (m.bounds(), m.bounds_with(&numbers));
+        assert!(more.size().x > all.size().x, "numbers stand farther out than the circles");
+        m.set_kind(Kind::PlsSem);
+        assert_eq!(svg(&m).matches("<ellipse").count(), 6);
     }
 }

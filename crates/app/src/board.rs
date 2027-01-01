@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use mimamsa_model::{Model, Parts, Point, Problem};
+use mimamsa_model::{Model, One, Parts, Point, Problem};
 use mimamsa_ui::Picked;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -24,7 +24,7 @@ pub enum Tool {
     Construct,
     /// Draws a path from one construct to another. Ending it on a path makes the construct a moderator of that path.
     Connect,
-    /// Draws a covariance between two constructs. Only for CB-SEM.
+    /// Draws a covariance between two constructs, or between the errors of two indicators. Only for CB-SEM.
     Covary,
     /// Puts a note where the canvas is pressed.
     Note,
@@ -45,6 +45,8 @@ pub(crate) enum Hand {
     Pan,
     /// Draws a line from this construct.
     Line { from: String },
+    /// Draws one from the error of this indicator.
+    Bow { from: One },
     /// Moves a bend of a path, by its number. A new one is put there first.
     Bend { path: (String, String), at: usize, new: bool },
 }

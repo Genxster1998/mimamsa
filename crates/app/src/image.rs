@@ -42,8 +42,9 @@ impl Image {
 /// A model as a drawing, and how large that is. It always has the light
 /// colours, whatever the window has.
 pub fn of_model(model: &Model, white: bool) -> (String, Point) {
-    let room = model.bounds().grown(EDGE);
-    (model.picture(&|_, _| false).svg(room, white), room.size())
+    let laid_down = model.laid_down();
+    let room = model.bounds_with(&laid_down).grown(EDGE);
+    (model.picture_with(&|_, _| false, &laid_down).svg(room, white), room.size())
 }
 
 /// Turns drawings into files. They are SVG, with the app's own font.

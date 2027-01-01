@@ -26,6 +26,8 @@ const WIDEST: f32 = 760.0;
 const NARROWEST: f32 = 330.0;
 /// How wide the columns of a table are at first.
 const NUMBERS: f32 = 76.0;
+/// How wide a digit is in them, or a little more.
+const DIGIT: f32 = 7.6;
 const NAMES: std::ops::RangeInclusive<f32> = 110.0..=320.0;
 
 enum Line {
@@ -225,8 +227,9 @@ impl App {
         });
         let room = ui.available_rect_before_wrap();
         let Some(binder) = self.binder_mut() else { return };
+        let numbers = report.numbers(binder.chosen, digits);
         if binder.fit {
-            let view = View::of_all(room, report.model.bounds());
+            let view = View::of_all(room, report.shown().bounds_with(&numbers));
             (binder.zoom, binder.centre) = (view.zoom, view.centre);
         }
         let mut view = View { room, centre: binder.centre, zoom: binder.zoom };
@@ -248,12 +251,12 @@ impl App {
         if view != before {
             (binder.zoom, binder.centre, binder.fit) = (view.zoom, view.centre, false);
         }
-        let (zoom, chosen) = (binder.zoom, binder.chosen);
+        let zoom = binder.zoom;
         let mut inner = ui.new_child(egui::UiBuilder::new().id_salt("numbers").max_rect(room));
         inner.set_clip_rect(room.intersect(ui.clip_rect()));
         inner.painter().rect_filled(room, 0.0, ui::diagram::canvas_bg(ui));
         dots(&inner, &view);
-        paint(&inner, &view, &report.model.picture_with(&|_, _| false, &report.numbers(chosen, digits)).shapes);
+        paint(&inner, &view, &report.shown().picture_with(&|_, _| false, &numbers).shapes);
         self.zoom_buttons(ui, zoom_bar(room), zoom, "zoom_results");
     }
 
@@ -332,6 +335,13 @@ fn choose_mark(ui: &mut egui::Ui, name: &str, marks: &[Mark], now: Option<usize>
 
 /// What a page is called below the title of its section.
 fn page_name(section: &str, table: &str) -> String {
+    // "Standardized path coefficients" below "Path coefficients" are the standardized ones.
+    if let Some((first, rest)) = table.split_once(' ')
+        && let Some(rest) = rest.strip_prefix(&section.to_lowercase())
+        && (rest.is_empty() || rest.starts_with(": "))
+    {
+        return format!("{first}{rest}");
+    }
     match table.strip_prefix(section) {
         Some("") => "Table".into(),
         // "R-square: intervals" below "R-square" are its intervals.
@@ -358,7 +368,13 @@ fn show_table(ui: &mut egui::Ui, table: &Table, digits: usize, state: &mut GridS
             _ => None,
         });
         let text = texts.clone().next().is_some();
-        let width = if text { wide(ui, &mut texts) } else { NUMBERS + digits.saturating_sub(4) as f32 * 8.0 };
+        let width = if text {
+            wide(ui, &mut texts)
+        } else {
+            // Large numbers, such as an AIC, take more room than others.
+            let longest = table.rows.iter().filter_map(|r| r.cells.get(at)).map(|cell| column.show(cell, digits).len()).max().unwrap_or(0);
+            (longest as f32 * DIGIT + space::L).max(NUMBERS)
+        };
         columns.push(GridColumn { title: column.title.clone(), width, right: !text, about: column.rule.map(|r| r.meaning()).unwrap_or_default(), ..Default::default() });
     }
     let (good, bad) = (ui::good(ui), ui::error(ui));
@@ -433,6 +449,9 @@ mod tests {
     fn pages_dont_repeat_their_section() {
         assert_eq!(page_name("R-square", "R-square"), "Table");
         assert_eq!(page_name("R-square", "R-square: intervals corrected for bias"), "Intervals corrected for bias");
+        assert_eq!(page_name("Path coefficients", "Standardized path coefficients"), "Standardized");
+        assert_eq!(page_name("Path coefficients", "Unstandardized path coefficients: intervals corrected for bias"), "Unstandardized: intervals corrected for bias");
+        assert_eq!(page_name("Covariances", "Standardized covariances of errors"), "Standardized covariances of errors");
         assert_eq!((page_name("R-square", "R-square adjusted"), page_name("Model fit", "Charts")), ("R-square adjusted".into(), "Charts".into()));
     }
 }

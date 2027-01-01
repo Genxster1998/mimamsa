@@ -114,7 +114,7 @@ impl Cholesky {
     }
 
     /// The first half of solving: `L x = b`.
-    fn forward(&self, b: &mut [f64]) {
+    pub fn forward(&self, b: &mut [f64]) {
         for i in 0..b.len() {
             let sum: f64 = self.0.row(i)[..i].iter().zip(&*b).map(|(l, x)| l * x).sum();
             b[i] = (b[i] - sum) / self.0[(i, i)];
@@ -158,6 +158,39 @@ impl Cholesky {
         };
         half(&half(a))
     }
+}
+
+/// The inverse of any square matrix. `None` if it has none.
+pub fn inverse(a: &Mat) -> Option<Mat> {
+    let n = a.rows;
+    let (mut left, mut right) = (a.clone(), Mat::from_fn(n, n, |i, j| if i == j { 1.0 } else { 0.0 }));
+    for c in 0..n {
+        let best = (c..n).max_by(|x, y| left[(*x, c)].abs().total_cmp(&left[(*y, c)].abs()))?;
+        if !(left[(best, c)].abs() > 1e-12) || !left[(best, c)].is_finite() {
+            return None;
+        }
+        for m in [&mut left, &mut right] {
+            if best != c {
+                (0..n).for_each(|j| m.values.swap(best * n + j, c * n + j));
+            }
+        }
+        let over = 1.0 / left[(c, c)];
+        for m in [&mut left, &mut right] {
+            m.row_mut(c).iter_mut().for_each(|v| *v *= over);
+        }
+        for i in (0..n).filter(|i| *i != c) {
+            let times = left[(i, c)];
+            if times != 0.0 {
+                for m in [&mut left, &mut right] {
+                    for j in 0..n {
+                        let value = m[(c, j)];
+                        m[(i, j)] -= times * value;
+                    }
+                }
+            }
+        }
+    }
+    Some(right)
 }
 
 /// The eigenvalues of a symmetric matrix in ascending order, and the vectors

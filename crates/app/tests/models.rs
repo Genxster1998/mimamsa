@@ -116,13 +116,13 @@ fn a_model_is_made_in_one_go() {
     let made = run.ask(
         "create_model",
         json!({
-            "name": "Theory", "kind": "cb_sem",
+            "name": "Theory",
             "constructs": [{ "name": "Quality", "indicators": ["QUAL1", "QUAL2"] }, { "indicators": ["SAT1", "SAT2", "SAT3"] }, { "name": "Loyalty", "indicators": ["LOY1", "LOY2"], "measurement": "formative" }],
             "paths": [{ "from": "Quality", "to": "SAT" }, { "from": "SAT", "to": "Loyalty" }],
             "moderations": [{ "from": "SAT", "to": "Loyalty", "moderators": ["Quality"] }]
         }),
     );
-    assert_eq!((&made["name"], &made["kind"], &made["data"], &made["problems"]), (&json!("Theory"), &json!("cb_sem"), &json!("Simulated survey"), &json!([])));
+    assert_eq!((&made["name"], &made["kind"], &made["data"], &made["problems"]), (&json!("Theory"), &json!("pls_sem"), &json!("Simulated survey"), &json!([])));
     assert_eq!(run.names("constructs"), ["Quality", "SAT", "Loyalty"]);
     assert_eq!(run.paths(), ["Quality SAT", "SAT Loyalty", "Quality Loyalty"], "the moderator's own path comes with it");
     assert_eq!(run.names("moderations"), ["SAT × Quality"]);
@@ -133,6 +133,31 @@ fn a_model_is_made_in_one_go() {
     assert!(run.fails("create_model", json!({ "constructs": [{ "name": "A", "indicators": ["sat1"] }] })).contains("Did you mean `SAT1`?"));
     let status = run.project();
     assert_eq!((status["models"].as_array().unwrap().len(), &status["open_model"], &status["models"][1]["indicators"]), (2, &json!("Theory"), &json!(7)));
+}
+
+#[test]
+fn a_covariance_based_model_is_made_in_one_go() {
+    let mut run = Run::example();
+    let sat1 = json!({ "kind": "loading", "construct": "SAT", "indicator": "SAT1" });
+    let how = json!({
+        "name": "Theory", "kind": "cb_sem",
+        "constructs": [{ "indicators": ["QUAL1", "QUAL2"] }, { "indicators": ["PRICE1", "PRICE2"] }, { "indicators": ["SAT1", "SAT2", "SAT3"] }],
+        "paths": [{ "from": "QUAL", "to": "SAT" }],
+        "covariances": [{ "a": "PRICE", "b": "SAT" }],
+        "error_covariances": [{ "a": "QUAL1", "b": "SAT1" }],
+        "constraints": [{ "of": sat1 }, { "of": { "kind": "variance", "construct": "SAT" }, "fixed": 1 }]
+    });
+    let made = run.ask("create_model", how.clone());
+    assert_eq!((&made["problems"], &made["constraints"][0]), (&json!([]), &json!({ "of": sat1 })));
+    assert_eq!((&made["covariances"], &made["error_covariances"]), (&how["covariances"], &how["error_covariances"]));
+    // What belongs to CB-SEM alone goes away with it.
+    let changed = run.ask("change_model", json!({ "kind": "pls_sem" }));
+    assert_eq!((&changed["constraints"], &changed["error_covariances"]), (&json!([]), &json!([])));
+    assert!(run.fails("constrain_model", json!({ "constraints": [{ "of": sat1, "fixed": 1 }] })).contains("Only CB-SEM"));
+    // What it can't calculate yet is said.
+    run.ask("undo", json!({}));
+    let model = run.ask("add_moderators", json!({ "moderations": [{ "from": "QUAL", "to": "SAT", "moderators": ["PRICE"] }] }));
+    assert!(model["problems"].to_string().contains("moderators"), "{}", model["problems"]);
 }
 
 #[test]
@@ -239,6 +264,11 @@ fn a_person_draws_a_model() {
     run.click("Draw covariances");
     run.drag(b, c);
     assert_eq!(run.model()["covariances"].as_array().unwrap().len(), 1);
+    // And one between the errors of two indicators, by pressing both.
+    run.click("Indicator QUAL1 of Quality");
+    run.click("Indicator QUAL3 of Quality");
+    assert_eq!(run.model()["error_covariances"], json!([{ "a": "QUAL1", "b": "QUAL3" }]));
+    run.click("Covariance of the errors of QUAL1 and QUAL3");
     run.key(Key::Escape, Modifiers::NONE);
     assert_eq!(run.0.app.board().unwrap().tool, mimamsa::board::Tool::Select);
 }

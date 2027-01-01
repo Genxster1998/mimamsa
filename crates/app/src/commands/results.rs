@@ -2,7 +2,7 @@
 
 use mimamsa_model::Model;
 use mimamsa_report::{Cell, Chosen, Report, Row, excel, html};
-use mimamsa_stats::{Bootstrap, Pls};
+use mimamsa_stats::{Bootstrap, CbSem, Pls};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -38,6 +38,26 @@ pub(super) fn list() -> Vec<Command> {
             |app, a: BootstrapPls| {
                 let model = app.to_calculate(&a.model)?;
                 app.calculate(model, a.name, Calculation { pls: a.pls, bootstrap: Some(a.bootstrap), which: a.which, ..Calculation::default() }, results_status)
+            },
+        ),
+        Command::long(
+            "estimate_cbsem",
+            "Calculate CB-SEM",
+            Effect::Changes,
+            "Estimates a CB-SEM model by maximum likelihood: model fit, path coefficients, indirect and total effects, loadings, covariances, each with standard errors and p values, and also R², reliability, validity, residuals and modification indices. With `measurement_only`, it is a confirmatory factor analysis (CFA). What is laid down with `constrain_model` counts. Keeps the results in the project and opens them; `read_results` gives the numbers.",
+            |app, a: EstimateCbsem| {
+                let model = app.to_calculate(&a.model)?;
+                app.calculate(model, a.name, Calculation { cbsem: Some(a.cbsem), which: a.which, ..Calculation::default() }, results_status)
+            },
+        ),
+        Command::long(
+            "bootstrap_cbsem",
+            "Calculate CB-SEM bootstrapping",
+            Effect::Changes,
+            "Tests the results of a CB-SEM model without supposing that answers are normally distributed: estimates it again with many samples drawn from its rows. The best test for indirect effects (mediation). With `complete`, also for R², reliability, HTMT and the model fit (Bollen-Stine). Keeps the results in the project and opens them; `read_results` gives the numbers.",
+            |app, a: BootstrapCbsem| {
+                let model = app.to_calculate(&a.model)?;
+                app.calculate(model, a.name, Calculation { cbsem: Some(a.cbsem), bootstrap: Some(a.bootstrap), which: a.which, ..Calculation::default() }, results_status)
             },
         ),
         Command::new(
@@ -196,6 +216,36 @@ struct BootstrapPls {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct EstimateCbsem {
+    /// The model. The one in front, if left out, or the one that the results in front are of.
+    #[serde(default)]
+    model: Option<String>,
+    /// What to call the results. The model and the method, if left out.
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(flatten)]
+    which: Which,
+    #[serde(flatten)]
+    cbsem: CbSem,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct BootstrapCbsem {
+    /// The model. The one in front, if left out, or the one that the results in front are of.
+    #[serde(default)]
+    model: Option<String>,
+    /// What to call the results. The model and the method, if left out.
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(flatten)]
+    which: Which,
+    #[serde(flatten)]
+    bootstrap: Bootstrap,
+    #[serde(flatten)]
+    cbsem: CbSem,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct OneResults {
     /// The name of the results. Those in front, if left out.
     #[serde(default)]
@@ -252,7 +302,7 @@ struct ReadResults {
     /// The name of the results. Those in front, if left out.
     #[serde(default)]
     results: Option<String>,
-    /// The titles of the sections to read, such as `Path coefficients`. If left out, the path coefficients, R-square, and reliability and validity.
+    /// The titles of the sections to read, such as `Path coefficients`. If left out, the path coefficients, R-square, and reliability and validity. For CB-SEM also the model fit, and for a CFA the loadings.
     #[serde(default)]
     sections: Vec<String>,
     /// How many decimals the numbers have. 4, if left out.
@@ -261,7 +311,11 @@ struct ReadResults {
 }
 
 /// The sections that are read if nobody says which.
-const MAIN: [&str; 3] = ["Path coefficients", "R-square", "Reliability and validity"];
+fn main_sections(report: &Report, covariance_based: bool) -> Vec<&'static str> {
+    let fit = covariance_based.then_some("Model fit");
+    let effects = if report.section("Path coefficients").is_ok() { "Path coefficients" } else { "Outer loadings" };
+    fit.into_iter().chain([effects, "R-square", "Reliability and validity"]).collect()
+}
 
 /// Results in the list of a project's contents.
 #[derive(Serialize, JsonSchema)]
@@ -403,7 +457,9 @@ struct TableRead {
 fn read(app: &mut App, a: ReadResults) -> Result<ResultsRead, String> {
     let id = app.chosen_result(&a.results)?;
     let report = app.report_of(id)?;
-    let sections = if a.sections.is_empty() { MAIN.iter().filter_map(|t| report.section(t).ok()).collect() } else { a.sections.iter().map(|t| report.section(t)).collect::<Result<Vec<_>, _>>()? };
+    let main = || main_sections(&report, app.result(id).is_ok_and(|r| r.how.cbsem.is_some()));
+    let sections =
+        if a.sections.is_empty() { main().into_iter().filter_map(|t| report.section(t).ok()).collect() } else { a.sections.iter().map(|t| report.section(t)).collect::<Result<Vec<_>, _>>()? };
     let full = 10f64.powi(i32::from(a.decimals.unwrap_or(4).min(12)));
     let rounded = |cell: &Option<Cell>| match cell {
         Some(Cell::Number(v)) => Some(Cell::Number((v * full).round() / full + 0.0)),
@@ -537,7 +593,7 @@ fn export(app: &mut App, a: ExportResults) -> Result<Later<ResultsExported>, Str
                     painter.png(svg, scale).map(|(png, _)| png)
                 })?
             }
-            Export::Picture(kind) => image::draw((report.picture(chosen, digits), report.model.bounds().grown(16.0).size()), kind, image::PRINT)?.0,
+            Export::Picture(kind) => image::draw(report.picture(chosen, digits), kind, image::PRINT)?.0,
         };
         std::fs::write(&path, bytes).map_err(|e| format!("{} couldn't be written: {e}", path.display()))?;
         Ok(ResultsExported { path: path.display().to_string() })

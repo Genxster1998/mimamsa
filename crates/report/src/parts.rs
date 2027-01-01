@@ -1,0 +1,160 @@
+//! What the reports of all methods are put together from.
+
+use mimamsa_data::{Gaps, count, grouped, short};
+use mimamsa_stats::{Bootstrap, Bootstrapped, Part, Sample, Tested};
+
+use crate::{Cell, Chart, Column, Mark, Row, Rule, Section, Table};
+
+/// What a report says about where its numbers come from.
+#[derive(Clone, Debug, Default)]
+pub struct About {
+    pub model_name: String,
+    pub data_name: String,
+    /// Which rows were used, if not all: the name of the group, or the filter in words.
+    pub group: Option<String>,
+}
+
+pub(crate) const RESULTS: &str = "Final results";
+pub(crate) const QUALITY: &str = "Quality criteria";
+pub(crate) const DETAILS: &str = "Details";
+/// Matrices with more rows or columns are left out. Their lists say the same.
+pub(crate) const LARGE: usize = 60;
+/// More histograms than this in a section help nobody.
+pub(crate) const HISTOGRAMS: usize = 40;
+
+pub(crate) fn table(title: &str, of: &str, columns: Vec<Column>, rows: Vec<Row>) -> Table {
+    Table { title: title.into(), of: of.into(), columns, rows }
+}
+
+pub(crate) fn row(name: impl Into<String>, values: impl IntoIterator<Item = f64>) -> Row {
+    Row { name: name.into(), cells: values.into_iter().map(Cell::number).collect() }
+}
+
+pub(crate) fn section(group: &str, title: &str, about: &str) -> Section {
+    Section { group: group.into(), title: title.into(), about: about.into(), ..Section::default() }
+}
+
+pub(crate) fn bars(title: &str, bars: impl IntoIterator<Item = (String, f64)>, rule: Option<Rule>) -> Chart {
+    Chart::Bars { title: title.into(), bars: bars.into_iter().filter(|(_, v)| v.is_finite()).collect(), rule }
+}
+
+/// One number for each construct, where there is one.
+pub(crate) fn mark(name: &str, values: &[f64]) -> Mark {
+    Mark { name: name.into(), values: values.iter().map(|v| Some(*v).filter(|v| v.is_finite())).collect(), beside: None }
+}
+
+pub(crate) fn missing(sample: &Sample) -> Option<String> {
+    let rows = |n: usize| count(n, "row", "rows");
+    if sample.left_out > 0 {
+        Some(format!(
+            "{} with missing answers {} left out. {} {} used.",
+            rows(sample.left_out),
+            if sample.left_out == 1 { "was" } else { "were" },
+            rows(sample.cases),
+            if sample.cases == 1 { "was" } else { "were" }
+        ))
+    } else if sample.missing > 0 {
+        let what = count(sample.missing, "missing answer", "missing answers");
+        Some(if sample.gaps == Gaps::Pairwise { format!("{what} left out, pair by pair.") } else { format!("{what} replaced with the mean of the indicator.") })
+    } else {
+        None
+    }
+}
+
+pub(crate) fn details(about: &About, sample: &Sample, settings: Vec<(&str, String)>) -> Section {
+    let mut s = section(DETAILS, "Settings", "What was calculated, and how.");
+    let mut all = vec![("Model", about.model_name.clone()), ("Data", about.data_name.clone())];
+    if let Some(group) = &about.group {
+        all.push(("Rows", group.clone()));
+    }
+    all.push(("Rows", grouped(sample.cases)));
+    if sample.has_rows() {
+        all.push(("Missing answers", sample.gaps.name().into()));
+    }
+    all.extend(settings);
+    s.tables.push(table("Settings", "Setting", vec![Column::new("Value")], all.into_iter().map(|(name, value)| Row { name: name.into(), cells: vec![Cell::text(value)] }).collect()));
+    s
+}
+
+pub(crate) fn indicators(names: &[String], sample: &Sample) -> Section {
+    let mut s = section(DETAILS, "Indicators", "The indicators in the rows that were used.");
+    let rows = names.iter().enumerate().map(|(i, name)| row(name, [sample.means[i], sample.deviations[i]])).collect();
+    s.tables.push(table("Mean and spread", "Indicator", vec![Column::new("Mean"), Column::new("Standard deviation")], rows));
+    let k = names.len();
+    if k <= LARGE {
+        let half = |i: usize| Row { name: names[i].clone(), cells: (0..k).map(|j| if j <= i { Cell::number(sample.correlations[(i, j)]) } else { None }).collect() };
+        s.tables.push(table("Correlations", "Indicator", names.iter().map(Column::new).collect(), (0..k).map(half).collect()));
+    }
+    s
+}
+
+/// Such as "2.5%".
+pub(crate) fn percent(part: f64) -> String {
+    format!("{}%", short((part * 1e5).round() / 1e3))
+}
+
+/// What the bootstrap says about these results, by their names.
+#[derive(Clone, Copy)]
+pub(crate) struct Judged<'a> {
+    pub level: f64,
+    pub ends: [f64; 2],
+    pub b: &'a Bootstrapped,
+}
+
+impl<'a> Judged<'a> {
+    pub fn new(settings: &Bootstrap, b: &'a Bootstrapped) -> Self {
+        let level = settings.level;
+        Self { level, ends: if settings.one_tailed { [level, 1.0 - level] } else { [level / 2.0, 1.0 - level / 2.0] }, b }
+    }
+
+    pub fn add(&self, s: &mut Section, title: &str, of: &str, results: &[(String, &Tested)], test: bool) {
+        if results.is_empty() {
+            return;
+        }
+        let bounds = self.ends.map(|e| Column::new(percent(e)));
+        let mut columns = vec![Column::new("Original sample (O)"), Column::new("Sample mean (M)"), Column::new("Standard deviation (STDEV)")];
+        if test {
+            columns.extend([Column::new("T statistics (|O/STDEV|)"), Column::with("P values", Rule::P(self.level))]);
+        }
+        columns.extend(bounds.clone());
+        let rows = results.iter().map(|(name, t)| {
+            let tests = if test { vec![t.t, t.p] } else { Vec::new() };
+            row(name, [t.original, t.mean, t.deviation].into_iter().chain(tests).chain(t.interval))
+        });
+        s.tables.push(table(title, of, columns, rows.collect()));
+        let columns = vec![Column::new("Original sample (O)"), Column::new("Sample mean (M)"), Column::new("Bias")].into_iter().chain(bounds).collect();
+        let rows = results.iter().map(|(name, t)| row(name, [t.original, t.mean, t.mean - t.original].into_iter().chain(t.corrected))).collect();
+        s.tables.push(table(&format!("{title}: intervals corrected for bias"), of, columns, rows));
+        for (name, t) in results.iter().filter(|(_, t)| !t.bins.is_empty() && t.range.iter().chain(&t.interval).all(|v| v.is_finite())).take(HISTOGRAMS) {
+            s.charts.push(Chart::Histogram { title: name.clone(), range: t.range, counts: t.bins.clone(), original: t.original, interval: t.interval });
+        }
+    }
+
+    pub fn named<'b>(&'b self, part: Part, names: &[String]) -> Vec<(String, &'b Tested)> {
+        names.iter().cloned().zip(self.b.part(part).unwrap_or_default()).filter(|(_, t)| t.original.is_finite()).collect()
+    }
+}
+
+/// The settings of a bootstrap, and what to know about it.
+pub(crate) fn drawing(settings: &Bootstrap, b: &Bootstrapped) -> (Vec<(&'static str, String)>, Vec<String>) {
+    let all = vec![
+        ("Samples", grouped(b.samples as usize)),
+        ("Seed", b.seed.to_string()),
+        ("Confidence intervals", settings.interval.name().into()),
+        ("Test", if settings.one_tailed { "One-tailed" } else { "Two-tailed" }.into()),
+        ("Significance level", short(settings.level)),
+    ];
+    let mut notes = Vec::new();
+    if b.failed > 0 {
+        notes.push(format!("The model couldn't be estimated in {} of {}. They were left out.", grouped(b.failed as usize), count(b.samples as usize, "sample", "samples")));
+    }
+    if settings.samples < 5000 {
+        notes.push("With so few samples, results change a little from one seed to another. Use 10,000 for what you publish.".into());
+    }
+    (all, notes)
+}
+
+/// Such as "10⁻⁷".
+pub(crate) fn power_of_ten(stop: u32) -> String {
+    format!("10⁻{}", stop.to_string().chars().map(|c| "⁰¹²³⁴⁵⁶⁷⁸⁹".chars().nth(c as usize - 48).unwrap_or(c)).collect::<String>())
+}

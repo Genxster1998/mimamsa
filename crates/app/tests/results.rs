@@ -20,6 +20,15 @@ impl Run {
         me
     }
 
+    /// A covariance-based copy of it with reflective constructs only.
+    fn theory() -> Self {
+        let mut me = Self::example();
+        me.ask("copy_model", json!({ "name": "Theory", "kind": "cb_sem" }));
+        let all: Vec<String> = me.ask("read_model", json!({}))["constructs"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap().into()).collect();
+        me.ask("change_constructs", json!({ "changes": [{ "constructs": all, "measurement": "reflective" }] }));
+        me
+    }
+
     fn try_it(&mut self, name: &str, arguments: Value) -> Result<Value, String> {
         let arguments: Object = arguments.as_object().cloned().unwrap();
         match self.0.ask(Ask::Command { name: name.into(), arguments }) {
@@ -222,6 +231,126 @@ fn what_cant_be_calculated_says_why() {
     assert!(run.fails("delete_results", json!({ "results": [] })).contains("Say which"));
 }
 
+/// What lavaan gives for the same data and model, which has the same paths but
+/// reflective constructs only.
+#[test]
+fn a_covariance_based_model_is_calculated_and_read() {
+    let mut run = Run::theory();
+    let done = run.long("estimate_cbsem", json!({}));
+    assert_eq!((&done["name"], &done["method"], &done["model_changed"]), (&json!("Theory, CB-SEM"), &json!("CB-SEM"), &json!(false)));
+    near(run.number(None, ["Model fit", "Model fit", "Chi-square", "Estimated model"]), 159.603, 0.001);
+    near(run.number(None, ["Model fit", "Size", "Degrees of freedom", "Estimated model"]), 160.0, 0.0);
+    near(run.number(None, ["Path coefficients", "Path coefficients", "QUAL → TRUST", "Standardized"]), 0.564, 0.001);
+    let read = run.ask("read_results", json!({}));
+    let titles: Vec<&str> = read["sections"].as_array().unwrap().iter().map(|s| s["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, ["Model fit", "Path coefficients", "R-square", "Reliability and validity"]);
+
+    // Measurement alone is a factor analysis.
+    let cfa = run.long("estimate_cbsem", json!({ "measurement_only": true, "means": "indicators" }));
+    assert_eq!((&cfa["name"], &cfa["method"]), (&json!("Theory, CFA"), &json!("CFA")));
+    near(run.number(None, ["Model fit", "Model fit", "Chi-square", "Estimated model"]), 154.962, 0.001);
+    let read = run.ask("read_results", json!({}));
+    assert_eq!(read["sections"][1]["title"], "Outer loadings");
+
+    // Each method is for its own kind of model.
+    assert!(run.fails("estimate_pls", json!({})).contains("CB-SEM"));
+    assert!(run.fails("estimate_cbsem", json!({ "stop": 1 })).contains("between 3 and 10"));
+    assert!(run.fails("estimate_cbsem", json!({ "scale": "metres" })).contains("variance"));
+    assert!(run.fails("open_dialog", json!({ "dialog": "estimate_pls" })).contains("CB-SEM"));
+    run.ask("open_model", json!({ "model": "Loyalty" }));
+    assert!(run.fails("bootstrap_cbsem", json!({ "samples": 200 })).contains("PLS-SEM"));
+}
+
+#[test]
+fn constraints_change_the_results() {
+    let mut run = Run::theory();
+    let path = |from: &str, to: &str| json!({ "kind": "path", "from": from, "to": to });
+    let model =
+        run.ask("constrain_model", json!({ "constraints": [{ "of": path("TRUST", "LOY"), "fixed": 0 }, { "of": path("QUAL", "SAT"), "label": "a" }, { "of": path("PRICE", "SAT"), "label": "a" }] }));
+    assert_eq!(model["constraints"].as_array().unwrap().len(), 3);
+    run.ask("add_covariances", json!({ "error_covariances": [{ "a": "TRUST3", "b": "SWITCH1" }] }));
+    run.long("estimate_cbsem", json!({}));
+    near(run.number(None, ["Path coefficients", "Path coefficients", "TRUST → LOY", "Unstandardized"]), 0.0, 0.0);
+    let raw = |run: &mut Run, name| run.number(None, ["Path coefficients", "Path coefficients", name, "Unstandardized"]);
+    let (a, b) = (raw(&mut run, "QUAL → SAT"), raw(&mut run, "PRICE → SAT"));
+    near(a, b, 1e-9);
+    near(run.number(None, ["Model fit", "Size", "Degrees of freedom", "Estimated model"]), 161.0, 0.0);
+    // The fixed path would like to be estimated.
+    assert!(run.number(None, ["Modification indices", "Fixed numbers", "TRUST → LOY", "Modification index"]) > 3.84);
+
+    // Laying something down is a change to the model, and a step to undo.
+    run.ask("open_model", json!({ "model": "Theory" }));
+    let model = run.ask("constrain_model", json!({ "release": [path("TRUST", "LOY")] }));
+    assert_eq!(model["constraints"].as_array().unwrap().len(), 2);
+    assert_eq!(run.project()["undo"], "Release TRUST → LOY");
+    assert!(run.fails("constrain_model", json!({ "release": [path("TRUST", "LOY")] })).contains("Nothing is laid down"));
+    assert!(run.fails("constrain_model", json!({})).contains("Say which"));
+    assert!(run.fails("constrain_model", json!({ "constraints": [{ "of": path("LOY", "TRUST"), "fixed": 1 }] })).contains("no path from LOY to TRUST"));
+    assert_eq!(run.ask("open_results", json!({ "results": "Theory, CB-SEM" }))["model_changed"], true);
+    // They are there when the project is opened again.
+    let name = run.project()["name"].clone();
+    run.ask("close_project", json!({}));
+    run.ask("open_project", json!({ "project": name }));
+    let model = run.ask("read_model", json!({ "model": "Theory" }));
+    assert_eq!((model["constraints"].as_array().unwrap().len(), model["error_covariances"].as_array().unwrap().len()), (2, 1));
+}
+
+#[test]
+fn covariance_based_bootstrapping_can_be_repeated_exactly() {
+    let mut run = Run::theory();
+    let how = json!({ "samples": 300, "seed": 7, "complete": true });
+    let done = run.long("bootstrap_cbsem", how.clone());
+    assert_eq!((&done["name"], &done["method"]), (&json!("Theory, CB-SEM bootstrapping"), &json!("CB-SEM bootstrapping")));
+    let at = ["Path coefficients", "Standardized path coefficients", "SAT → LOY", "P values"];
+    assert!(run.number(None, at) < 0.01);
+    assert!(run.number(None, ["Model fit", "Chi-square", "Chi-square", "P values"]) > 0.3);
+    assert_eq!(run.long("bootstrap_cbsem", how)["name"], "Theory, CB-SEM bootstrapping");
+    assert_eq!(run.results().len(), 1, "the same again brings up what is there");
+}
+
+#[test]
+fn factor_scores_become_variables() {
+    let mut run = Run::theory();
+    run.long("estimate_cbsem", json!({}));
+    let made = run.long("add_scores_to_data", json!({}));
+    let names: Vec<&str> = made["variables"].as_array().unwrap().iter().map(|v| v["name"].as_str().unwrap()).collect();
+    assert_eq!(names.len(), 6);
+    let related = run.long("correlations", json!({ "variables": ["QUAL", "QUAL1"] }));
+    assert!(related.to_string().contains("0.8") || related.to_string().contains("0.9"), "{related}");
+}
+
+#[test]
+fn a_person_calculates_a_covariance_based_model() {
+    let mut run = Run::theory();
+    run.press("Calculate the model");
+    run.press("Model: Measurement only (CFA)");
+    run.press("Calculate");
+    run.wait();
+    assert_eq!(run.results(), ["Theory, CFA"]);
+    // The results in front stand for their model, and the window remembers how.
+    run.key(Key::R, Modifiers::COMMAND);
+    run.press("Model: Whole model");
+    run.press("Calculate");
+    run.wait();
+    assert_eq!(run.results(), ["Theory, CFA", "Theory, CB-SEM"]);
+
+    // Something is laid down in the sidebar.
+    run.ask("open_model", json!({ "model": "Theory" }));
+    run.press("Path from TRUST to LOY");
+    run.press("TRUST → LOY is");
+    run.press("Fixed to");
+    let laid_down = |run: &mut Run| run.ask("read_model", json!({}))["constraints"].clone();
+    assert_eq!(laid_down(&mut run), json!([{ "of": { "kind": "path", "from": "TRUST", "to": "LOY" }, "fixed": 0.0 }]));
+    run.press("Value of TRUST → LOY");
+    run.key(Key::A, Modifiers::COMMAND);
+    run.0.person(vec![Event::Text("0.25".into())]);
+    run.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(laid_down(&mut run)[0]["fixed"], 0.25);
+    run.press("TRUST → LOY is");
+    run.press("As usual");
+    assert_eq!(laid_down(&mut run), json!([]));
+}
+
 #[test]
 fn results_become_files() {
     let mut run = Run::example();
@@ -280,7 +409,7 @@ fn a_matrix_is_enough() {
 #[test]
 fn a_person_calculates_and_looks_around() {
     let mut run = Run::example();
-    run.press("Calculate PLS-SEM");
+    run.press("Calculate the model");
     run.press("Calculate");
     assert_eq!(run.results(), ["Loyalty, PLS-SEM"]);
     let shown = |run: &mut Run| run.ask("open_results", json!({}))["shown"].clone();

@@ -1,50 +1,18 @@
 //! What PLS-SEM and its bootstrap found, in the tables that SmartPLS's reports
 //! have as well.
 
-use mimamsa_data::{Gaps, count, grouped, short};
+use mimamsa_data::{count, grouped};
 use mimamsa_model::{Measurement, Model};
 use mimamsa_stats::{Bootstrap, Bootstrapped, Estimate, Fit, Mat, Part, Plan, Pls, Sample, Tested, Units};
 
+use crate::parts::{About, Judged, LARGE, QUALITY, RESULTS, bars, details, drawing, indicators, mark, missing, power_of_ten, row, section, table};
 use crate::{Cell, Chart, Column, FORMAT, Mark, Marks, Report, Row, Rule, Section, Table};
-
-/// What a report says about where its numbers come from.
-#[derive(Clone, Debug, Default)]
-pub struct About {
-    pub model_name: String,
-    pub data_name: String,
-    /// Which rows were used, if not all: the name of the group, or the filter in words.
-    pub group: Option<String>,
-}
-
-const RESULTS: &str = "Final results";
-const QUALITY: &str = "Quality criteria";
-const DETAILS: &str = "Details";
-/// Matrices with more rows or columns are left out. Their lists say the same.
-const LARGE: usize = 60;
-/// More histograms than this in a section help nobody.
-const HISTOGRAMS: usize = 40;
 
 /// Everything that tables are made from.
 struct Made<'a> {
     plan: &'a Plan,
     model: &'a Model,
     e: &'a Estimate,
-}
-
-fn table(title: &str, of: &str, columns: Vec<Column>, rows: Vec<Row>) -> Table {
-    Table { title: title.into(), of: of.into(), columns, rows }
-}
-
-fn row(name: impl Into<String>, values: impl IntoIterator<Item = f64>) -> Row {
-    Row { name: name.into(), cells: values.into_iter().map(Cell::number).collect() }
-}
-
-fn section(group: &str, title: &str, about: &str) -> Section {
-    Section { group: group.into(), title: title.into(), about: about.into(), ..Section::default() }
-}
-
-fn bars(title: &str, bars: impl IntoIterator<Item = (String, f64)>, rule: Option<Rule>) -> Chart {
-    Chart::Bars { title: title.into(), bars: bars.into_iter().filter(|(_, v)| v.is_finite()).collect(), rule }
 }
 
 impl Made<'_> {
@@ -137,11 +105,6 @@ impl Made<'_> {
         });
         paths.chain(products).collect()
     }
-}
-
-/// One number for each construct, where there is one.
-fn mark(name: &str, values: &[f64]) -> Mark {
-    Mark { name: name.into(), values: values.iter().map(|v| Some(*v).filter(|v| v.is_finite())).collect(), beside: None }
 }
 
 /// What PLS-SEM found.
@@ -317,11 +280,11 @@ pub fn pls_report(about: &About, model: &Model, plan: &Plan, sample: &Sample, ho
     settings.extend([
         ("Results", how.units.name().into()),
         ("Most iterations", grouped(how.iterations as usize)),
-        ("Stop criterion", format!("10⁻{}", how.stop.to_string().chars().map(|c| "⁰¹²³⁴⁵⁶⁷⁸⁹".chars().nth(c as usize - 48).unwrap_or(c)).collect::<String>())),
+        ("Stop criterion", power_of_ten(how.stop)),
         ("Iterations needed", grouped(e.iterations as usize)),
     ]);
     sections.push(details(about, sample, settings));
-    sections.push(indicators(plan, sample));
+    sections.push(indicators(&plan.variables, sample));
 
     let mut notes = Vec::new();
     if !e.settled {
@@ -350,6 +313,7 @@ pub fn pls_report(about: &About, model: &Model, plan: &Plan, sample: &Sample, ho
             Mark { name: "Total effects".into(), values: m.on_paths(|f, t| e.total[(f, t)]), beside: None },
         ],
         indicators: vec![mark("Loadings or weights", &by_kind(true)), mark("Outer loadings", &loadings), mark("Outer weights", &weights)],
+        ..Marks::default()
     };
     Report {
         format: FORMAT,
@@ -358,6 +322,7 @@ pub fn pls_report(about: &About, model: &Model, plan: &Plan, sample: &Sample, ho
         data_name: about.data_name.clone(),
         notes,
         model: model.clone(),
+        drawn: None,
         marks,
         sections,
     }
@@ -415,100 +380,12 @@ fn slopes(m: &Made, how: &Pls) -> Section {
     s
 }
 
-fn missing(sample: &Sample) -> Option<String> {
-    let rows = |n: usize| count(n, "row", "rows");
-    if sample.left_out > 0 {
-        Some(format!(
-            "{} with missing answers {} left out. {} {} used.",
-            rows(sample.left_out),
-            if sample.left_out == 1 { "was" } else { "were" },
-            rows(sample.cases),
-            if sample.cases == 1 { "was" } else { "were" }
-        ))
-    } else if sample.missing > 0 {
-        let what = count(sample.missing, "missing answer", "missing answers");
-        Some(if sample.gaps == Gaps::Pairwise { format!("{what} left out, pair by pair.") } else { format!("{what} replaced with the mean of the indicator.") })
-    } else {
-        None
-    }
-}
-
-fn details(about: &About, sample: &Sample, settings: Vec<(&str, String)>) -> Section {
-    let mut s = section(DETAILS, "Settings", "What was calculated, and how.");
-    let mut all = vec![("Model", about.model_name.clone()), ("Data", about.data_name.clone())];
-    if let Some(group) = &about.group {
-        all.push(("Rows", group.clone()));
-    }
-    all.push(("Rows", grouped(sample.cases)));
-    if sample.has_rows() {
-        all.push(("Missing answers", sample.gaps.name().into()));
-    }
-    all.extend(settings);
-    s.tables.push(table("Settings", "Setting", vec![Column::new("Value")], all.into_iter().map(|(name, value)| Row { name: name.into(), cells: vec![Cell::text(value)] }).collect()));
-    s
-}
-
-fn indicators(plan: &Plan, sample: &Sample) -> Section {
-    let mut s = section(DETAILS, "Indicators", "The indicators in the rows that were used.");
-    let rows = plan.variables.iter().enumerate().map(|(i, name)| row(name, [sample.means[i], sample.deviations[i]])).collect();
-    s.tables.push(table("Mean and spread", "Indicator", vec![Column::new("Mean"), Column::new("Standard deviation")], rows));
-    let k = plan.variables.len();
-    if k <= LARGE {
-        let half = |i: usize| Row { name: plan.variables[i].clone(), cells: (0..k).map(|j| if j <= i { Cell::number(sample.correlations[(i, j)]) } else { None }).collect() };
-        s.tables.push(table("Correlations", "Indicator", plan.variables.iter().map(Column::new).collect(), (0..k).map(half).collect()));
-    }
-    s
-}
-
-/// Such as "2.5%".
-fn percent(part: f64) -> String {
-    format!("{}%", short((part * 1e5).round() / 1e3))
-}
-
-/// What the bootstrap says about these results, by their names.
-#[derive(Clone, Copy)]
-struct Judged<'a> {
-    level: f64,
-    ends: [f64; 2],
-    b: &'a Bootstrapped,
-}
-
-impl Judged<'_> {
-    fn add(&self, s: &mut Section, title: &str, of: &str, results: &[(String, &Tested)], test: bool) {
-        if results.is_empty() {
-            return;
-        }
-        let bounds = self.ends.map(|e| Column::new(percent(e)));
-        let mut columns = vec![Column::new("Original sample (O)"), Column::new("Sample mean (M)"), Column::new("Standard deviation (STDEV)")];
-        if test {
-            columns.extend([Column::new("T statistics (|O/STDEV|)"), Column::with("P values", Rule::P(self.level))]);
-        }
-        columns.extend(bounds.clone());
-        let rows = results.iter().map(|(name, t)| {
-            let tests = if test { vec![t.t, t.p] } else { Vec::new() };
-            row(name, [t.original, t.mean, t.deviation].into_iter().chain(tests).chain(t.interval))
-        });
-        s.tables.push(table(title, of, columns, rows.collect()));
-        let columns = vec![Column::new("Original sample (O)"), Column::new("Sample mean (M)"), Column::new("Bias")].into_iter().chain(bounds).collect();
-        let rows = results.iter().map(|(name, t)| row(name, [t.original, t.mean, t.mean - t.original].into_iter().chain(t.corrected))).collect();
-        s.tables.push(table(&format!("{title}: intervals corrected for bias"), of, columns, rows));
-        for (name, t) in results.iter().filter(|(_, t)| !t.bins.is_empty() && t.range.iter().chain(&t.interval).all(|v| v.is_finite())).take(HISTOGRAMS) {
-            s.charts.push(Chart::Histogram { title: name.clone(), range: t.range, counts: t.bins.clone(), original: t.original, interval: t.interval });
-        }
-    }
-
-    fn named<'b>(&'b self, part: Part, names: &[String]) -> Vec<(String, &'b Tested)> {
-        names.iter().cloned().zip(self.b.part(part).unwrap_or_default()).filter(|(_, t)| t.original.is_finite()).collect()
-    }
-}
-
 /// What the bootstrap found.
 #[allow(clippy::too_many_arguments)]
 pub fn bootstrap_report(about: &About, model: &Model, plan: &Plan, sample: &Sample, how: &Pls, settings: &Bootstrap, e: &Estimate, b: &Bootstrapped) -> Report {
     let m = Made { plan, model, e };
     let count_of = plan.constructs();
-    let ends = if settings.one_tailed { [settings.level, 1.0 - settings.level] } else { [settings.level / 2.0, 1.0 - settings.level / 2.0] };
-    let judged = Judged { level: settings.level, ends, b };
+    let judged = Judged::new(settings, b);
     let mut sections = Vec::new();
     let pair = |(from, to): &(usize, usize)| m.arrow(*from, *to);
     // Of a table from nodes to constructs, only these places.
@@ -601,24 +478,13 @@ pub fn bootstrap_report(about: &About, model: &Model, plan: &Plan, sample: &Samp
         ("Algorithm", if how.consistent { "Consistent PLS-SEM" } else { "PLS-SEM" }.to_string()),
         ("Weighting scheme", if how.iterations == 0 { "None (sum scores)" } else { how.scheme.name() }.into()),
         ("Results", how.units.name().into()),
-        ("Samples", grouped(b.samples as usize)),
-        ("Seed", b.seed.to_string()),
-        ("Confidence intervals", settings.interval.name().into()),
-        ("Test", if settings.one_tailed { "One-tailed" } else { "Two-tailed" }.into()),
-        ("Significance level", short(settings.level)),
     ];
     if how.consistent {
         all.insert(2, ("Weights are found with", if how.connect_all { "All constructs connected" } else { "The paths of the model" }.into()));
     }
+    let (more, mut notes) = drawing(settings, b);
+    all.extend(more);
     sections.push(details(about, sample, all));
-
-    let mut notes = Vec::new();
-    if b.failed > 0 {
-        notes.push(format!("The model couldn't be estimated in {} of {}. They were left out.", grouped(b.failed as usize), count(b.samples as usize, "sample", "samples")));
-    }
-    if settings.samples < 5000 {
-        notes.push("With so few samples, results change a little from one seed to another. Use 10,000 for what you publish.".into());
-    }
     notes.extend(missing(sample));
 
     let tested = b.part(Part::Paths).unwrap_or_default();
@@ -642,6 +508,7 @@ pub fn bootstrap_report(about: &About, model: &Model, plan: &Plan, sample: &Samp
             Mark { name: "T values".into(), values: arm(|t| t.t), beside: None },
             Mark { name: "Loadings or weights".into(), values: arm(|t| t.original), beside: None },
         ],
+        ..Marks::default()
     };
     Report {
         format: FORMAT,
@@ -650,6 +517,7 @@ pub fn bootstrap_report(about: &About, model: &Model, plan: &Plan, sample: &Samp
         data_name: about.data_name.clone(),
         notes,
         model: model.clone(),
+        drawn: None,
         marks,
         sections,
     }

@@ -399,12 +399,12 @@ pub(crate) fn solve(plan: &Plan, how: &Pls, known: &Known, second: &dyn Fn(&[Lin
     if full {
         let factor = |c: usize| plan.reflective[c];
         let over = |c: usize, of: &dyn Fn(&[f64]) -> f64| if factor(c) { of(&loadings[c]) } else { f64::NAN };
-        out.rho_c = (0..count).map(|c| over(c, &|l| l.iter().sum::<f64>().powi(2) / (l.iter().sum::<f64>().powi(2) + l.iter().map(|l| 1.0 - l * l).sum::<f64>()))).collect();
-        out.ave = (0..count).map(|c| over(c, &|l| l.iter().map(|l| l * l).sum::<f64>() / l.len() as f64)).collect();
+        out.rho_c = (0..count).map(|c| over(c, &rho_c)).collect();
+        out.ave = (0..count).map(|c| over(c, &ave)).collect();
         out.rho_a = (0..count).map(|c| if factor(c) { reliable[c] } else { f64::NAN }).collect();
         out.alpha = (0..count).map(|c| if factor(c) { alpha(&blocks[c]) } else { f64::NAN }).collect();
         out.item_vif = blocks.iter().map(|b| Cholesky::new(b).map_or(vec![f64::NAN; b.rows], |s| (0..b.rows).map(|i| s.inverse()[(i, i)]).collect())).collect();
-        out.htmt = htmt(plan, r);
+        out.htmt = htmt(&plan.items, &plan.reflective, r);
         (out.f2, out.vif, out.bic) = (f2, vif, bic);
     }
     out.correlations = Mat::from_fn(count, count, |a, b| if a == b { 1.0 } else { between[(a, b)] / (quality[a] * quality[b]) });
@@ -415,8 +415,19 @@ pub(crate) fn solve(plan: &Plan, how: &Pls, known: &Known, second: &dyn Fn(&[Lin
     Ok(out)
 }
 
+/// Composite reliability, from standardized loadings.
+pub(crate) fn rho_c(l: &[f64]) -> f64 {
+    let all = l.iter().sum::<f64>().powi(2);
+    all / (all + l.iter().map(|l| 1.0 - l * l).sum::<f64>())
+}
+
+/// The average variance that a construct explains of its indicators.
+pub(crate) fn ave(l: &[f64]) -> f64 {
+    l.iter().map(|l| l * l).sum::<f64>() / l.len() as f64
+}
+
 /// Cronbach's alpha of standardized indicators.
-fn alpha(block: &Mat) -> f64 {
+pub(crate) fn alpha(block: &Mat) -> f64 {
     let k = block.rows as f64;
     if block.rows < 2 {
         return 1.0;
@@ -427,21 +438,21 @@ fn alpha(block: &Mat) -> f64 {
 
 /// The heterotrait-monotrait ratio from absolute correlations (HTMT+). Only
 /// for reflective constructs.
-fn htmt(plan: &Plan, r: &Mat) -> Mat {
-    let count = plan.constructs();
+pub(crate) fn htmt(all: &[Vec<usize>], reflective: &[bool], r: &Mat) -> Mat {
+    let count = all.len();
     let within: Vec<f64> = (0..count)
         .map(|c| {
-            let items = &plan.items[c];
+            let items = &all[c];
             let pairs: Vec<f64> = (0..items.len()).flat_map(|i| (0..i).map(move |j| (i, j))).map(|(i, j)| r[(items[i], items[j])].abs()).collect();
             if pairs.is_empty() { 1.0 } else { pairs.iter().sum::<f64>() / pairs.len() as f64 }
         })
         .collect();
     Mat::from_fn(count, count, |a, b| {
-        if a == b || !plan.reflective[a] || !plan.reflective[b] {
+        if a == b || [a, b].iter().any(|c| !reflective[*c] || all[*c].is_empty()) {
             return f64::NAN;
         }
-        let across: f64 = plan.items[a].iter().flat_map(|i| plan.items[b].iter().map(|j| r[(*i, *j)].abs())).sum();
-        across / (plan.items[a].len() * plan.items[b].len()) as f64 / (within[a] * within[b]).sqrt()
+        let across: f64 = all[a].iter().flat_map(|i| all[b].iter().map(|j| r[(*i, *j)].abs())).sum();
+        across / (all[a].len() * all[b].len()) as f64 / (within[a] * within[b]).sqrt()
     })
 }
 

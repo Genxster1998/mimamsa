@@ -4,8 +4,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::picture::{LINE, SMALL, STRONG, width, wrapped};
-use crate::{Construct, Model, Moderation, Side};
+use crate::picture::{LINE, Numbers, SMALL, STRONG, width, wrapped};
+use crate::{Construct, Kind, Measurement, Model, Moderation, Side};
 
 /// A place on the canvas, or a distance.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -129,10 +129,33 @@ const BOXES: std::ops::RangeInclusive<f32> = 48.0..=170.0;
 const GAP: f32 = 6.0;
 /// Between a construct and its indicators: room for an arrow with a number.
 const AWAY: f32 = 46.0;
+
+/// How far indicators are from their construct.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Room {
+    beside: f32,
+    above: f32,
+}
+
+impl Room {
+    const USUAL: Self = Self { beside: AWAY, above: AWAY };
+
+    /// Room for numbers this wide on the lines between them. Above and below a
+    /// construct, those stand in two lines, next to each other near the
+    /// indicators, where the arrows are far enough apart.
+    fn holding(wide: f32) -> Self {
+        Self { beside: AWAY.max(wide + 22.0), above: 106.0 }
+    }
+}
+
 /// A construct's name takes several lines if it is longer than this.
 const NAME: f32 = 116.0;
 /// How far from the middle to the edge of the little circle of a product.
 pub const NODE: f32 = 9.0;
+/// The same of the circle that stands for an error.
+pub const ERROR: f32 = 7.0;
+/// Between such a circle and what it is the error of: room for an arrow.
+const APART: f32 = 15.0;
 
 /// Where a construct is, and how large.
 #[derive(Clone, Debug, PartialEq)]
@@ -146,10 +169,20 @@ pub struct Place {
     pub boxes: Vec<Rect>,
     /// The line to each of them, from the ellipse to the box.
     pub arms: Vec<[Point; 2]>,
+    /// The middle of the circle that stands for the error of each of them.
+    /// None if the model has no errors.
+    pub errors: Vec<Point>,
+    /// The same for what paths leave unexplained of the construct.
+    pub rest: Option<Point>,
 }
 
 impl Place {
-    pub fn of(c: &Construct) -> Self {
+    /// `errors` are drawn in covariance-based models.
+    pub fn of(c: &Construct, errors: bool) -> Self {
+        Self::with_room(c, errors, Room::USUAL)
+    }
+
+    fn with_room(c: &Construct, errors: bool, room: Room) -> Self {
         let name = wrapped(&c.name, STRONG, NAME);
         let wide = name.iter().map(|line| width(line, STRONG)).fold(0.0, f32::max);
         let radii = Point::new((wide * 0.5 + 18.0).max(44.0), (name.len() as f32 * LINE * 0.5 + 18.0).max(28.0)).rounded();
@@ -158,23 +191,32 @@ impl Place {
         let size = Point::new((longest + 16.0).clamp(*BOXES.start(), *BOXES.end()).round(), BOX);
         let middle = (n.max(1) - 1) as f32 * 0.5;
         let row = |i: usize| match c.side {
-            Side::Left => Point::new(-(radii.x + AWAY + size.x * 0.5), (i as f32 - middle) * (BOX + GAP)),
-            Side::Right => Point::new(radii.x + AWAY + size.x * 0.5, (i as f32 - middle) * (BOX + GAP)),
-            Side::Top => Point::new((i as f32 - middle) * (size.x + GAP), -(radii.y + AWAY + BOX * 0.5)),
-            Side::Bottom => Point::new((i as f32 - middle) * (size.x + GAP), radii.y + AWAY + BOX * 0.5),
+            Side::Left => Point::new(-(radii.x + room.beside + size.x * 0.5), (i as f32 - middle) * (BOX + GAP)),
+            Side::Right => Point::new(radii.x + room.beside + size.x * 0.5, (i as f32 - middle) * (BOX + GAP)),
+            Side::Top => Point::new((i as f32 - middle) * (size.x + GAP), -(radii.y + room.above + BOX * 0.5)),
+            Side::Bottom => Point::new((i as f32 - middle) * (size.x + GAP), radii.y + room.above + BOX * 0.5),
         };
-        let mut place = Self { centre: c.at, radii, name, boxes: Vec::with_capacity(n), arms: Vec::with_capacity(n) };
+        let mut place = Self { centre: c.at, radii, name, boxes: Vec::with_capacity(n), arms: Vec::with_capacity(n), errors: Vec::new(), rest: None };
         for (i, one) in c.indicators.iter().take(n).enumerate() {
-            let at = one.at.unwrap_or_else(|| row(i));
+            let mut at = one.at.unwrap_or_else(|| row(i));
             let half = size * 0.5;
             // In a row, all lines end on the side that faces the construct.
             let beside = match one.at {
                 None => matches!(c.side, Side::Left | Side::Right),
                 Some(_) => (at.x.abs() - radii.x) / half.x > (at.y.abs() - radii.y) / half.y,
             };
+            if one.at.is_some() {
+                let more = if beside { Point::new((room.beside - AWAY) * at.x.signum(), 0.0) } else { Point::new(0.0, (room.above - AWAY) * at.y.signum()) };
+                at = at + more;
+            }
             let near = c.at + if beside { Point::new(at.x - half.x * at.x.signum(), at.y) } else { Point::new(at.x, at.y - half.y * at.y.signum()) };
             place.boxes.push(Rect::around(c.at + at, size));
             place.arms.push([place.edge(near), near]);
+            if errors && c.measurement == Measurement::Reflective {
+                let far = APART + ERROR;
+                let out = if beside { Point::new((half.x + far) * at.x.signum(), 0.0) } else { Point::new(0.0, (half.y + far) * at.y.signum()) };
+                place.errors.push(c.at + at + out);
+            }
         }
         place
     }
@@ -184,9 +226,31 @@ impl Place {
         Rect { min: self.centre - self.radii, max: self.centre + self.radii }
     }
 
+    /// Its indicators, their errors and its own one.
+    fn small(&self) -> impl Iterator<Item = Rect> {
+        self.boxes.iter().copied().chain(self.errors.iter().chain(&self.rest).map(|e| circle(*e)))
+    }
+
+    /// Adds the circle for what paths leave unexplained. It is above, unless
+    /// the indicators are there.
+    pub(crate) fn with_rest(mut self, c: &Construct) -> Self {
+        let away = self.radii.y + APART + ERROR;
+        self.rest = Some(self.centre + Point::new(0.0, if c.side == Side::Top && !c.folded { away } else { -away }));
+        self
+    }
+
     /// The construct with its indicators.
     pub fn whole(&self) -> Rect {
-        self.boxes.iter().fold(self.oval(), |all, b| all.and(*b))
+        let all = self.boxes.iter().fold(self.oval(), |all, b| all.and(*b));
+        self.errors.iter().chain(&self.rest).fold(all, |all, e| all.and(circle(*e)))
+    }
+
+    /// Where a line to an indicator's error begins, and which way is out there.
+    fn end(&self, i: usize) -> Option<(Point, Point)> {
+        let (rect, arm) = (self.boxes.get(i)?, self.arms.get(i)?);
+        let d = rect.centre() - arm[1];
+        let out = d * (1.0 / d.length().max(0.01));
+        Some((self.errors.get(i).map_or(rect.centre() + d, |e| *e + out * ERROR), out))
     }
 
     /// Where a line from the middle to this point leaves the ellipse.
@@ -209,6 +273,11 @@ impl Place {
     }
 }
 
+/// The box of an error's circle.
+pub(crate) fn circle(at: Point) -> Rect {
+    Rect::around(at, Point::new(ERROR * 2.0, ERROR * 2.0))
+}
+
 /// Where everything in a model is.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Places {
@@ -220,6 +289,8 @@ pub struct Places {
     /// from the moderator to it. A quadratic effect has none.
     pub moderations: Vec<(Point, Vec<Point>)>,
     pub covariances: Vec<Vec<Point>>,
+    /// From error to error. Nothing for indicators that aren't drawn.
+    pub error_covariances: Vec<Vec<Point>>,
     pub notes: Vec<Rect>,
 }
 
@@ -229,7 +300,36 @@ pub(crate) const EDGE: f32 = 8.0;
 
 impl Model {
     pub fn places(&self) -> Places {
-        let constructs: Vec<Place> = self.constructs.iter().map(Place::of).collect();
+        self.places_in(Room::USUAL)
+    }
+
+    /// The same with everything farther apart, so that wide numbers have room
+    /// on the lines to the indicators.
+    pub(crate) fn places_with(&self, numbers: &Numbers) -> Places {
+        let wide = numbers.arms.iter().flatten().map(|n| width(n, SMALL)).fold(0.0, f32::max);
+        if !numbers.spread || wide <= AWAY {
+            return self.places();
+        }
+        let room = Room::holding(wide);
+        let mut m = self.clone();
+        // Indicators between two constructs need more room between these.
+        let drawn = |c: &&Construct| !c.folded && !c.indicators.is_empty();
+        let others = |c: &Construct, side: Side, there: fn(f32) -> bool| c.side == side && self.constructs.iter().any(|o| there(o.at.x - c.at.x));
+        let between = self.constructs.iter().filter(drawn).any(|c| others(c, Side::Left, |d| d < -1.0) || others(c, Side::Right, |d| d > 1.0));
+        let stacked = self.constructs.iter().filter(drawn).any(|c| matches!(c.side, Side::Top | Side::Bottom));
+        let by = Point::new(if between { 1.25 } else { 1.0 }, if stacked { 1.35 } else { 1.0 });
+        let all = m.constructs.iter_mut().map(|c| &mut c.at).chain(m.paths.iter_mut().flat_map(|p| &mut p.bends)).chain(m.notes.iter_mut().map(|n| &mut n.at));
+        all.for_each(|at| *at = Point::new(at.x * by.x, at.y * by.y));
+        m.places_in(room)
+    }
+
+    fn places_in(&self, room: Room) -> Places {
+        let errors = self.kind == Kind::CbSem;
+        let of = |c: &Construct| {
+            let place = Place::with_room(c, errors, room);
+            if errors && self.is_explained(&c.name) { place.with_rest(c) } else { place }
+        };
+        let constructs: Vec<Place> = self.constructs.iter().map(of).collect();
         let place = |name: &str| self.constructs.iter().position(|c| c.name == name).map(|at| &constructs[at]);
         let paths: Vec<Vec<Point>> = self
             .paths
@@ -264,14 +364,20 @@ impl Model {
             });
             moderations[i] = (node, arm.unwrap_or_default());
         }
+        let small: Vec<Rect> = if self.covariances.is_empty() { Vec::new() } else { constructs.iter().flat_map(Place::small).collect() };
         let covariances = self
             .covariances
             .iter()
             .map(|c| match (place(&c.a), place(&c.b)) {
-                (Some(a), Some(b)) => arc(a, b),
+                (Some(a), Some(b)) => arc(a, b, &constructs, &small),
                 _ => Vec::new(),
             })
             .collect();
+        let end = |variable: &str| {
+            let of = |(c, place): (&Construct, &Place)| place.end(c.indicators.iter().position(|i| i.name == variable)?);
+            self.constructs.iter().zip(&constructs).find_map(of)
+        };
+        let error_covariances = self.error_covariances.iter().map(|c| end(&c.a).zip(end(&c.b)).map(|(a, b)| bow(a, b)).unwrap_or_default()).collect();
         let notes = self
             .notes
             .iter()
@@ -281,7 +387,7 @@ impl Model {
                 Rect { min: n.at, max: n.at + Point::new(wide + 2.0 * EDGE, lines.len() as f32 * LINE + 2.0 * EDGE).rounded() }
             })
             .collect();
-        Places { constructs, paths, moderations, covariances, notes }
+        Places { constructs, paths, moderations, covariances, error_covariances, notes }
     }
 
     /// The product without the last moderator, on whose line this one sits.
@@ -296,14 +402,49 @@ impl Model {
     }
 }
 
-/// A bow from one construct to another.
-fn arc(a: &Place, b: &Place) -> Vec<Point> {
+/// How far bows go to the side, in the order in which they are tried.
+const BENDS: [f32; 8] = [1.0, -1.0, 1.7, -1.7, 0.4, -0.4, 2.5, -2.5];
+
+/// A bow from one construct to another. It goes around the other constructs, and
+/// around `small` things, if it can: behind one, it would seem to end there.
+fn arc(a: &Place, b: &Place, constructs: &[Place], small: &[Rect]) -> Vec<Point> {
     let d = b.centre - a.centre;
     let long = d.length().max(0.01);
     // To the side, so that it isn't mistaken for a path.
-    let aside = Point::new(d.y, -d.x) * ((long * 0.22 + 26.0) / long);
-    let top = a.centre.between(b.centre, 0.5) + aside * 2.0;
-    let (from, to) = (a.edge(top), b.edge(top));
+    let aside = Point::new(d.y, -d.x) * ((long * 0.44 + 52.0) / long);
+    let (mut best, mut fewest) = (Vec::new(), usize::MAX);
+    for bend in BENDS {
+        let top = a.centre.between(b.centre, 0.5) + aside * bend;
+        let line = curve(a.edge(top), top, b.edge(top));
+        let room = line.iter().fold(Rect::NOTHING, |all, p| all.with(*p));
+        let other = |c: &&Place| !std::ptr::eq(*c, a) && !std::ptr::eq(*c, b) && room.meets(c.oval());
+        let behind = constructs.iter().filter(other).filter(|c| line.iter().any(|p| c.has(*p, 8.0))).count();
+        let through = small.iter().filter(|r| room.meets(**r) && line.windows(2).any(|w| r.crossed([w[0], w[1]]))).count();
+        // Behind a construct is worse than through some indicators.
+        let bad = behind * 5 + through;
+        if bad < fewest {
+            (best, fewest) = (line, bad);
+        }
+        if bad == 0 {
+            break;
+        }
+    }
+    best
+}
+
+/// From one error to another, around what is between them. Both with the way out.
+fn bow((a, out): (Point, Point), (b, other): (Point, Point)) -> Vec<Point> {
+    let d = b - a;
+    let long = d.length().max(0.01);
+    // It leaves straight out, not through the errors beside it.
+    let far = (long * 0.4 + 14.0).min(150.0);
+    let aside = if (out + other).length() > 0.5 { Point::default() } else { Point::new(d.y, -d.x) * (far / long) };
+    let (first, last) = (a + out * far + aside, b + other * far + aside);
+    let point = |t: f32| a.between(first, t).between(first.between(last, t), t).between(first.between(last, t).between(last.between(b, t), t), t);
+    (0..=24).map(|i| point(i as f32 / 24.0)).collect()
+}
+
+fn curve(from: Point, top: Point, to: Point) -> Vec<Point> {
     let point = |t: f32| from.between(top, t).between(top.between(to, t), t);
     (0..=24).map(|i| point(i as f32 / 24.0)).collect()
 }
@@ -345,7 +486,7 @@ mod tests {
     #[test]
     fn indicators_stand_in_a_row_on_their_side() {
         for side in Side::ALL {
-            let p = Place::of(&construct("SAT", 100.0, 50.0, 3, side));
+            let p = Place::of(&construct("SAT", 100.0, 50.0, 3, side), false);
             let (first, last) = (p.boxes[0].centre() - p.centre, p.boxes[2].centre() - p.centre);
             match side {
                 Side::Left => assert!(first.x < -p.radii.x && first.x == last.x && first.y == -last.y),
@@ -359,15 +500,38 @@ mod tests {
         }
         let mut c = construct("SAT", 0.0, 0.0, 3, Side::Left);
         c.indicators[1].at = Some(Point::new(-10.0, 200.0));
-        let p = Place::of(&c);
+        let p = Place::of(&c, false);
         assert_eq!((p.boxes[1].centre(), p.arms[1][1]), (Point::new(-10.0, 200.0), Point::new(-10.0, 189.0)));
         c.folded = true;
-        assert!(Place::of(&c).boxes.is_empty());
+        assert!(Place::of(&c, false).boxes.is_empty());
+    }
+
+    #[test]
+    fn errors_stand_outside() {
+        let mut m = Model { kind: Kind::CbSem, constructs: vec![construct("A", 0.0, 0.0, 3, Side::Left), construct("B", 300.0, 0.0, 2, Side::Top)], ..Model::default() };
+        m.connect("A", "B").unwrap();
+        m.covary_errors("A1", "A3").unwrap();
+        m.covary_errors("A1", "B1").unwrap();
+        let p = m.places();
+        let [a, b] = &p.constructs[..] else { panic!() };
+        assert!(a.errors.iter().zip(&a.boxes).all(|(e, b)| e.x < b.min.x - ERROR && e.y == b.centre().y) && a.rest.is_none());
+        assert!(b.errors.iter().zip(&b.boxes).all(|(e, b)| e.y < b.min.y - ERROR && e.x == b.centre().x));
+        assert!(b.rest.unwrap().y > b.radii.y, "its indicators are above");
+        assert!(a.whole().has(a.errors[2]) && b.whole().has(b.rest.unwrap()));
+        // The line goes around the error between the two.
+        assert!(distance(&p.error_covariances[0], a.errors[1]) > ERROR, "{:?}", p.error_covariances[0]);
+        assert!([a.errors[1], a.errors[2], b.errors[1]].iter().all(|e| distance(&p.error_covariances[1], *e) > ERROR), "{:?}", p.error_covariances[1]);
+        m.constructs[0].measurement = Measurement::Formative;
+        m.constructs[1].folded = true;
+        let p = m.places();
+        assert!(p.constructs[0].errors.is_empty() && p.error_covariances[1].is_empty() && !p.error_covariances[0].is_empty());
+        m.kind = Kind::PlsSem;
+        assert!(m.places().constructs.iter().all(|c| c.errors.is_empty() && c.rest.is_none()));
     }
 
     #[test]
     fn a_long_name_makes_a_larger_construct() {
-        let (short, long) = (Place::of(&construct("A", 0.0, 0.0, 0, Side::Left)), Place::of(&construct("Satisfaction with the service in the shop", 0.0, 0.0, 0, Side::Left)));
+        let (short, long) = (Place::of(&construct("A", 0.0, 0.0, 0, Side::Left), false), Place::of(&construct("Satisfaction with the service in the shop", 0.0, 0.0, 0, Side::Left), false));
         assert!(long.name.len() > 1 && long.radii.y > short.radii.y && long.radii.x > short.radii.x);
         assert!(long.radii.x < 90.0, "but not without end: {:?}", long.radii);
     }
@@ -393,6 +557,25 @@ mod tests {
         near(p.moderations[0].0, Point::new(114.667, 0.0));
         near(p.moderations[1].0, Point::new(185.333, 0.0));
         assert!(p.moderations[1].1.is_empty());
+    }
+
+    #[test]
+    fn a_bow_goes_around_what_is_between() {
+        let mut m = Model { constructs: vec![construct("A", 0.0, 0.0, 0, Side::Left), construct("B", 400.0, 0.0, 0, Side::Left)], ..Model::default() };
+        m.covariances = vec![crate::Covariance { a: "A".into(), b: "B".into() }];
+        let top = |m: &Model| along(&m.places().covariances[0], 0.5);
+        let free = top(&m);
+        assert!(free.y < -60.0, "{free:?}");
+        // To the other side if something is in the way, and back if it leaves.
+        m.constructs.push(construct("C", free.x, free.y, 0, Side::Left));
+        assert!((top(&m).y + free.y).abs() < 0.01, "{:?}", top(&m));
+        m.constructs[2].at.y = free.y - 200.0;
+        assert_eq!(top(&m), free);
+        // Around both, where there is something on either side.
+        m.constructs[2].at.y = free.y;
+        m.constructs.push(construct("D", free.x, -free.y, 0, Side::Left));
+        let p = m.places();
+        assert!(p.covariances[0].iter().all(|at| !p.constructs[2].has(*at, 0.0) && !p.constructs[3].has(*at, 0.0)));
     }
 
     #[test]

@@ -4,7 +4,7 @@ use mimamsa_data::Scale;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{Kind, Model};
+use crate::{Kind, Measurement, Model};
 
 /// What is known about a model's data.
 pub struct Known<'a> {
@@ -49,8 +49,19 @@ impl Model {
         let pls = self.kind == Kind::PlsSem;
         for c in &self.constructs {
             let mut about = |text: String| all.push(Problem { construct: Some(c.name.clone()), text });
-            if c.indicators.is_empty() {
+            let leads = self.paths.iter().filter(|p| p.from == c.name).count();
+            if c.indicators.is_empty() && pls {
                 about(format!("{} has no indicators. Drag variables onto it.", c.name));
+            } else if c.indicators.is_empty() && leads < 2 {
+                about(format!("{} has no indicators. Drag variables onto it, or let paths lead from it to other constructs, which then measure it.", c.name));
+            }
+            if !pls && c.measurement == Measurement::Formative && !c.indicators.is_empty() {
+                if leads == 0 {
+                    about(format!("{} is formative, and no path leads on from it. CB-SEM can't estimate it then. Make it reflective, or connect it.", c.name));
+                }
+                if let Some(other) = self.covariances.iter().find(|v| v.a == c.name || v.b == c.name).map(|v| if v.a == c.name { &v.b } else { &v.a }) {
+                    about(format!("{} is formative, so its indicators covary with other constructs, but not it itself. Delete its covariance with {other}.", c.name));
+                }
             }
             for text in c.indicators.iter().filter_map(|i| trouble(&i.name, data)) {
                 about(text);
@@ -62,7 +73,9 @@ impl Model {
         if pls && let Some(circle) = self.circle() {
             all.push(general(&format!("Paths can't lead back to where they started: {}.", circle.join(" → "))));
         }
-        if !data.rows && !self.moderations.is_empty() {
+        if !pls && !self.moderations.is_empty() {
+            all.push(general("CB-SEM models can't be calculated with moderators and quadratic effects yet. Delete them, or make a copy of the model for PLS-SEM."));
+        } else if !data.rows && !self.moderations.is_empty() {
             all.push(general("Moderators and quadratic effects need rows of answers. This data is a matrix."));
         }
         all
@@ -136,8 +149,29 @@ mod tests {
         assert!(all[0].contains("mood isn't in the data") && all[1].contains("dummy") && all[2].contains("text"));
         assert!(all[3].contains("AGE has no indicators") && all[4].contains("AGE isn't connected"));
         assert_eq!(all[5], "Paths can't lead back to where they started: TRUST → SAT → LOY → TRUST.");
-        // Covariance-based models can have both.
+        // Covariance-based models can have circles and single constructs.
         m.set_kind(Kind::CbSem);
         assert_eq!(texts(&m, true).len(), 4);
+    }
+
+    #[test]
+    fn covariance_based_models_have_problems_of_their_own() {
+        let mut m = survey();
+        m.set_kind(Kind::CbSem);
+        assert_eq!(texts(&m, true), Vec::<String>::new());
+        m.add_construct(Some("GOOD"), &[], None).unwrap();
+        assert!(texts(&m, true)[0].contains("which then measure it"));
+        for to in ["QUAL", "PRICE", "SWITCH"] {
+            m.connect("GOOD", to).unwrap();
+        }
+        assert_eq!(texts(&m, true), Vec::<String>::new(), "others can measure a construct");
+        for name in ["PRICE", "LOY"] {
+            let at = m.find(name).unwrap();
+            m.constructs[at].measurement = Measurement::Formative;
+        }
+        m.covary("PRICE", "LOY").unwrap();
+        m.moderate("SAT", "LOY", &["SWITCH".into()]).unwrap();
+        let all = texts(&m, true);
+        assert!(all.len() == 4 && all[0].contains("Delete its covariance with LOY") && all[1].contains("no path leads on") && all[3].contains("moderators"), "{all:?}");
     }
 }

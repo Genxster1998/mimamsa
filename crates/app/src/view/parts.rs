@@ -3,20 +3,129 @@
 
 use std::sync::Arc;
 
-use mimamsa_model::{Construct, Covariance, Ends, Kind, Measurement, Model, Moderation, One, Parts, Side, Weighting};
+use mimamsa_model::{Constraint, Construct, Covariance, Ends, ErrorCovariance, Kind, Measurement, Model, Moderation, One, Param, Parts, Side, Weighting};
 use mimamsa_ui::{self as ui, IconRow, Status, space};
 use serde_json::{Value as Json, json};
 
 use super::actions::{ALIGNMENTS, COPY_MODEL, EXPORT_MODEL, RENAME_MODEL};
 use super::details::{fact, field, same};
 use super::dialogs::about;
-use super::fields::scale_icon;
+use super::fields::{number, scale_icon};
+use super::moves::{apart, equal, new_label};
 use super::title;
 use crate::app::App;
 use crate::board::Checked;
 use crate::project::{Document, ModelSet};
 
+/// How a number of a CB-SEM model is estimated.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rule {
+    Usual,
+    Free,
+    Fixed,
+    Equal,
+}
+
+impl Rule {
+    const ALL: [Self; 4] = [Self::Usual, Self::Free, Self::Fixed, Self::Equal];
+
+    fn of(now: Option<&Constraint>) -> Self {
+        match now {
+            None => Self::Usual,
+            Some(Constraint { fixed: Some(_), .. }) => Self::Fixed,
+            Some(Constraint { label: Some(_), .. }) => Self::Equal,
+            Some(_) => Self::Free,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Usual => "As usual",
+            Self::Free => "Estimated",
+            Self::Fixed => "Fixed to",
+            Self::Equal => "Equal",
+        }
+    }
+
+    fn about(self) -> &'static str {
+        match self {
+            Self::Usual => "Estimated, unless it gives its construct a scale.",
+            Self::Free => "Estimated in any case. It can begin at a value that you choose.",
+            Self::Fixed => "Not estimated. It has the value that you give.",
+            Self::Equal => "Estimated as the same number as all others with its label.",
+        }
+    }
+}
+
+/// What a number is about, to select it on the canvas.
+fn part_of(of: &Param) -> Parts {
+    let none = Parts::default();
+    match of.clone() {
+        Param::Loading { construct, indicator } => Parts { indicators: vec![One { construct, indicator }], ..none },
+        Param::Path { from, to } => Parts { paths: vec![Ends { from, to }], ..none },
+        Param::Covariance { a, b } => Parts { covariances: vec![Covariance { a, b }], ..none },
+        Param::ErrorCovariance { a, b } => Parts { error_covariances: vec![ErrorCovariance { a, b }], ..none },
+        Param::Variance { construct } | Param::Mean { construct } => Parts { constructs: vec![construct], ..none },
+        Param::ErrorVariance { .. } | Param::Intercept { .. } => none,
+    }
+}
+
 impl App {
+    /// The heading above what can be laid down about a part.
+    fn estimation(ui: &mut egui::Ui) {
+        ui::section_title_info(ui, "Estimation", "What CB-SEM does with these numbers: it estimates them, unless you fix them. Numbers with the same label are estimated as equal.");
+    }
+
+    /// What is laid down about a number, to change it.
+    fn constraint(&mut self, ui: &mut egui::Ui, m: &Model, name: &str, of: Param) {
+        let now = m.constraint(&of);
+        let (rule, called) = (Rule::of(now), m.name_of(&of));
+        let lay_down = |app: &mut Self, what: Json| {
+            let mut all = json!({ "of": of });
+            if let (Json::Object(all), Json::Object(what)) = (&mut all, what) {
+                all.extend(what);
+            }
+            app.ask("constrain_model", json!({ "constraints": [all] }));
+        };
+        field(ui, name, |ui| {
+            let half = ((ui.available_width() - ui.spacing().item_spacing.x) / 2.0).max(60.0);
+            ui::select(("rule", &called), &format!("{called} is")).selected_text(rule.name()).width(half).show_ui(ui, |ui| {
+                for one in Rule::ALL {
+                    if !ui.selectable_label(rule == one, one.name()).on_hover_text(one.about()).clicked() || rule == one {
+                        continue;
+                    }
+                    match one {
+                        Rule::Usual => self.ask("constrain_model", json!({ "release": [of] })),
+                        Rule::Free => lay_down(self, json!({})),
+                        Rule::Equal => lay_down(self, json!({ "label": new_label(m) })),
+                        Rule::Fixed => {
+                            let one = matches!(of, Param::Loading { .. } | Param::Variance { .. } | Param::ErrorVariance { .. });
+                            lay_down(self, json!({ "fixed": if one { 1 } else { 0 } }));
+                        }
+                    }
+                }
+            });
+            let Some(now) = now else { return };
+            let value = |v: Option<f64>| v.map_or_else(String::new, mimamsa_data::short);
+            let (what, shown, hint) = match rule {
+                Rule::Fixed => (format!("Value of {called}"), value(now.fixed), "Value"),
+                Rule::Equal => (format!("Label of {called}"), now.label.clone().unwrap_or_default(), "Label"),
+                Rule::Free | Rule::Usual => (format!("Start value of {called}"), value(now.start), "Start"),
+            };
+            let id = egui::Id::unique(("constraint", &called, hint));
+            let new = ui::commit_field(ui, id, &shown, |ui, text| ui.add(ui::TextEdit::singleline(text).name(&what).hint_text(hint).desired_width(ui.available_width())));
+            match (new, rule) {
+                (None, _) => {}
+                (Some(text), Rule::Equal) if !text.is_empty() => lay_down(self, json!({ "label": text, "start": now.start })),
+                (Some(text), Rule::Free) if text.is_empty() => lay_down(self, json!({})),
+                (Some(text), rule) => match number(&text) {
+                    Some(value) => lay_down(self, if rule == Rule::Fixed { json!({ "fixed": value }) } else { json!({ "start": value }) }),
+                    None => self.report(format!("{what} {}", if rule == Rule::Equal { "can't be empty." } else { "has to be a number." })),
+                },
+            }
+        });
+    }
+
     pub(super) fn model_details(&mut self, ui: &mut egui::Ui) {
         let Some((document, board)) = self.project.as_ref().map(|p| p.document.clone()).zip(self.board()) else { return };
         let (id, parts) = (board.model, board.picked.clone());
@@ -31,10 +140,12 @@ impl App {
             self.about_indicator(ui, &document, set, one, &checked);
         } else if let Some(path) = parts.paths.first() {
             self.about_path(ui, &set.model, path);
+        } else if let Some(c) = parts.error_covariances.first() {
+            self.about_error_covariance(ui, &set.model, c);
         } else if let Some(m) = parts.moderations.first() {
             self.about_moderation(ui, m);
         } else if let Some(c) = parts.covariances.first() {
-            self.about_covariance(ui, c);
+            self.about_covariance(ui, &set.model, c);
         } else if let Some(n) = parts.notes.first() {
             self.about_note(ui, set, *n);
         } else {
@@ -103,6 +214,38 @@ impl App {
                 }
             }
         }
+        if !m.constraints.is_empty() {
+            ui::section_title(ui, "Constraints", Some(m.constraints.len()), |_| {});
+            for c in &m.constraints {
+                let note = match (c.fixed, &c.label) {
+                    (Some(value), _) => mimamsa_data::short(value),
+                    (None, Some(label)) => label.clone(),
+                    (None, None) => "estimated".into(),
+                };
+                let name = m.name_of(&c.of);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = space::XS;
+                        if ui::row_icon(ui, "x", &format!("Release {name}")).clicked() {
+                            self.ask("constrain_model", json!({ "release": [c.of] }));
+                        }
+                        if ui::icon_row(ui, IconRow { icon: "equal", text: &name, note: &note, ..Default::default() }).clicked() {
+                            let part = match &c.of {
+                                // The construct that has it is the nearest thing to select.
+                                Param::ErrorVariance { indicator } | Param::Intercept { indicator } => {
+                                    let of = m.constructs.iter().find(|c| c.indicators.iter().any(|i| i.name == *indicator));
+                                    Parts { indicators: of.map(|c| One { construct: c.name.clone(), indicator: indicator.clone() }).into_iter().collect(), ..Parts::default() }
+                                }
+                                other => part_of(other),
+                            };
+                            if part.unknown(m).is_none() {
+                                self.select(&part);
+                            }
+                        }
+                    });
+                });
+            }
+        }
         if !m.constructs.is_empty() {
             ui::section_title(ui, "Constructs", None, |_| {});
             for c in &m.constructs {
@@ -165,6 +308,11 @@ impl App {
             });
         }
         let m = &set.model;
+        if m.kind == Kind::CbSem {
+            Self::estimation(ui);
+            self.constraint(ui, m, "Variance", Param::Variance { construct: c.name.clone() });
+            self.constraint(ui, m, "Mean", Param::Mean { construct: c.name.clone() });
+        }
         for (heading, here) in [("Depends on", false), ("Has an effect on", true)] {
             let paths: Vec<_> = m.paths.iter().filter(|p| if here { p.from == c.name } else { p.to == c.name }).collect();
             if paths.is_empty() {
@@ -245,6 +393,25 @@ impl App {
             ui.add_space(space::S);
             ui::notice_small(ui, Status::Warning, text);
         }
+        if set.model.kind == Kind::CbSem {
+            Self::estimation(ui);
+            let formative = set.model.construct(&one.construct).is_some_and(|c| c.measurement == Measurement::Formative);
+            let names = if formative { ["Weight", "Variance", "Mean"] } else { ["Loading", "Error", "Intercept"] };
+            self.constraint(ui, &set.model, names[0], Param::Loading { construct: one.construct.clone(), indicator: one.indicator.clone() });
+            self.constraint(ui, &set.model, names[1], Param::ErrorVariance { indicator: one.indicator.clone() });
+            self.constraint(ui, &set.model, names[2], Param::Intercept { indicator: one.indicator.clone() });
+            let here: Vec<&ErrorCovariance> = set.model.error_covariances.iter().filter(|c| c.a == one.indicator || c.b == one.indicator).collect();
+            if !here.is_empty() {
+                ui::section_title(ui, "Its error covaries with", None, |_| {});
+            }
+            for c in here {
+                let other = if c.a == one.indicator { &c.b } else { &c.a };
+                if ui::icon_row(ui, IconRow { icon: "spline", text: other, ..Default::default() }).clicked() {
+                    self.select(&Parts { error_covariances: vec![c.clone()], ..Parts::default() });
+                }
+            }
+            ui.add_space(space::S);
+        }
         if let Some((v, data)) = variable.zip(data) {
             if !v.label.is_empty() {
                 fact(ui, "Label", &v.label);
@@ -270,6 +437,10 @@ impl App {
             }
         });
         ui.add(egui::Label::new(format!("{} has an effect on {}.", path.from, path.to)).wrap());
+        if m.kind == Kind::CbSem {
+            Self::estimation(ui);
+            self.constraint(ui, m, "Path", Param::Path { from: path.from.clone(), to: path.to.clone() });
+        }
         let here: Vec<&Moderation> = m.moderations.iter().filter(|a| a.from == path.from && a.to == path.to).collect();
         ui::section_title(ui, "Moderators", Some(here.len()).filter(|n| *n > 0), |_| {});
         for one in &here {
@@ -306,10 +477,20 @@ impl App {
         }
     }
 
-    fn about_covariance(&mut self, ui: &mut egui::Ui, c: &Covariance) {
+    fn about_error_covariance(&mut self, ui: &mut egui::Ui, m: &Model, c: &ErrorCovariance) {
+        let me = Parts { error_covariances: vec![c.clone()], ..Parts::default() };
+        title(ui, "spline", &format!("{} ↔ {}", c.a, c.b), |ui| self.delete_button(ui, &me, "Delete covariance"));
+        ui.add(egui::Label::new(format!("The errors of {} and {} vary together, for reasons that the constructs don't explain.", c.a, c.b)).wrap());
+        Self::estimation(ui);
+        self.constraint(ui, m, "Covariance", Param::ErrorCovariance { a: c.a.clone(), b: c.b.clone() });
+    }
+
+    fn about_covariance(&mut self, ui: &mut egui::Ui, m: &Model, c: &Covariance) {
         let me = Parts { covariances: vec![c.clone()], ..Parts::default() };
         title(ui, "spline", &format!("{} ↔ {}", c.a, c.b), |ui| self.delete_button(ui, &me, "Delete covariance"));
         ui.add(egui::Label::new(format!("{} and {} vary together, without saying which causes which.", c.a, c.b)).wrap());
+        Self::estimation(ui);
+        self.constraint(ui, m, "Covariance", Param::Covariance { a: c.a.clone(), b: c.b.clone() });
     }
 
     fn about_note(&mut self, ui: &mut egui::Ui, set: &ModelSet, n: usize) {
@@ -334,6 +515,18 @@ impl App {
             self.common_to_constructs(ui, m.kind, &some);
         } else {
             ui.add(egui::Label::new(ui::hint(parts.in_words())).wrap());
+        }
+        let (pairs, same) = (apart(m, parts), equal(m, parts));
+        if !pairs.is_empty() || same.is_some() {
+            ui.add_space(space::M);
+        }
+        if let Some(constraints) = same
+            && ui::wide_button(ui, true, ui::icons::with("equal", "Estimate as equal")).clicked()
+        {
+            self.ask("constrain_model", constraints);
+        }
+        if !pairs.is_empty() && ui::wide_button(ui, true, ui::icons::with("spline", "Let their errors covary")).clicked() {
+            self.ask("add_covariances", json!({ "error_covariances": pairs }));
         }
         if some.len() > 1 {
             ui::section_title(ui, "Align", None, |_| {});

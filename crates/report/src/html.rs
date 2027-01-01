@@ -31,7 +31,7 @@ pub fn html(report: &Report, chosen: Chosen, digits: usize, made_with: &str, cit
     for note in &report.notes {
         let _ = writeln!(out, "<p class=\"note\">{}</p>", escaped(note));
     }
-    let _ = writeln!(out, "<section id=\"model\"><h2>Model</h2><figure class=\"model\">{}</figure></section>", report.picture(chosen, digits));
+    let _ = writeln!(out, "<section id=\"model\"><h2>Model</h2><figure class=\"model\">{}</figure></section>", report.picture(chosen, digits).0);
     for (i, section) in report.sections.iter().enumerate() {
         let _ = writeln!(out, "<section id=\"s{i}\"><h2>{}</h2><p class=\"about\">{}</p>", escaped(&section.title), escaped(&section.about));
         section.tables.iter().for_each(|t| table(&mut out, t, t.title != section.title, digits));

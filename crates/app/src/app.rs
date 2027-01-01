@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use mimamsa_data::Data;
+use mimamsa_model::Kind;
 use mimamsa_ui::{self as ui, Status};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -50,11 +51,22 @@ pub enum Dialog {
     ExportModel,
     EstimatePls,
     BootstrapPls,
+    EstimateCbsem,
+    BootstrapCbsem,
     RenameResults,
     ExportResults,
 }
 
 impl Dialog {
+    /// The kind of model that it calculates, if it does that.
+    pub(crate) fn calculates(self) -> Option<Kind> {
+        match self {
+            Self::EstimatePls | Self::BootstrapPls => Some(Kind::PlsSem),
+            Self::EstimateCbsem | Self::BootstrapCbsem => Some(Kind::CbSem),
+            _ => None,
+        }
+    }
+
     /// Whether it is about rows of answers, which have to be open then.
     fn needs_answers(self) -> bool {
         matches!(
@@ -459,7 +471,7 @@ impl App {
             self.chosen(&None)?;
         } else if dialog == Dialog::RenameModel || dialog == Dialog::ExportModel {
             self.chosen_model(&None)?;
-        } else if dialog == Dialog::EstimatePls || dialog == Dialog::BootstrapPls {
+        } else if dialog.calculates().is_some() {
             self.to_calculate(&None)?;
         } else if dialog == Dialog::RenameResults || dialog == Dialog::ExportResults {
             self.chosen_result(&None)?;

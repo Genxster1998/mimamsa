@@ -48,7 +48,7 @@ struct Done {
 fn run(m: &Model, how: Pls) -> Done {
     let data = survey();
     let plan = Plan::new(m).unwrap();
-    let sample = Sample::new(&data, &Rows::All(data.rows), &plan, how.missing, &Progress::default()).unwrap();
+    let sample = Sample::new(&data, &Rows::All(data.rows), &plan.variables, how.missing, &Progress::default()).unwrap();
     let e = estimate(&plan, &sample, &how).unwrap();
     Done { plan, sample, how, e }
 }
@@ -201,7 +201,7 @@ fn a_matrix_gives_the_same_as_its_answers() {
         means: None,
         deviations: None,
     };
-    let sample = Sample::of_matrix(&matrix, &d.plan).unwrap();
+    let sample = Sample::of_matrix(&matrix, &d.plan.variables).unwrap();
     let e = estimate(&d.plan, &sample, &d.how).unwrap();
     for c in 0..d.plan.constructs() {
         assert!(e.paths[c].iter().zip(&d.e.paths[c]).all(|(a, b)| (a - b).abs() < 1e-10));
@@ -249,7 +249,7 @@ fn what_cannot_be_estimated_is_explained() {
     let mut data = survey();
     let trouble = |m: &Model, data: &Data, how: &Pls| {
         let plan = Plan::new(m).unwrap();
-        match Sample::new(data, &Rows::All(data.rows), &plan, how.missing, &Progress::default()) {
+        match Sample::new(data, &Rows::All(data.rows), &plan.variables, how.missing, &Progress::default()) {
             Ok(sample) => estimate(&plan, &sample, how).unwrap_err(),
             Err(e) => e,
         }
@@ -259,9 +259,9 @@ fn what_cannot_be_estimated_is_explained() {
     assert!(trouble(&model(&["QUAL"]), &data, &Pls::default()).contains("QUAL are made up of each other"));
     let (few, rows) = (survey(), Rows::These(std::sync::Arc::new(vec![1, 2])));
     let plan = Plan::new(&model(&[])).unwrap();
-    assert!(Sample::new(&few, &rows, &plan, Gaps::Mean, &Progress::default()).err().unwrap().contains("too few rows"));
+    assert!(Sample::new(&few, &rows, &plan.variables, Gaps::Mean, &Progress::default()).err().unwrap().contains("too few rows"));
     let rows = Rows::These(std::sync::Arc::new(vec![1, 2, 3, 5]));
-    let sample = Sample::new(&few, &rows, &plan, Gaps::Mean, &Progress::default());
+    let sample = Sample::new(&few, &rows, &plan.variables, Gaps::Mean, &Progress::default());
     assert!(sample.and_then(|s| estimate(&plan, &s, &Pls::default())).is_err());
 }
 
@@ -403,7 +403,7 @@ fn many_rows() {
         }
         let plan = Plan::new(&m).unwrap();
         let start = std::time::Instant::now();
-        let sample = Sample::new(&data, &Rows::All(data.rows), &plan, Gaps::Mean, &Progress::default()).unwrap();
+        let sample = Sample::new(&data, &Rows::All(data.rows), &plan.variables, Gaps::Mean, &Progress::default()).unwrap();
         let read = start.elapsed();
         let e = estimate(&plan, &sample, &Pls::default()).unwrap();
         println!("{} rows, products: {products}: read in {read:?}, estimated after {:?}", data.rows, start.elapsed());

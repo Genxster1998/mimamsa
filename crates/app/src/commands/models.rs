@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use mimamsa_data::{Scale, count, listed, tidy};
-use mimamsa_model::{Align, Construct, Covariance, Ends, Kind, Measurement, Model, Moderation, Note, One, Parts, Point, Problem, Side, Weighting, by_name};
+use mimamsa_model::{Align, Constraint, Construct, Covariance, Ends, ErrorCovariance, Kind, Measurement, Model, Moderation, Note, One, Param, Parts, Point, Problem, Side, Weighting, by_name};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -196,15 +196,44 @@ pub(super) fn list() -> Vec<Command> {
             "add_covariances",
             "Add covariances",
             Effect::Changes,
-            "Lets constructs of a CB-SEM model vary together without saying which causes which. Constructs that no path leads to do so anyway.",
+            "Lets constructs of a CB-SEM model vary together without saying which causes which, or the errors of indicators, such as for two questions with nearly the same wording. Constructs that no path leads to covary anyway.",
             |app, a: AddCovariances| {
                 let id = app.chosen_model(&a.model)?;
-                let what = match a.covariances.as_slice() {
-                    [] => return Err("Say which constructs vary together.".into()),
-                    [one] => format!("Add the covariance of {} and {}", one.a, one.b),
-                    many => format!("Add {}", count(many.len(), "covariance", "covariances")),
+                let what = match (a.covariances.as_slice(), a.error_covariances.as_slice()) {
+                    ([], []) => return Err("Say which constructs or which errors vary together.".into()),
+                    ([one], []) => format!("Add the covariance of {} and {}", one.a, one.b),
+                    ([], [one]) => format!("Let the errors of {} and {} covary", one.a, one.b),
+                    (some, more) => format!("Add {}", count(some.len() + more.len(), "covariance", "covariances")),
                 };
-                app.change_model(id, what, |m| a.covariances.iter().try_for_each(|c| m.covary(&c.a, &c.b)))?;
+                app.change_model(id, what, |m| {
+                    a.covariances.iter().try_for_each(|c| m.covary(&c.a, &c.b))?;
+                    a.error_covariances.iter().try_for_each(|c| m.covary_errors(&c.a, &c.b))
+                })?;
+                model_status(app, id)
+            },
+        ),
+        Command::new(
+            "constrain_model",
+            "Constrain a model",
+            Effect::Changes,
+            "Lays down numbers of a CB-SEM model before it is estimated: fixes them to a value, makes several equal by giving them the same label, or says where their estimation begins. With nothing but what it is of, a number is estimated freely, such as the first loading of a construct, which is 1 otherwise. What was laid down about the same number before is replaced. `release` goes back to the usual.",
+            |app, a: ConstrainModel| {
+                let id = app.chosen_model(&a.model)?;
+                let m = &app.model(id)?.model;
+                let what = match (a.constraints.as_slice(), a.release.as_slice()) {
+                    ([], []) => return Err("Say which numbers to constrain or to release.".into()),
+                    ([one], []) => format!("Constrain {}", m.name_of(&one.of)),
+                    ([], [one]) => format!("Release {}", m.name_of(one)),
+                    (some, more) => format!("Change {}", count(some.len() + more.len(), "constraint", "constraints")),
+                };
+                app.change_model(id, what, |m| {
+                    for of in &a.release {
+                        if !m.release(of) {
+                            return Err(format!("Nothing is laid down about {}.", m.name_of(of)));
+                        }
+                    }
+                    a.constraints.into_iter().try_for_each(|c| m.constrain(c))
+                })?;
                 model_status(app, id)
             },
         ),
@@ -232,7 +261,7 @@ pub(super) fn list() -> Vec<Command> {
             "delete_from_model",
             "Delete from a model",
             Effect::Loses,
-            "Takes constructs, indicators, paths, moderators, covariances or notes out of a model. What hangs on them goes too, such as the paths of a construct. The data stays as it is. `undo` brings them back.",
+            "Takes constructs, indicators, paths, moderators, covariances, covariances of errors or notes out of a model. What hangs on them goes too, such as the paths of a construct. The data stays as it is. `undo` brings them back.",
             |app, a: PartsOfModel| {
                 let id = app.chosen_model(&a.model)?;
                 if a.parts.is_empty() {
@@ -339,6 +368,15 @@ struct CreateModel {
     /// Which constructs change how strong a path is.
     #[serde(default)]
     moderations: Vec<Moderation>,
+    /// Constructs that vary together. Only for CB-SEM.
+    #[serde(default)]
+    covariances: Vec<Covariance>,
+    /// Indicators whose errors vary together. Only for CB-SEM.
+    #[serde(default)]
+    error_covariances: Vec<ErrorCovariance>,
+    /// Numbers that are fixed, equal or freed. Only for CB-SEM.
+    #[serde(default)]
+    constraints: Vec<Constraint>,
     /// Also makes a construct for each group of variables that are named alike and numbered.
     #[serde(default)]
     from_names: bool,
@@ -421,7 +459,7 @@ struct ChangeModel {
     /// The model's name. The one in front, if left out.
     #[serde(default)]
     model: Option<String>,
-    /// The method it is for. It stays as it is if left out. PLS-SEM models lose their covariances.
+    /// The method it is for. It stays as it is if left out. PLS-SEM models lose their covariances and constraints.
     #[serde(default)]
     kind: Option<Kind>,
     /// The data it uses. It stays as it is if left out.
@@ -520,7 +558,24 @@ struct AddCovariances {
     #[serde(default)]
     model: Option<String>,
     /// Pairs of constructs.
+    #[serde(default)]
     covariances: Vec<Covariance>,
+    /// Pairs of indicators whose errors vary together.
+    #[serde(default)]
+    error_covariances: Vec<ErrorCovariance>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ConstrainModel {
+    /// The model's name. The one in front, if left out.
+    #[serde(default)]
+    model: Option<String>,
+    /// What is laid down, number by number.
+    #[serde(default)]
+    constraints: Vec<Constraint>,
+    /// Numbers about which nothing is laid down any more.
+    #[serde(default)]
+    release: Vec<Param>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -672,6 +727,10 @@ pub(super) struct ModelStatus {
     paths: Vec<PathStatus>,
     moderations: Vec<ModerationStatus>,
     covariances: Vec<Covariance>,
+    /// Indicators whose errors vary together.
+    error_covariances: Vec<ErrorCovariance>,
+    /// What is laid down about the numbers that CB-SEM estimates.
+    constraints: Vec<Constraint>,
     notes: Vec<NoteStatus>,
     /// What keeps it from being calculated. None if it is ready.
     problems: Vec<Problem>,
@@ -747,6 +806,8 @@ pub(super) fn model_status(app: &mut App, id: u64) -> Result<ModelStatus, String
         constructs: m.constructs.into_iter().map(construct).collect(),
         paths: m.paths.into_iter().map(|p| PathStatus { from: p.from, to: p.to, bends: p.bends }).collect(),
         covariances: m.covariances,
+        error_covariances: m.error_covariances,
+        constraints: m.constraints,
         notes: m.notes.into_iter().enumerate().map(|(i, note)| NoteStatus { note: i + 1, text: note.text, x: n(note.at.x), y: n(note.at.y) }).collect(),
         problems,
         selected,
@@ -787,6 +848,15 @@ fn create(app: &mut App, a: CreateModel) -> Result<ModelStatus, String> {
     }
     for w in &a.moderations {
         model.moderate(&w.from, &w.to, &w.moderators)?;
+    }
+    for c in &a.covariances {
+        model.covary(&c.a, &c.b)?;
+    }
+    for c in &a.error_covariances {
+        model.covary_errors(&c.a, &c.b)?;
+    }
+    for c in a.constraints {
+        model.constrain(c)?;
     }
     if constructs.iter().any(|c| c.at().is_none()) {
         model.arrange();
