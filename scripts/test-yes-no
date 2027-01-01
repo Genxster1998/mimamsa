@@ -1,0 +1,36 @@
+#!/usr/bin/env Rscript
+# Writes what R says about a moderator that only has two answers, here the
+# customer of examples/simulated-survey.csv, which is 1 or 2, for the tests in
+# crates/stats to compare with. Takes some seconds.
+#
+# Needs R with seminr, lavaan and jsonlite.
+suppressPackageStartupMessages({ library(seminr); library(lavaan); library(jsonlite) })
+here <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))))
+raw <- read.csv(file.path(here, "..", "examples", "simulated-survey.csv"))
+sizes <- c(QUAL = 4, PRICE = 3, TRUST = 3, SAT = 3, SWITCH = 3, LOY = 4)
+items <- lapply(names(sizes), function(n) paste0(n, seq_len(sizes[[n]]))); names(items) <- names(sizes)
+filled <- as.data.frame(lapply(raw[unlist(items)], function(x) replace(x, is.na(x), mean(x, na.rm = TRUE)))); filled$customer <- raw$customer
+stopifnot(identical(sort(unique(raw$customer)), 1:2))
+quiet <- function(x) { sink(nullfile()); on.exit(sink()); suppressMessages(x) }
+
+# PLS-SEM: the scores first, without the product. Then a regression in which
+# each kind of customer has a slope of its own.
+mm <- do.call(constructs, c(lapply(names(items), function(n) composite(n, items[[n]])), list(composite("NEW", single_item("customer")))))
+sm <- relationships(paths("QUAL", c("TRUST", "SAT")), paths("PRICE", "SAT"), paths("TRUST", c("SAT", "LOY")), paths("SAT", "LOY"), paths("SWITCH", "LOY"), paths("NEW", "LOY"))
+m <- quiet(estimate_pls(filled, mm, sm, maxIt = 3000, stopCriterion = 10))
+pls <- function(standardized) {
+  Y <- as.data.frame(sapply(names(items), function(n) { w <- m$outer_weights[items[[n]], n]; x <- as.matrix(filled[items[[n]]])
+    if (standardized) as.vector(scale(x) %*% w) else { v <- w / apply(x, 2, sd); as.vector(x %*% (v / sum(v))) } }))
+  Y$who <- factor(filled$customer)
+  b <- coef(lm(LOY ~ TRUST + SWITCH + who + who:SAT, Y))[c("who1:SAT", "who2:SAT")]
+  on <- coef(lm(SAT ~ QUAL + PRICE + TRUST, Y))[["TRUST"]]
+  list(direct = unname(b), indirect = unname(b) * on)
+}
+
+# CB-SEM: all products share the customer, which is known without error.
+d <- filled; for (i in 1:3) { x <- (d[[paste0("SAT", i)]] - mean(d[[paste0("SAT", i)]])) * (d$customer - mean(d$customer)); d[[paste0("P", i)]] <- x - mean(x) }
+at <- sprintf("at%d := b1 + b3 * (%d - %.15f)", 1:2, 1:2, mean(d$customer))
+cb <- sem(paste(c("SAT =~ SAT1 + SAT2 + SAT3", "LOY =~ LOY1 + LOY2 + LOY3 + LOY4", "P =~ P1 + P2 + P3", "NEW =~ customer", "LOY ~ b1 * SAT + NEW + b3 * P", at), collapse = "\n"), d)
+e <- parameterEstimates(cb); e <- e[e$op == ":=", ]
+out <- list(standardized = pls(TRUE), unstandardized = pls(FALSE), cbsem = list(direct = e$est, errors = e$se, chisq = fitMeasures(cb, "chisq")[[1]], df = fitMeasures(cb, "df")[[1]]))
+write_json(out, file.path(here, "..", "crates", "stats", "tests", "right", "yes-no.json"), auto_unbox = TRUE, digits = NA, pretty = 1)

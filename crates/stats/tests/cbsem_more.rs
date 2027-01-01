@@ -352,7 +352,7 @@ fn moderation_is_that_of_lavaan() {
         let e = estimate_cb(&layout, &multiplied(&layout, &how), &how, &Progress::default()).unwrap();
         compare_fit(name, &e.fit, &right[name]["fit"]);
         compare_numbers(name, &layout, &e, &right[name]["estimates"], 1e-4);
-        let [effect, low, middle, high] = e.slopes[0];
+        let [effect, low, middle, high] = e.slopes[0][..] else { panic!("not three") };
         for (what, ours) in [("low", low), ("middle", middle), ("high", high)] {
             if let Some(right) = right[name]["slopes"].get(what) {
                 same(&format!("{name}: {what}"), ours.value, &right["est"], 1e-4);
@@ -413,7 +413,7 @@ fn moderation_is_bootstrapped() {
     let b = bootstrap_cb(&layout, &sample, &how, &Bootstrap { samples: 200, ..Bootstrap::default() }, 1, &e, &Progress::default()).unwrap();
     for (part, standard) in [(Part::Slopes, false), (Part::SlopesStandardized, true)] {
         let tested = &b.parts.iter().find(|(p, _)| *p == part).unwrap().1;
-        for (t, own) in tested.iter().zip(e.slopes[0]) {
+        for (t, own) in tested.iter().zip(&e.slopes[0]) {
             let (value, error) = if standard { (own.standard, own.standard_error) } else { (own.value, own.error) };
             assert!((t.original - value).abs() < 1e-6 && t.deviation > 0.5 * error && t.deviation < 2.0 * error, "{part:?}: {t:?} {own:?}");
         }

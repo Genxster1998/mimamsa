@@ -4,6 +4,7 @@ use mimamsa_data::Progress;
 
 use super::core::{known, weigh};
 use super::layout::Layout;
+use super::product::Off;
 use super::results::{CbEstimate, solve_from};
 use super::solve::{Known, Sides, State};
 use super::weigh::Varies;
@@ -29,7 +30,7 @@ struct Run<'a> {
 
 impl Layout {
     /// All results that are tested, one after the other.
-    fn collect(&self, state: &State, correlations: &Mat, off: &[f64], complete: bool) -> Vec<(Part, Vec<f64>)> {
+    fn collect(&self, state: &State, correlations: &Mat, off: &[Off], complete: bool) -> Vec<(Part, Vec<f64>)> {
         let d = self.derive(state, off);
         let loadings = self.loadings(&d.standard);
         let mut all = vec![

@@ -6,6 +6,9 @@ use std::collections::HashMap;
 
 use mimamsa_model::{Measurement, Model, Weighting};
 
+use crate::hold::{Hold, USUAL};
+use crate::sample::Sample;
+
 /// How a construct's score is put together from its indicators.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Weights {
@@ -32,7 +35,7 @@ pub struct Copula {
     pub to: usize,
 }
 
-/// The effect of a path where a moderator is low, average and high.
+/// A path whose effect depends on a moderator.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Moderated {
     pub from: usize,
@@ -58,9 +61,9 @@ pub struct Conditional {
     /// Its place among `Plan::chains`.
     pub chain: usize,
     pub moderators: Vec<usize>,
-    /// How many standard deviations each of them is above its mean, for every
-    /// mix of these. The last one changes first.
-    pub mixes: Vec<Vec<f64>>,
+    /// Where each of them is held, for every mix of these. The last one
+    /// changes first.
+    pub mixes: Vec<Vec<Hold>>,
 }
 
 /// By how much an indirect effect rises if a moderator does by one: the index
@@ -72,8 +75,8 @@ pub struct Indexed {
     pub path: [usize; 2],
     /// The moderator, or those whose joint rise it is about.
     pub by: Vec<usize>,
-    /// Another moderator, and how many standard deviations it is above its mean.
-    pub held: Option<(usize, f64)>,
+    /// Another moderator, and where it is held.
+    pub held: Option<(usize, Hold)>,
 }
 
 /// Nodes are the constructs, in the order of the model, then the products, and
@@ -101,14 +104,14 @@ pub struct Plan {
     pub moderated: Vec<Moderated>,
     /// The same for products of any size, without quadratic effects.
     pub focal: Vec<Focal>,
+    /// Where each construct is held if it moderates something.
+    pub holds: Vec<Vec<Hold>>,
     pub conditional: Vec<Conditional>,
     pub indices: Vec<Indexed>,
     /// Some ways that depend on moderators are left out, or depend on too many.
     pub more_conditional: bool,
 }
 
-/// What moderators are held at, in standard deviations from their means.
-pub const LEVELS: [f64; 3] = [-1.0, 0.0, 1.0];
 /// More values of moderators than this aren't mixed for one way, nor for all.
 const MIXES: [usize; 2] = [27, 3000];
 
@@ -191,6 +194,7 @@ impl Plan {
             before,
             moderated,
             focal,
+            holds: vec![USUAL.to_vec(); count],
             conditional: Vec::new(),
             indices: Vec::new(),
             more_conditional: false,
@@ -203,6 +207,16 @@ impl Plan {
         plan.find_chains();
         plan.find_conditional();
         Ok(plan)
+    }
+
+    /// Holds moderators with only two answers at these. The model alone
+    /// doesn't say which ones those are. If there are several samples, they
+    /// are compared with each other.
+    pub fn look_at(&mut self, samples: &[&Sample]) {
+        for product in &self.products {
+            product.factors.iter().for_each(|c| self.holds[*c] = Hold::of(&self.items[*c], samples));
+        }
+        self.find_conditional();
     }
 
     pub fn constructs(&self) -> usize {
@@ -274,13 +288,14 @@ impl Plan {
             if moderators.is_empty() {
                 continue;
             }
-            let many = LEVELS.len().saturating_pow(moderators.len() as u32);
+            let many = moderators.iter().map(|m| self.holds[*m].len()).fold(1, usize::saturating_mul);
             if many > MIXES[0].min(left) {
                 more = true;
                 continue;
             }
             left -= many;
-            let mixes = moderators.iter().fold(vec![Vec::new()], |all, _| all.iter().flat_map(|one: &Vec<f64>| LEVELS.map(|l| [&one[..], &[l]].concat())).collect());
+            let with = |one: &Vec<Hold>, m: usize| self.holds[m].iter().map(|h| [&one[..], std::slice::from_ref(h)].concat()).collect::<Vec<_>>();
+            let mixes = moderators.iter().fold(vec![Vec::new()], |all, m| all.iter().flat_map(|one| with(one, *m)).collect());
             conditional.push(Conditional { chain, moderators, mixes });
             // If more than one path depends on something, the effect doesn't
             // rise along a line, and no single number says how much.
@@ -293,7 +308,7 @@ impl Plan {
             // That of each moderator, while the other one is held somewhere.
             for pair in largest.iter().filter(|b| b.len() == 2) {
                 for (one, other) in [(pair[0], pair[1]), (pair[1], pair[0])] {
-                    indices.extend(LEVELS.map(|l| new(vec![one], Some((other, l)))));
+                    indices.extend(self.holds[other].iter().map(|h| new(vec![one], Some((other, h.clone())))));
                 }
             }
         }

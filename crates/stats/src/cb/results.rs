@@ -6,6 +6,7 @@ use mimamsa_data::Progress;
 use super::core::{Core, Ground, begin, fits, list};
 use super::fit::{CbFits, Change, Mardia, mardia};
 use super::layout::{Layout, Role, Spot};
+use super::product::Off;
 use super::solve::{Known, Sides, Solved, State, climb, dot};
 use super::{CbSem, Start};
 use crate::chance::normal;
@@ -51,9 +52,8 @@ pub struct CbEstimate {
     /// Along each of `Layout::chains`.
     pub specific: Vec<Estimated>,
     /// For each of `Layout::moderated`: the effect of the product, and how
-    /// strong the path is one standard deviation below the moderator's mean,
-    /// at its mean, and one above.
-    pub slopes: Vec<[Estimated; 4]>,
+    /// strong the path is wherever `Layout::holds` holds the moderator.
+    pub slopes: Vec<Vec<Estimated>>,
     /// The explained variance of each construct. NaN if no path leads to it.
     pub r2: Vec<f64>,
     /// The same of each variable.
@@ -111,7 +111,7 @@ pub struct Contrast {
     pub total: Effects,
     pub indirect: Effects,
     pub specific: Vec<Estimated>,
-    pub slopes: Vec<[Estimated; 4]>,
+    pub slopes: Vec<Vec<Estimated>>,
 }
 
 /// Everything that is worked out from the numbers of a model.
@@ -139,7 +139,7 @@ impl Derived {
 
 impl Layout {
     /// `off` is from `Layout::off`.
-    pub(crate) fn derive(&self, state: &State, off: &[f64]) -> Derived {
+    pub(crate) fn derive(&self, state: &State, off: &[Off]) -> Derived {
         let k = self.constructs;
         let size: Vec<f64> = (0..k).map(|c| state.between[(c, c)].sqrt()).collect();
         let pairs = || (0..k).flat_map(|from| (0..k).map(move |to| (from, to)));
@@ -192,7 +192,7 @@ struct Steep {
 }
 
 impl Steep {
-    fn new(layout: &Layout, known: &Known, state: &State, certain: &Mat, off: &[f64]) -> Self {
+    fn new(layout: &Layout, known: &Known, state: &State, certain: &Mat, off: &[Off]) -> Self {
         let flat = layout.derive(state, off).all();
         let mut slopes = Mat::zeros(flat.len(), layout.free);
         let mut own: Vec<usize> = layout.numbers.iter().filter_map(|n| if let Role::Free(at) = n.role { Some(at) } else { None }).collect();
@@ -229,7 +229,7 @@ struct Ordered {
     total: Effects,
     indirect: Effects,
     specific: Vec<Estimated>,
-    slopes: Vec<[Estimated; 4]>,
+    slopes: Vec<Vec<Estimated>>,
 }
 
 /// Puts a list like `Derived` in order.
@@ -239,14 +239,14 @@ fn in_order(layout: &Layout, all: &[(f64, f64)]) -> Ordered {
     let first = layout.numbers.len();
     let second = first + (all.len() - first) / 2;
     let at = |skip: usize| Estimated { value: all[first + skip].0, error: all[first + skip].1, standard: all[second + skip].0, standard_error: all[second + skip].1 };
+    let mut next = 2 * squares + chains;
+    let slopes = layout.moderated.iter().map(|m| {
+        let own = next..next + 1 + layout.holds[m.moderator].len();
+        next = own.end;
+        own.map(at).collect()
+    });
     let table = |skip: usize| Effects((0..k).map(|a| (0..k).map(|b| at(skip + a * k + b)).collect()).collect());
-    Ordered {
-        standard: all[..first].to_vec(),
-        total: table(0),
-        indirect: table(squares),
-        specific: (0..chains).map(|i| at(2 * squares + i)).collect(),
-        slopes: (0..layout.moderated.len()).map(|i| [0, 1, 2, 3].map(|n| at(2 * squares + chains + 4 * i + n))).collect(),
-    }
+    Ordered { standard: all[..first].to_vec(), total: table(0), indirect: table(squares), specific: (0..chains).map(|i| at(2 * squares + i)).collect(), slopes: slopes.collect() }
 }
 
 fn can_estimate(layout: &Layout, samples: &[Sample]) -> Result<(), String> {

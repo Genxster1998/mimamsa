@@ -67,6 +67,38 @@ fn predictions_are_tested() {
 }
 
 #[test]
+fn a_moderator_with_two_answers_is_held_at_both() {
+    let mut run = Run::theory();
+    run.ask("change_variables", json!({ "changes": [{ "variables": ["customer"], "labels": [{ "value": 1, "label": "New" }, { "value": 2, "label": "Returning" }] }] }));
+    let moderation = json!({ "moderations": [{ "from": "SAT", "to": "LOY", "moderators": ["Customer"] }] });
+    for model in ["Loyalty", "Theory"] {
+        run.ask("open_model", json!({ "model": model }));
+        run.ask("add_constructs", json!({ "constructs": [{ "name": "Customer", "indicators": ["customer"] }] }));
+        run.ask("add_moderators", moderation.clone());
+    }
+    let (path, places) = ("SAT → LOY, moderated by Customer", ["At 1 (New)", "At 2 (Returning)"]);
+    let (direct, indirect) = ("Conditional direct effects at 1 (New) and 2 (Returning)", "Conditional indirect effects at 1 (New) and 2 (Returning)");
+    run.long("estimate_pls", json!({ "model": "Loyalty" }));
+    let held = places.map(|at| run.number(None, ["Simple slopes", direct, path, at]));
+    assert!(held[1] - held[0] > 0.2, "{held:?}");
+    let first = run.path("TRUST → SAT");
+    near(run.number(None, ["Simple slopes", indirect, "TRUST → SAT → LOY, moderated by Customer", places[0]]), first * held[0], 1e-9);
+
+    run.long("bootstrap_pls", json!({ "model": "Loyalty", "samples": 200, "seed": 1 }));
+    near(run.number(None, ["Simple slopes", "Conditional direct effects", &format!("{path}, at 1 (New)"), "Original sample (O)"]), held[0], 1e-6);
+
+    run.long("add_group", json!({ "data": "Simulated survey", "name": "Younger", "conditions": [{ "variable": "age", "test": "less_than", "values": [45] }] }));
+    run.long("add_group", json!({ "data": "Simulated survey", "name": "Older", "conditions": [{ "variable": "age", "test": "at_least", "values": [45] }] }));
+    patient(&mut run, "compare_groups", json!({ "model": "Loyalty", "groups": ["Younger", "Older"], "samples": 200, "seed": 7 }));
+    assert!(run.number(None, ["Simple slopes", "Bootstrap MGA", &format!("{path}, at 2 (Returning)"), "Two-tailed p value"]) <= 1.0);
+
+    // One indicator has no error that its products could share, so this can be estimated.
+    run.long("estimate_cbsem", json!({ "model": "Theory" }));
+    let at = |run: &mut Run, place: &str| run.number(None, ["Simple slopes", "Conditional direct effects", &format!("{path}, at {place}"), "Unstandardized"]);
+    assert!(at(&mut run, "2 (Returning)") - at(&mut run, "1 (New)") > 0.2);
+}
+
+#[test]
 fn groups_are_compared() {
     let mut run = grouped();
     let all = groups(&mut run);

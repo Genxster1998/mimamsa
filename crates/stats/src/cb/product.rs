@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::CbSem;
 use super::layout::{Layout, Spot};
 use super::solve::{State, dot};
+use crate::hold::Hold;
 use crate::matrix::{Cholesky, Mat};
 use crate::plan::Moderated;
 
@@ -52,6 +53,21 @@ pub struct Times {
     pub of: [String; 2],
     /// The construct that it measures.
     pub construct: usize,
+}
+
+/// How far a moderator is held from its mean.
+pub(crate) enum Away {
+    Deviations(f64),
+    /// In the units of its first indicator.
+    Units(f64),
+}
+
+/// Where a moderator is.
+pub(crate) struct Off {
+    /// How far the mean of its first indicator is from what was taken away
+    /// before it was multiplied.
+    pub mean: f64,
+    pub held: Vec<Away>,
 }
 
 /// A model in which products are constructs like all others.
@@ -113,12 +129,15 @@ pub(crate) fn expand(model: &Model, how: &CbSem) -> Result<Expanded, String> {
                     times.push(Times { name, of, construct: at });
                 }
                 let own = &times[first..];
-                // An indicator's error is in all products that it is part of.
+                // An indicator's error is in all products that it is part of. The
+                // only one of a construct has none.
+                let alone = |v: &String| [a, b].iter().any(|c| matches!(&out.constructs[*c].indicators[..], [only] if only.name == *v));
+                let shared = |x: &Times, y: &Times| y.of.iter().any(|v| x.of.contains(v) && !alone(v));
+                let mut errors = Vec::new();
                 for (i, x) in own.iter().enumerate().filter(|_| how.correlate_products) {
-                    for y in own[..i].iter().filter(|y| y.of.iter().any(|v| x.of.contains(v))) {
-                        out.error_covariances.push(ErrorCovariance { a: y.name.clone(), b: x.name.clone() });
-                    }
+                    errors.extend(own[..i].iter().filter(|y| shared(x, y)).map(|y| ErrorCovariance { a: y.name.clone(), b: x.name.clone() }));
                 }
+                out.error_covariances.extend(errors);
                 let indicators = own.iter().map(|t| Indicator { name: t.name.clone(), ..Indicator::default() }).collect();
                 out.constructs.push(Construct { name, indicators, ..Construct::default() });
                 made.push((key, at));
@@ -275,15 +294,23 @@ impl Layout {
         }
     }
 
-    /// How far each moderator's first indicator is from there on average.
-    pub(crate) fn off(&self, centres: Option<&Vec<f64>>, means: &[f64]) -> Vec<f64> {
-        self.moderated.iter().map(|m| centres.map_or(0.0, |c| means[self.items[m.moderator][0]] - c[self.items[m.moderator][0]])).collect()
+    /// Where each moderator is, for answers with these means.
+    pub(crate) fn off(&self, centres: Option<&Vec<f64>>, means: &[f64]) -> Vec<Off> {
+        let of = |m: &Moderated| {
+            let first = self.items[m.moderator][0];
+            let held = self.holds[m.moderator].iter().map(|h| match h {
+                Hold::Deviations(by) => Away::Deviations(*by),
+                Hold::Answer(answer, _) => Away::Units(answer - means[first]),
+            });
+            Off { mean: centres.map_or(0.0, |c| means[first] - c[first]), held: held.collect() }
+        };
+        self.moderated.iter().map(of).collect()
     }
 
     /// Of each moderated path: the effect of the product itself, and how
-    /// strong the path is one standard deviation below the moderator's mean,
-    /// at its mean and one above. First as they are, then standardized.
-    pub(crate) fn slopes(&self, state: &State, off: &[f64]) -> [Vec<f64>; 2] {
+    /// strong the path is wherever the moderator is held. First as they are,
+    /// then standardized.
+    pub(crate) fn slopes(&self, state: &State, off: &[Off]) -> [Vec<f64>; 2] {
         let first = |c: usize| {
             let v = self.items[c][0];
             let spot = self.lifted[v].map_or(Spot::Lambda(v, c), |l| Spot::Beta(l, c));
@@ -296,11 +323,16 @@ impl Layout {
             // The product of both constructs has the unit of its first indicator.
             let unit = state.beta[(m.to, m.product)] * first(m.from) / first(m.product);
             let effect = unit * first(m.moderator);
-            let path = state.beta[(m.to, m.from)] + twice * unit * off;
-            let all = [effect, path - twice * effect * size(m.moderator), path, path + twice * effect * size(m.moderator)];
-            raw.extend(all);
+            let path = state.beta[(m.to, m.from)] + twice * unit * off.mean;
+            let held = off.held.iter().map(|away| match away {
+                Away::Deviations(by) => path + twice * effect * by * size(m.moderator),
+                Away::Units(by) => path + twice * unit * by,
+            });
             let scale = size(m.from) / size(m.to);
-            even.extend([all[0] * scale * size(m.moderator), all[1] * scale, all[2] * scale, all[3] * scale]);
+            even.push(effect * scale * size(m.moderator));
+            even.extend(held.clone().map(|slope| slope * scale));
+            raw.push(effect);
+            raw.extend(held);
         }
         [raw, even]
     }

@@ -198,6 +198,23 @@ const SCREENS: &[Screen] = &[
         run(h, "estimate_pls", json!({}));
         run(h, "open_results", json!({ "section": "Simple slopes", "page": "Charts" }));
     }),
+    ("simple slopes at two answers", |h| {
+        example(h);
+        run(h, "change_variables", json!({ "changes": [{ "variables": ["customer"], "labels": [{ "value": 1, "label": "New" }, { "value": 2, "label": "Returning" }] }] }));
+        run(h, "open_model", json!({ "model": "Loyalty" }));
+        run(h, "add_constructs", json!({ "constructs": [{ "name": "Customer", "indicators": ["customer"] }] }));
+        run(h, "add_moderators", json!({ "moderations": [{ "from": "SAT", "to": "LOY", "moderators": ["Customer"] }, { "from": "TRUST", "to": "SAT", "moderators": ["QUAL"] }] }));
+        run(h, "estimate_pls", json!({}));
+        run(h, "open_results", json!({ "section": "Simple slopes" }));
+    }),
+    ("lines at two answers", |h| {
+        example(h);
+        run(h, "open_model", json!({ "model": "Loyalty" }));
+        run(h, "add_constructs", json!({ "constructs": [{ "name": "Customer", "indicators": ["customer"] }] }));
+        run(h, "add_moderators", json!({ "moderations": [{ "from": "SAT", "to": "LOY", "moderators": ["Customer"] }] }));
+        run(h, "estimate_pls", json!({}));
+        run(h, "open_results", json!({ "section": "Simple slopes", "page": "Charts" }));
+    }),
     ("tests of results", |h| {
         bootstrapped(h);
         run(h, "open_results", json!({ "section": "Path coefficients" }));

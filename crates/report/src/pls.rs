@@ -3,9 +3,11 @@
 
 use mimamsa_data::{count, grouped};
 use mimamsa_model::{Measurement, Model};
-use mimamsa_stats::{Bootstrap, Bootstrapped, Conditional, Estimate, Explained, Fit, Indexed, LEVELS, Mat, Part, Plan, Pls, Sample, Scheme, Tested, Units, normality, scores};
+use mimamsa_stats::{Bootstrap, Bootstrapped, Conditional, Estimate, Explained, Fit, Hold, Indexed, Mat, Moderated, Part, Plan, Pls, Sample, Scheme, Tested, Units, normality, scores};
 
-use crate::parts::{About, Judged, LARGE, QUALITY, RESULTS, algorithm, bars, details, drawing, finished, indicators, mark, method, missing, normal, on_paths, power_of_ten, row, section, table};
+use crate::parts::{
+    About, Judged, LARGE, QUALITY, RESULTS, algorithm, at_places, bars, details, drawing, finished, held, indicators, mark, method, missing, normal, on_paths, power_of_ten, row, section, table,
+};
 use crate::{Cell, Chart, Column, Mark, Marks, Report, Row, Rule, Section, Table};
 
 /// Everything that tables are made from.
@@ -88,13 +90,18 @@ impl Made<'_> {
         if m.from == m.moderator { self.arrow(m.from, m.to) } else { format!("{}, moderated by {}", self.arrow(m.from, m.to), self.plan.names[m.moderator]) }
     }
 
+    /// The names of `Estimate::slopes`, one after the other.
+    pub fn slopes(&self) -> Vec<String> {
+        let each = |(i, m): (usize, &Moderated)| self.plan.holds[m.moderator].iter().map(|h| format!("{}, at {}", self.slope(i), h.name())).collect::<Vec<_>>();
+        self.plan.moderated.iter().enumerate().flat_map(each).collect()
+    }
+
     /// The ways that depend on moderators, for every mix of their values: the
     /// name of each, and with the last moderator left out.
     pub fn conditional(&self) -> Vec<(String, String)> {
         let of = |c: &Conditional| {
-            let held = |m: &usize, by: &f64| format!("{} at {}", self.plan.names[*m], level(*by));
-            let one = |mix: &Vec<f64>| {
-                let (chain, all) = (self.chain(c.chain), c.moderators.iter().zip(mix).map(|(m, by)| held(m, by)).collect::<Vec<_>>());
+            let one = |mix: &Vec<Hold>| {
+                let (chain, all) = (self.chain(c.chain), c.moderators.iter().zip(mix).map(|(m, h)| format!("{} at {}", self.plan.names[*m], level(h))).collect::<Vec<_>>());
                 let (last, others) = (&self.plan.names[c.moderators[all.len() - 1]], &all[..all.len() - 1]);
                 let with = if others.is_empty() { String::new() } else { format!(", with {}", others.join(", ")) };
                 (format!("{chain}, with {}", all.join(", ")), format!("{chain}, moderated by {last}{with}"))
@@ -108,7 +115,7 @@ impl Made<'_> {
     pub fn indices(&self) -> Vec<String> {
         let name = |c: &usize| self.plan.names[*c].as_str();
         let one = |i: &Indexed| {
-            let held = i.held.map(|(m, by)| format!(", with {} at {}", name(&m), level(by)));
+            let held = i.held.as_ref().map(|(m, h)| format!(", with {} at {}", name(m), level(h)));
             format!("{}, by {}{}", self.chain(i.chain), i.by.iter().map(name).collect::<Vec<_>>().join(" × "), held.unwrap_or_default())
         };
         self.plan.indices.iter().map(one).collect()
@@ -480,8 +487,8 @@ const INDEX: (&str, &str) = (
 );
 
 /// Where a moderator is held, in words.
-fn level(by: f64) -> String {
-    if by == 0.0 { "its mean".into() } else { format!("{}{} SD", if by < 0.0 { "−" } else { "+" }, mimamsa_data::short(by.abs())) }
+fn level(hold: &Hold) -> String {
+    if *hold == Hold::Deviations(0.0) { "its mean".into() } else { hold.name() }
 }
 
 /// Says that not all ways that depend on moderators are listed.
@@ -489,37 +496,38 @@ pub(crate) fn unmixed(plan: &Plan) -> Option<String> {
     plan.more_conditional.then(|| "Some indirect effects depend on too many moderators, or there are too many of them, to list their conditional indirect effects.".into())
 }
 
+pub(crate) const SLOPES: &str = "How strong a path is while its moderator is one standard deviation below its mean, at its mean, and one above. A moderator with only two answers, such as yes and no, is at these instead. Lines that aren't parallel show moderation. For a quadratic effect, it is how steep the curve is at these values of the construct itself.";
+
 fn slopes(m: &Made, how: &Pls) -> Section {
     let (plan, e) = (m.plan, m.e);
-    let mut s = section(
-        RESULTS,
-        "Simple slopes",
-        "How strong a path is while its moderator is one standard deviation below its mean, at its mean, and one above. Lines that aren't parallel show moderation. For a quadratic effect, it is how steep the curve is at these values of the construct itself.",
-    );
-    let columns = ["At −1 SD", "At the mean", "At +1 SD"].map(Column::new).to_vec();
-    if !plan.moderated.is_empty() {
-        s.tables.push(table("Conditional direct effects", "Path", columns.clone(), (0..plan.moderated.len()).map(|i| row(m.slope(i), e.slopes[i])).collect()));
-    }
+    let mut s = section(RESULTS, "Simple slopes", SLOPES);
+    let places = |moderator: usize| plan.holds[moderator].clone();
+    s.tables.extend(at_places("Conditional direct effects", "Path", plan.moderated.iter().enumerate().map(|(i, one)| (row(m.slope(i), e.slopes[i].iter().copied()), places(one.moderator)))));
     // The last moderator changes from column to column, others from row to row.
-    let effects = e.conditional.concat();
-    let rows: Vec<Row> = m.conditional().chunks(LEVELS.len()).zip(effects.chunks(LEVELS.len())).map(|(names, effects)| row(names[0].1.clone(), effects.iter().copied())).collect();
-    if !rows.is_empty() {
-        s.tables.push(table("Conditional indirect effects", "Way", columns, rows));
+    let mut names = m.conditional().into_iter();
+    let mut rows = Vec::new();
+    for (one, effects) in plan.conditional.iter().zip(&e.conditional) {
+        let places = one.moderators.last().map(|m| places(*m)).unwrap_or_default();
+        for effects in effects.chunks(places.len().max(1)) {
+            let name = names.by_ref().take(effects.len()).last().map(|(_, name)| name);
+            rows.push((row(name.unwrap_or_default(), effects.iter().copied()), places.clone()));
+        }
     }
+    s.tables.extend(at_places("Conditional indirect effects", "Way", rows));
     for (i, one) in plan.moderated.iter().enumerate().filter(|(_, one)| one.from != one.moderator) {
         let (x, w) = (one.from, one.moderator);
-        let ends = [-1.0, 1.0].map(|off| e.means[x] + off * e.deviations[x]);
+        let ends = [e.held[x][0], e.held[x][e.held[x].len() - 1]];
         // All others are at their means.
-        let line = |at: usize| {
+        let line = |at: &f64| {
             let mut scores = e.means.clone();
-            scores[w] += (at as f64 - 1.0) * e.deviations[w];
+            scores[w] = *at;
             ends.map(|v| {
                 scores[x] = v;
                 [v, e.expected(plan, one.to, &scores)]
             })
         };
         let unit = if how.units == Units::Standardized { ", in standard deviations" } else { "" };
-        let lines = [0, 1, 2].map(line);
+        let lines: Vec<_> = e.held[w].iter().map(line).collect();
         // What isn't a number can't be drawn, or saved.
         if lines.as_flattened().as_flattened().iter().any(|v| !v.is_finite()) {
             continue;
@@ -528,7 +536,7 @@ fn slopes(m: &Made, how: &Pls) -> Section {
             title: m.slope(i),
             across: format!("{}{unit}", plan.names[x]),
             up: format!("{}{unit}", plan.names[one.to]),
-            names: ["−1 SD", "at the mean", "+1 SD"].map(|level| format!("{} {level}", plan.names[w])),
+            names: plan.holds[w].iter().map(|h| held(&plan.names[w], h)).collect(),
             lines,
         });
     }
@@ -566,16 +574,19 @@ pub fn bootstrap_report(about: &About, model: &Model, plan: &Plan, sample: &Samp
     judged.add(&mut s, "Total effects", "From and to", &places(Part::Total, &m.reached(false)), true);
     sections.push(s);
     if !plan.moderated.is_empty() {
-        let mut s = section(RESULTS, "Simple slopes", "Whether each moderated path differs from zero while its moderator is one standard deviation below its mean, at its mean, and one above.");
-        let names: Vec<String> = (0..plan.moderated.len()).flat_map(|i| ["−1 SD", "the mean", "+1 SD"].map(|level| format!("{}, at {level}", m.slope(i)))).collect();
-        judged.add(&mut s, "Conditional direct effects", "Path", &judged.named(Part::Slopes, &names), true);
+        let mut s = section(
+            RESULTS,
+            "Simple slopes",
+            "Whether each moderated path differs from zero while its moderator is one standard deviation below its mean, at its mean, and one above, or has one of its two answers.",
+        );
+        judged.add(&mut s, "Conditional direct effects", "Path", &judged.named(Part::Slopes, &m.slopes()), true);
         sections.push(s);
     }
     if !plan.conditional.is_empty() {
         let mut s = section(
             RESULTS,
             "Conditional indirect effects",
-            "The indirect effects while moderators are one standard deviation below their means, at their means, and one above. If some of them are there and others aren't, the mediation itself is moderated.",
+            "The indirect effects while moderators are one standard deviation below their means, at their means, and one above, or have one of their two answers. If some of them are there and others aren't, the mediation itself is moderated.",
         );
         let names: Vec<String> = m.conditional().into_iter().map(|(name, _)| name).collect();
         judged.add(&mut s, "Conditional indirect effects", "Way", &judged.named(Part::Conditional, &names), true);

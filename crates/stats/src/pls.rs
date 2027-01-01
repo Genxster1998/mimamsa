@@ -9,8 +9,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::gsca::weigh;
+use crate::hold::Hold;
 use crate::matrix::{Cholesky, Mat, eigen};
-use crate::plan::{Conditional, Indexed, LEVELS, Plan, Product, Weights};
+use crate::plan::{Conditional, Indexed, Plan, Product, Weights};
 use crate::sample::{Line, Moments, Sample};
 
 /// How constructs that are connected shape each other's weights.
@@ -139,9 +140,10 @@ pub struct Estimate {
     pub indirect: Mat,
     /// Along each of `Plan::chains`.
     pub specific: Vec<f64>,
-    /// For each of `Plan::moderated`: the path where the moderator is one
-    /// standard deviation below its mean, at it, and above it.
-    pub slopes: Vec<[f64; 3]>,
+    /// The score of each construct wherever `Plan::holds` holds it.
+    pub held: Vec<Vec<f64>>,
+    /// For each of `Plan::moderated`: the path while the moderator is there.
+    pub slopes: Vec<Vec<f64>>,
     /// The effects of each of `Plan::conditional`, one for each mix.
     pub conditional: Vec<Vec<f64>>,
     /// For `Plan::indices`.
@@ -431,10 +433,17 @@ pub(crate) fn solve(plan: &Plan, how: &Pls, known: &Known, second: &dyn Fn(&[Lin
         }
     }
     let specific = plan.chains.iter().map(|way| way.windows(2).map(|step| path(step[0], step[1])).product()).collect();
-    // How much a construct changes with another one, while some are so many
-    // standard deviations above their means and all others are at theirs.
+    let score = |c: usize, hold: &Hold| match hold {
+        Hold::Deviations(by) => means[c] + by * deviations[c],
+        Hold::Answer(answer, _) => {
+            let (item, weight) = lines[c].parts[0];
+            lines[c].shift + weight * (answer - known.own_means[item]) / known.own_deviations[item]
+        }
+    };
+    // How much a construct changes with another one, while some have these
+    // scores and all others are at their means.
     type Off<'a> = &'a [(usize, f64)];
-    let value = |c: usize, off: Off| means[c] + off.iter().find(|(o, _)| *o == c).map_or(0.0, |(_, by)| by * deviations[c]);
+    let value = |c: usize, off: Off| off.iter().find(|(o, _)| *o == c).map_or(means[c], |(_, score)| *score);
     let slope = |from: usize, to: usize, off: Off| {
         let product = |p: &Product| -> f64 {
             let change = |skip: usize| p.factors.iter().enumerate().filter(|(i, _)| *i != skip).map(|(_, f)| value(*f, off)).product::<f64>();
@@ -442,17 +451,18 @@ pub(crate) fn solve(plan: &Plan, how: &Pls, known: &Known, second: &dyn Fn(&[Lin
         };
         path(from, to) + plan.products.iter().enumerate().map(|(i, p)| path(count + i, to) * product(p)).sum::<f64>()
     };
-    let slopes = plan.moderated.iter().map(|m| LEVELS.map(|by| slope(m.from, m.to, &[(m.moderator, by)]))).collect();
+    let held: Vec<Vec<f64>> = plan.holds.iter().enumerate().map(|(c, holds)| holds.iter().map(|h| score(c, h)).collect()).collect();
+    let slopes = plan.moderated.iter().map(|m| held[m.moderator].iter().map(|at| slope(m.from, m.to, &[(m.moderator, *at)])).collect()).collect();
     let conditional = |c: &Conditional| {
-        let along = |mix: &Vec<f64>| {
-            let off: Vec<(usize, f64)> = c.moderators.iter().copied().zip(mix.iter().copied()).collect();
+        let along = |mix: &Vec<Hold>| {
+            let off: Vec<(usize, f64)> = c.moderators.iter().zip(mix).map(|(m, h)| (*m, score(*m, h))).collect();
             plan.chains[c.chain].windows(2).map(|p| slope(p[0], p[1], &off)).product()
         };
         c.mixes.iter().map(along).collect()
     };
     let conditional = plan.conditional.iter().map(conditional).collect();
     let index = |i: &Indexed| {
-        let off: Vec<(usize, f64)> = i.held.into_iter().collect();
+        let off: Vec<(usize, f64)> = i.held.iter().map(|(m, h)| (*m, score(*m, h))).collect();
         // What the path itself gains, from each product that has all of these.
         let gains = plan.moderators(i.path).filter(|(_, others)| i.by.iter().all(|b| others.contains(b)));
         let gain: f64 = gains.map(|(p, others)| path(p, i.path[1]) * others.iter().filter(|o| !i.by.contains(o)).map(|o| value(*o, &off)).product::<f64>()).sum();
@@ -460,7 +470,7 @@ pub(crate) fn solve(plan: &Plan, how: &Pls, known: &Known, second: &dyn Fn(&[Lin
     };
     let indices = plan.indices.iter().map(index).collect();
 
-    let mut out = Estimate { iterations, settled, r2, r2_adjusted, intercepts, total, indirect, specific, slopes, conditional, indices, paths, ..Estimate::default() };
+    let mut out = Estimate { iterations, settled, r2, r2_adjusted, intercepts, total, indirect, specific, held, slopes, conditional, indices, paths, ..Estimate::default() };
     if full {
         let factor = |c: usize| plan.reflective[c];
         let over = |c: usize, of: &dyn Fn(&[f64]) -> f64| if factor(c) { of(&loadings[c]) } else { f64::NAN };

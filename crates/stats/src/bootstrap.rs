@@ -91,7 +91,7 @@ pub enum Part {
     Indirect,
     /// Along `Plan::chains`.
     Specific,
-    /// Three for each of `Plan::moderated`, or what `CbEstimate::slopes` has.
+    /// `Estimate::slopes` or `CbEstimate::slopes`, one after the other.
     Slopes,
     Loadings,
     Weights,

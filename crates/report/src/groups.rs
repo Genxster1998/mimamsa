@@ -27,13 +27,12 @@ fn all(m: &Made, has: &dyn Fn(Part) -> bool) -> Vec<Compare> {
     let paths: Vec<String> = m.paths().iter().map(|(f, t)| m.arrow(*f, *t)).collect();
     let explained: Vec<String> = (0..plan.constructs()).filter(|c| plan.is_explained(*c)).map(|c| plan.names[c].clone()).collect();
     let pairs: Vec<String> = (0..plan.constructs()).flat_map(|a| (0..a).map(move |b| (a, b))).map(|(a, b)| format!("{} ↔ {}", plan.names[a], plan.names[b])).collect();
-    let slopes: Vec<String> = (0..plan.moderated.len()).flat_map(|i| ["−1 SD", "the mean", "+1 SD"].map(|level| format!("{}, at {level}", m.slope(i)))).collect();
     let list = [
         (Part::Paths, RESULTS, "Path coefficients", "Path", every(paths.clone())),
         (Part::Specific, RESULTS, "Specific indirect effects", "Way", every((0..plan.chains.len()).map(|i| m.chain(i)).collect())),
         (Part::Indirect, RESULTS, "Total indirect effects", "From and to", places(true)),
         (Part::Total, RESULTS, "Total effects", "From and to", places(false)),
-        (Part::Slopes, RESULTS, "Simple slopes", "Path", every(slopes)),
+        (Part::Slopes, RESULTS, "Simple slopes", "Path", every(m.slopes())),
         (Part::Conditional, RESULTS, "Conditional indirect effects", "Way", every(m.conditional().into_iter().map(|(name, _)| name).collect())),
         (Part::Index, RESULTS, "Index of moderated mediation", "Way", every(m.indices())),
         (Part::Loadings, RESULTS, "Outer loadings", "Indicator", every(m.arms())),

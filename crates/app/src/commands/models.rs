@@ -181,7 +181,7 @@ pub(super) fn list() -> Vec<Command> {
             "add_moderators",
             "Add moderators",
             Effect::Changes,
-            "Lets a construct change how strong a path is, which adds the effect of their product (an interaction). The moderator's own path to the target is added if it isn't there. Several moderators give an interaction of three or more constructs, with all smaller ones it needs. A path's own starting construct as its moderator gives a quadratic effect.",
+            "Lets a construct change how strong a path is, which adds the effect of their product (an interaction). The moderator's own path to the target is added if it isn't there. Several moderators give an interaction of three or more constructs, with all smaller ones it needs. A path's own starting construct as its moderator gives a quadratic effect. For a yes/no moderator, make a construct with a variable of 0 and 1 as its only indicator.",
             |app, a: AddModerators| {
                 let id = app.chosen_model(&a.model)?;
                 let what = match a.moderations.as_slice() {

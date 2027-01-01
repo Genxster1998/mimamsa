@@ -239,6 +239,13 @@ fn ranges(plan: &Plan, source: &Source, sample: &Sample, given: Option<[f64; 2]>
     places.iter().zip(&found).map(one).collect()
 }
 
+/// The same plan, which also knows the answers of its moderators.
+fn seen(plan: &Plan, samples: &[&Sample]) -> Plan {
+    let mut plan = plan.clone();
+    plan.look_at(samples);
+    plan
+}
+
 /// Runs a method and reports on it.
 pub(crate) fn work_out(about: &About, model: &Model, method: &Method, source: &Source, how: &Calculation, analysis: &Analysis, progress: &Progress) -> Result<Report, String> {
     let (plan, pls) = (&method.plans[0], &how.pls);
@@ -253,6 +260,7 @@ pub(crate) fn work_out(about: &About, model: &Model, method: &Method, source: &S
                 let sample = two.sample(None, data, &method.variables, pls, progress)?;
                 let used = sample.used().ok_or(MATRIX)?;
                 let first: Vec<bool> = (0..sample.cases).map(|i| two.each[0].binary_search(&(used.at(i) as u32)).is_ok()).collect();
+                let plan = &seen(plan, &[&sample]);
                 let whole = estimate(plan, &sample, pls)?;
                 let found = permute(plan, &sample, pls, &first, settings, seed(settings.seed), progress)?;
                 Ok(permutation_report(about, model, plan, &sample, pls, &names, settings, &whole, &found))
@@ -261,6 +269,7 @@ pub(crate) fn work_out(about: &About, model: &Model, method: &Method, source: &S
                 let settings = bootstrap();
                 let samples = [two.sample(Some(0), data, &method.variables, pls, progress)?, two.sample(Some(1), data, &method.variables, pls, progress)?];
                 let both = [&samples[0], &samples[1]];
+                let plan = &seen(plan, &both);
                 let found = multigroup(plan, both, pls, &settings, seed(settings.seed), progress).map_err(|e| format!("The groups can't be compared. {e}"))?;
                 Ok(multigroup_report(about, model, plan, both, pls, &names, &settings, &found))
             }

@@ -34,6 +34,13 @@ one <- function(formative) {
 
 out <- list(reflective = one(character()), mixed = one(c("PRICE", "SWITCH")))
 
+# Neither gesca nor cSEM knows moderators. As in PLS-SEM, the weights are those
+# without the product, which is made from the scores. Then a regression has it.
+Y <- as.data.frame(sapply(names(items), function(n) as.vector(scale(filled[items[[n]]]) %*% out$reflective$weights[[n]])))
+r <- lm(LOY ~ TRUST + SAT + SWITCH + SAT:SWITCH, Y); q <- lm(SAT ~ QUAL + PRICE + TRUST + I(QUAL^2), Y); b <- coef(r); s <- sd(Y$SWITCH)
+out$moderated <- list(loy = c(as.list(b), r2 = summary(r)$r.squared), sat = c(as.list(coef(q)), r2 = summary(q)$r.squared),
+  slopes = unname(b["SAT"] + b["SAT:SWITCH"] * (mean(Y$SWITCH) + c(-s, 0, s))))
+
 # cSEM finds the same weights in another way.
 lines <- c(vapply(names(items), function(n) paste(n, "=~", paste(items[[n]], collapse = " + ")), ""), vapply(names(before), function(n) paste(n, "~", paste(before[[n]], collapse = " + ")), ""))
 other <- suppressWarnings(cSEM::csem(filled, paste(lines, collapse = "\n"), .approach_weights = "GSCA", .disattenuate = FALSE, .tolerance = 1e-12, .iter_max = 5000))$Estimates$Weight_estimates

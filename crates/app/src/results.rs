@@ -530,6 +530,9 @@ fn work_out(about: &About, model: &Model, task: &Task, source: &Source, how: &Ca
     Ok(match task {
         Task::More(_) | Task::Together(_) => return Err("There is nothing to work out.".into()),
         Task::Pls(plan) => {
+            let mut plan = plan.clone();
+            plan.look_at(&[&sample]);
+            let plan = &plan;
             let found = estimate(plan, &sample, &how.pls)?;
             match drawn {
                 None => {
@@ -545,6 +548,9 @@ fn work_out(about: &About, model: &Model, task: &Task, source: &Source, how: &Ca
         }
         Task::CbSem(layout) => {
             let cb = how.cbsem.clone().unwrap_or_default();
+            let mut layout = layout.clone();
+            layout.look_at(&[&sample]);
+            let layout = &layout;
             let found = estimate_cb(layout, &sample, &cb, progress)?;
             match drawn {
                 None => cbsem_report(about, model, layout, &sample, &cb, &found),

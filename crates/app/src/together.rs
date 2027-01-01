@@ -82,6 +82,9 @@ pub(crate) fn work_out(about: &About, model: &Model, together: &Together, source
     Ok(match analysis {
         Analysis::Groups { groups, alike } => {
             let samples = samples(groups)?;
+            let mut layouts = layouts.clone();
+            layouts.iter_mut().for_each(|l| l.look_at(&samples.iter().collect::<Vec<_>>()));
+            let layouts = &layouts;
             let found = estimate_cb_groups(layouts, &samples, &cb, progress)?;
             // Whether the paths differ at all, before one looks at each of them.
             let equal = if alike.paths || cb.measurement_only || model.paths.is_empty() {

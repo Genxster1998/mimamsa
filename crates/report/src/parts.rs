@@ -2,7 +2,7 @@
 
 use mimamsa_data::{Gaps, count, grouped, short};
 use mimamsa_model::Model;
-use mimamsa_stats::{Bootstrap, Bootstrapped, Normality, Part, Plan, Pls, Sample, Scheme, Tested, Units};
+use mimamsa_stats::{Bootstrap, Bootstrapped, Hold, Normality, Part, Plan, Pls, Sample, Scheme, Tested, USUAL, Units};
 
 use crate::{Cell, Chart, Column, Mark, Marks, Report, Row, Rule, Section, Table};
 
@@ -29,6 +29,32 @@ pub(crate) fn table(title: &str, of: &str, columns: Vec<Column>, rows: Vec<Row>)
 
 pub(crate) fn row(name: impl Into<String>, values: impl IntoIterator<Item = f64>) -> Row {
     Row { name: name.into(), cells: values.into_iter().map(Cell::number).collect() }
+}
+
+/// What depends on a moderator, with a column for each place where that is
+/// held. Moderators that are held at other places get a table of their own.
+pub(crate) fn at_places(title: &str, of: &str, rows: impl IntoIterator<Item = (Row, Vec<Hold>)>) -> Vec<Table> {
+    let mut all: Vec<(Vec<Hold>, Vec<Row>)> = Vec::new();
+    for (row, holds) in rows {
+        match all.iter_mut().find(|(places, _)| *places == holds) {
+            Some((_, own)) => own.push(row),
+            None => all.push((holds, vec![row])),
+        }
+    }
+    let one = |(holds, rows): (Vec<Hold>, Vec<Row>)| {
+        let names: Vec<String> = holds.iter().map(Hold::name).collect();
+        let title = if holds == USUAL { title.to_string() } else { format!("{title} at {}", names.join(" and ")) };
+        table(&title, of, names.iter().map(|n| Column::new(format!("At {n}"))).collect(), rows)
+    };
+    all.into_iter().map(one).collect()
+}
+
+/// A moderator and where it is held, as on a line of a chart.
+pub(crate) fn held(name: &str, hold: &Hold) -> String {
+    match hold {
+        Hold::Deviations(by) if *by != 0.0 => format!("{name} {}", hold.name()),
+        _ => format!("{name} at {}", hold.name()),
+    }
 }
 
 /// How far something is from being normally distributed.

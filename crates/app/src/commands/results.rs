@@ -24,7 +24,7 @@ pub(super) fn list() -> Vec<Command> {
             "estimate_pls",
             "Calculate PLS-SEM",
             Effect::Changes,
-            "Estimates a PLS-SEM model: path coefficients, indirect and total effects, loadings, weights, R², f², reliability, validity, collinearity and model fit. With `scheme` as `gsca`, it is a generalized structured component analysis (GSCA) instead, with FIT, AFIT and GFI. Keeps the results in the project and opens them; `read_results` gives the numbers. Whether an effect is significant is what `bootstrap_pls` tells.",
+            "Estimates a PLS-SEM model: path coefficients, indirect and total effects, loadings, weights, R², f², reliability, validity, collinearity and model fit. With `scheme` as `gsca`, it is a generalized structured component analysis (GSCA) instead, with FIT, AFIT and GFI. If a path is moderated, the simple slopes say how strong it is while the moderator is one standard deviation below its mean, at it and above it, or at both answers if it only has two, such as yes and no. Keeps the results in the project and opens them; `read_results` gives the numbers. Whether an effect is significant is what `bootstrap_pls` tells.",
             |app, a: EstimatePls| {
                 let model = app.to_calculate(&a.model)?;
                 app.calculate(model, a.name, Calculation { pls: a.pls, ..a.rows.into() }, results_status)

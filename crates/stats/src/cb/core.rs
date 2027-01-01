@@ -362,6 +362,7 @@ impl Layout {
                     times: Vec::new(),
                     multiplied: l.multiplied,
                     moderated: Vec::new(),
+                    holds: Vec::new(),
                 }
             })
             .collect();

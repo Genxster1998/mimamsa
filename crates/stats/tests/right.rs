@@ -6,7 +6,7 @@ mod common;
 use common::{model, right, same, survey};
 use mimamsa_data::{Data, Gaps, Progress, Rows};
 use mimamsa_model::Model;
-use mimamsa_stats::{Bootstrap, Bootstrapped, Estimate, Interval, Mat, Part, Plan, Pls, Sample, Scheme, StartingWeight, Units, bootstrap, estimate, fit, scores};
+use mimamsa_stats::{Bootstrap, Bootstrapped, Estimate, Hold, Interval, Mat, Part, Plan, Pls, Sample, Scheme, StartingWeight, Units, bootstrap, estimate, fit, scores};
 use serde_json::Value;
 
 struct Done {
@@ -145,7 +145,7 @@ fn products_are_estimated_in_two_stages() {
         check(&d, 5, &right["loy"]);
         check(&run(&three, Pls { units, ..exact() }), 5, &right["three"]);
         // Simple slopes: the path, more or less the product's.
-        let [low, middle, high] = d.e.slopes[0];
+        let [low, middle, high] = d.e.slopes[0][..] else { panic!("not three") };
         let (b, product) = (d.e.path(&d.plan, 3, 5), d.e.path(&d.plan, 6, 5));
         assert!((high - low - 2.0 * product * d.e.deviations[4]).abs() < 1e-9 && ((low + high) / 2.0 - middle).abs() < 1e-9);
         assert!((middle - b - product * d.e.means[4]).abs() < 1e-9);
@@ -200,7 +200,7 @@ fn an_index_says_how_much_an_indirect_effect_changes() {
             let (way, effects) = (&plan.conditional[at], &e.conditional[at]);
             assert_eq!((way.moderators.len(), effects.len()), (moderators, 3usize.pow(moderators as u32)));
             // The effect where moderators are held, by the same order as theirs.
-            let effect = |off: &[f64]| effects[way.mixes.iter().position(|m| m == off).unwrap()];
+            let effect = |off: &[f64]| effects[way.mixes.iter().position(|m| m.iter().eq(off.iter().map(|by| Hold::Deviations(*by)).collect::<Vec<_>>().iter())).unwrap()];
             if moderators == 1 {
                 // What R gives for the paths, put together by hand.
                 let (a, b, product) = (e.path(plan, 0, 3), e.path(plan, 3, 5), e.path(plan, 6, 5));
@@ -214,7 +214,9 @@ fn an_index_says_how_much_an_indirect_effect_changes() {
                 let index = &plan.indices[i];
                 let place = |c: usize| way.moderators.iter().position(|m| *m == c).unwrap();
                 let mut off = vec![0.0; moderators];
-                index.held.iter().for_each(|(m, by)| off[place(*m)] = *by);
+                if let Some((m, Hold::Deviations(by))) = &index.held {
+                    off[place(*m)] = *by;
+                }
                 // By differences of the effect: of first order, or of second for two at once.
                 let (mut all, mut unit) = (vec![(off, 1.0)], 1.0);
                 for by in &index.by {

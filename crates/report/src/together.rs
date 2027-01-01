@@ -156,10 +156,11 @@ pub fn cb_groups_report(about: &About, model: &Model, layouts: &[Layout], sample
         let mut s = section(
             RESULTS,
             "Simple slopes",
-            "Interaction effects, and how strong each moderated path is while its moderator is low, average and high in the same group. They show whether moderation itself differs between groups.",
+            "Interaction effects, and how strong each moderated path is while its moderator is low, average and high in the same group, or has one of its two answers. They show whether moderation itself differs between groups.",
         );
-        let (own, apart) = (|e: &CbEstimate, i: usize| e.slopes[i / 4][i % 4], |c: &Contrast, i: usize| c.slopes[i / 4][i % 4]);
-        Rows { title: "Simple slopes", of: "Effect", names: m.slopes(), own: &own, apart: &apart, rule: None }.add(&mut s, groups, e);
+        let (at, names): (Vec<[usize; 2]>, Vec<String>) = m.slopes().into_iter().unzip();
+        let (own, apart) = (|e: &CbEstimate, i: usize| e.slopes[at[i][0]][at[i][1]], |c: &Contrast, i: usize| c.slopes[at[i][0]][at[i][1]]);
+        Rows { title: "Simple slopes", of: "Effect", names, own: &own, apart: &apart, rule: None }.add(&mut s, groups, e);
         sections.push(s);
     }
     for (title, text, kinds) in [

@@ -4,9 +4,10 @@ use std::collections::HashMap;
 
 use mimamsa_data::{grouped, short};
 use mimamsa_model::{Covariance, ErrorCovariance, Model, Param};
-use mimamsa_stats::{Bootstrap, Bootstrapped, CbEstimate, CbFit, CbFits, CbSem, Change, Estimated, Estimator, Layout, Part, Reason, Role, Sample, Tested};
+use mimamsa_stats::{Bootstrap, Bootstrapped, CbEstimate, CbFit, CbFits, CbSem, Change, Estimated, Estimator, Hold, Layout, Moderated, Part, Reason, Role, Sample, Tested};
 
-use crate::parts::{About, DETAILS, Judged, LARGE, QUALITY, RESULTS, bars, details, drawing, finished, indicators, mark, missing, power_of_ten, row, section, table};
+use crate::parts::{About, DETAILS, Judged, LARGE, QUALITY, RESULTS, at_places, bars, details, drawing, finished, held, indicators, mark, missing, power_of_ten, row, section, table};
+use crate::pls::SLOPES;
 use crate::{Cell, Chart, Column, Mark, Marks, Report, Row, Rule, Section, Table};
 
 /// 95% of all normally distributed numbers are this many deviations around their mean.
@@ -102,14 +103,15 @@ impl<'a> Made<'a> {
         if m.from == m.moderator { self.arrow(m.from, m.to) } else { format!("{}, moderated by {}", self.arrow(m.from, m.to), self.layout.names[m.moderator]) }
     }
 
-    /// What `CbEstimate::slopes` has, one after the other.
-    pub fn slopes(&self) -> Vec<String> {
-        let each = |i: usize| {
-            let m = &self.layout.moderated[i];
+    /// What `CbEstimate::slopes` has, one after the other: where it is, and its
+    /// name. The first of each path is the effect of the product itself.
+    pub fn slopes(&self) -> Vec<([usize; 2], String)> {
+        let each = |(i, m): (usize, &Moderated)| {
             let path = self.slope(i);
-            [self.arrow(m.product, m.to), format!("{path}, at −1 SD"), format!("{path}, at the mean"), format!("{path}, at +1 SD")]
+            let held = self.layout.holds[m.moderator].iter().map(|h| format!("{path}, at {}", h.name()));
+            std::iter::once(self.arrow(m.product, m.to)).chain(held).enumerate().map(|(place, name)| ([i, place], name)).collect::<Vec<_>>()
         };
-        (0..self.layout.moderated.len()).flat_map(each).collect()
+        self.layout.moderated.iter().enumerate().flat_map(each).collect()
     }
 
     /// From where effects lead to where, in one or several steps.
@@ -279,7 +281,7 @@ pub fn cbsem_report(about: &About, model: &Model, layout: &Layout, sample: &Samp
         s.charts.push(bars("Standardized total effects", standard(&all), None));
         sections.push(s);
     }
-    sections.extend(slopes(&m, e));
+    sections.extend(slopes(&m, sample, e));
 
     let mut s = section(
         RESULTS,
@@ -515,19 +517,17 @@ pub(crate) fn size(fit: &CbFits, cases: usize) -> Table {
     table("Size", "Count", vec![Column::whole("Estimated model"), Column::whole("Null model")], rows)
 }
 
-const SLOPES: &str = "How strong a path is while its moderator is one standard deviation below its mean, at its mean, and one above. Lines that aren't parallel show moderation. For a quadratic effect, it is how steep the curve is at these values of the construct itself.";
-
-fn slopes(m: &Made, e: &CbEstimate) -> Option<Section> {
+fn slopes(m: &Made, sample: &Sample, e: &CbEstimate) -> Option<Section> {
     let layout = m.layout;
     if layout.moderated.is_empty() {
         return None;
     }
     let mut s = section(RESULTS, "Simple slopes", SLOPES);
-    let all: Vec<(String, Estimated)> = m.slopes().into_iter().zip(e.slopes.iter().flatten().copied()).collect();
-    let pick = |wanted: fn(usize) -> bool| all.iter().enumerate().filter(|(i, _)| wanted(i % 4)).map(|(_, r)| r.clone()).collect::<Vec<_>>();
-    s.tables.extend(estimates("Interaction effects", "interaction effects", "Effect", &pick(|i| i == 0), None));
+    let (products, others): (Vec<_>, Vec<_>) = m.slopes().into_iter().partition(|([_, place], _)| *place == 0);
+    let pick = |some: Vec<([usize; 2], String)>| some.into_iter().map(|([i, place], name)| (name, e.slopes[i][place])).collect::<Vec<(String, Estimated)>>();
+    s.tables.extend(estimates("Interaction effects", "interaction effects", "Effect", &pick(products), None));
     s.about += " Interaction effects say how much the path changes when the moderator goes up by one. Standardized, that is one standard deviation.";
-    s.tables.extend(estimates("Conditional direct effects", "conditional direct effects", "Path", &pick(|i| i > 0), None));
+    s.tables.extend(estimates("Conditional direct effects", "conditional direct effects", "Path", &pick(others), None));
     // Ways that hold a moderated path, with the path as it is at each value.
     let path = |from: usize, to: usize| m.at.get(&Param::Path { from: layout.names[from].clone(), to: layout.names[to].clone() }).map_or(f64::NAN, |i| e.numbers[*i].standard);
     let moderated = || layout.moderated.iter().zip(&e.slopes).filter(|(one, _)| one.from != one.moderator);
@@ -536,23 +536,31 @@ fn slopes(m: &Made, e: &CbEstimate) -> Option<Section> {
         for (at, effect) in e.specific.iter().enumerate() {
             let direct = path(one.from, one.to);
             if layout.chains[at].windows(2).any(|w| w == [one.from, one.to]) && direct != 0.0 {
-                rows.push(row(format!("{}, moderated by {}", m.chain(at), layout.names[one.moderator]), [1, 2, 3].map(|i| effect.standard / direct * slopes[i].standard)));
+                let effects = slopes[1..].iter().map(|slope| effect.standard / direct * slope.standard);
+                rows.push((row(format!("{}, moderated by {}", m.chain(at), layout.names[one.moderator]), effects), layout.holds[one.moderator].clone()));
             }
         }
     }
-    if !rows.is_empty() {
-        s.tables.push(table("Standardized conditional indirect effects", "Way", ["At −1 SD", "At the mean", "At +1 SD"].map(Column::new).to_vec(), rows));
-    }
+    s.tables.extend(at_places("Standardized conditional indirect effects", "Way", rows));
+    // In standard deviations from the mean.
+    let places = |c: usize| {
+        layout.holds[c].iter().map(move |h| match h {
+            Hold::Deviations(by) => *by,
+            Hold::Answer(answer, _) => (answer - sample.means[layout.items[c][0]]) / sample.deviations[layout.items[c][0]],
+        })
+    };
     for (i, (one, slopes)) in layout.moderated.iter().zip(&e.slopes).enumerate().filter(|(_, (one, _))| one.from != one.moderator) {
         let also = path(one.moderator, one.to);
         // All others are at their means.
-        let lines = [0, 1, 2].map(|at| [-1.0, 1.0].map(|x| [x, x * slopes[at + 1].standard + (at as f64 - 1.0) * also]));
+        let (from, held_at): (Vec<f64>, Vec<f64>) = (places(one.from).collect(), places(one.moderator).collect());
+        let ends = [from[0], from[from.len() - 1]];
+        let lines: Vec<_> = held_at.iter().zip(&slopes[1..]).map(|(at, slope)| ends.map(|x| [x, x * slope.standard + at * also])).collect();
         if lines.as_flattened().as_flattened().iter().all(|v| v.is_finite()) {
             s.charts.push(Chart::Slopes {
                 title: m.slope(i),
                 across: format!("{}, in standard deviations", layout.names[one.from]),
                 up: format!("{}, in standard deviations", layout.names[one.to]),
-                names: ["−1 SD", "at the mean", "+1 SD"].map(|level| format!("{} {level}", layout.names[one.moderator])),
+                names: layout.holds[one.moderator].iter().map(|h| held(&layout.names[one.moderator], h)).collect(),
                 lines,
             });
         }
@@ -705,8 +713,9 @@ pub fn cb_bootstrap_report(about: &About, model: &Model, layout: &Layout, sample
     if !layout.moderated.is_empty() {
         let mut s = section(RESULTS, "Simple slopes", SLOPES);
         let names = m.slopes();
-        for (lower, of, wanted) in [("interaction effects", "Effect", (|i| i % 4 == 0) as fn(usize) -> bool), ("conditional direct effects", "Path", |i| i % 4 > 0)] {
-            let pick = |part: Part| names.iter().cloned().zip(b.part(part).unwrap_or_default()).enumerate().filter(|(i, _)| wanted(*i)).map(|(_, r)| r).collect::<Vec<_>>();
+        for (lower, of, product) in [("interaction effects", "Effect", true), ("conditional direct effects", "Path", false)] {
+            let pick =
+                |part: Part| names.iter().zip(b.part(part).unwrap_or_default()).filter(|(([_, place], _), _)| (*place == 0) == product).map(|((_, name), t)| (name.clone(), t)).collect::<Vec<_>>();
             both(&mut s, lower, of, &pick(Part::SlopesStandardized), &pick(Part::Slopes));
         }
         sections.push(s);

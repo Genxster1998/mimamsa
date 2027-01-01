@@ -21,8 +21,8 @@ pub enum Chart {
         original: f64,
         interval: [f64; 2],
     },
-    /// Three straight lines: a path while its moderator is low, average and high.
-    Slopes { title: String, across: String, up: String, names: [String; 3], lines: [[[f64; 2]; 2]; 3] },
+    /// Straight lines: a path while its moderator is low, average and high, or has one of its two answers.
+    Slopes { title: String, across: String, up: String, names: Vec<String>, lines: Vec<[[f64; 2]; 2]> },
     /// The same results in two or three groups.
     Groups { title: String, names: Vec<String>, bars: Vec<(String, Vec<f64>)> },
     /// How something goes from one step to the next, such as from one number of segments to another.
@@ -334,8 +334,7 @@ fn legend(names: &[String], wide: f32) -> (Vec<(Point, String)>, f32) {
     (all, place.y)
 }
 
-fn draw_slopes(across: &str, up: &str, names: &[String; 3], lines: &[[[f64; 2]; 2]; 3], wide: f32) -> Drawn {
-    const INKS: [Ink; 3] = [Ink::Low, Ink::Middle, Ink::High];
+fn draw_slopes(across: &str, up: &str, names: &[String], lines: &[[[f64; 2]; 2]], wide: f32) -> Drawn {
     const HIGH: f32 = 220.0;
     let points = || lines.iter().flatten();
     let ends = |at: usize| points().fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), p| (low.min(p[at]), high.max(p[at])));
@@ -351,8 +350,9 @@ fn draw_slopes(across: &str, up: &str, names: &[String; 3], lines: &[[[f64; 2]; 
     let y = |v: f64| bottom - ((v - low) / (high - low)) as f32 * HIGH;
     let mut out = Drawn { size: Point::new(wide, bottom + 44.0), ..Drawn::default() };
     let shapes = &mut out.picture.shapes;
-    for ((at, name), ink) in legend.into_iter().zip(INKS) {
-        shapes.push(line(at, at + Point::new(18.0, 0.0), 2.0, false, ink));
+    let inks: &[Ink] = if lines.len() == 2 { &[Ink::Low, Ink::High] } else { &[Ink::Low, Ink::Middle, Ink::High] };
+    for ((at, name), ink) in legend.into_iter().zip(inks) {
+        shapes.push(line(at, at + Point::new(18.0, 0.0), 2.0, false, *ink));
         shapes.push(text(at + Point::new(24.0, 0.0), true, Ink::Number, name));
     }
     shapes.push(text(Point::new(0.0, top - 14.0), true, Ink::Label, up));
@@ -365,9 +365,9 @@ fn draw_slopes(across: &str, up: &str, names: &[String; 3], lines: &[[[f64; 2]; 
         shapes.push(text(Point::new(x(at), bottom + 12.0), false, Ink::Label, number(at, 1)));
     }
     shapes.push(text(Point::new((margin + wide) / 2.0, bottom + 32.0), false, Ink::Label, across));
-    for ((name, ends), ink) in names.iter().zip(lines).zip(INKS) {
+    for ((name, ends), ink) in names.iter().zip(lines).zip(inks) {
         let [a, b] = ends.map(|p| Point::new(x(p[0]), y(p[1])));
-        shapes.push(line(a, b, 2.0, false, ink));
+        shapes.push(line(a, b, 2.0, false, *ink));
         for (at, p) in [a, b].into_iter().zip(ends) {
             out.spots.push(Spot { at: Rect::around(at, Point::new(20.0, 20.0)), says: format!("{name}: {} at {}", number(p[1], 3), number(p[0], 2)) });
         }
@@ -845,9 +845,10 @@ mod tests {
                 title: "S".into(),
                 across: "SAT".into(),
                 up: "LOY".into(),
-                names: ["Switching costs −1 SD".into(), "Switching costs at the mean".into(), "Switching costs +1 SD".into()],
-                lines: [[[-1.0, -0.5], [1.0, 0.5]]; 3],
+                names: vec!["Switching costs −1 SD".into(), "Switching costs at the mean".into(), "Switching costs +1 SD".into()],
+                lines: vec![[[-1.0, -0.5], [1.0, 0.5]]; 3],
             },
+            Chart::Slopes { title: "T".into(), across: "SAT".into(), up: "LOY".into(), names: vec!["New at 0".into(), "New at 1".into()], lines: vec![[[-1.0, -0.5], [1.0, 0.5]]; 2] },
             Chart::Groups {
                 title: "G".into(),
                 names: vec!["Loyal customers".into(), "All others, who come now and then".into(), "Third".into()],

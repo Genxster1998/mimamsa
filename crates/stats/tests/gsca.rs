@@ -49,6 +49,25 @@ fn gsca_is_that_of_its_author() {
     compare(&model(&["PRICE", "SWITCH"]), &right["mixed"]);
 }
 
+/// Products don't shape the weights. They are made from the scores.
+#[test]
+fn moderators_are_regressions_on_its_scores() {
+    let right = &right("gsca.json")["moderated"];
+    let mut m = model(&[]);
+    m.moderate("SAT", "LOY", &["SWITCH".into()]).unwrap();
+    m.moderate("QUAL", "SAT", &["QUAL".into()]).unwrap();
+    let (plan, _, e) = run(&m);
+    for (to, right) in [(5, &right["loy"]), (3, &right["sat"])] {
+        same("intercept", e.intercepts[to], &right["(Intercept)"], 1e-7);
+        same("R²", e.r2[to], &right["r2"], 1e-8);
+        for (i, from) in plan.before[to].iter().enumerate() {
+            let from = plan.node(*from).replace(" × ", ":").replace("QUAL²", "I(QUAL^2)");
+            same(&from, e.paths[to][i], &right[&from], 1e-7);
+        }
+    }
+    (0..3).for_each(|i| same("slope", e.slopes[0][i], &right["slopes"][i], 1e-7));
+}
+
 /// No other weights explain more.
 #[test]
 fn its_weights_explain_the_most() {

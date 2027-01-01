@@ -4,7 +4,7 @@
 use std::ops::{Add, AddAssign, Mul, Range};
 use std::sync::Arc;
 
-use mimamsa_data::{Answers, Data, Gaps, Matrix, MatrixKind, Progress, Rows, relations};
+use mimamsa_data::{Answers, Data, Gaps, Matrix, MatrixKind, Progress, Rows, Value, relations};
 use rayon::prelude::*;
 
 use crate::copula::terms;
@@ -144,6 +144,31 @@ impl Sample {
 
     pub fn has_means(&self) -> bool {
         self.means_known
+    }
+
+    /// The two answers to a variable, the lower one first, if nobody gave
+    /// another one.
+    pub fn two_answers(&self, variable: usize) -> Option<[f64; 2]> {
+        let (data, variables, rows) = self.rows.as_ref()?;
+        let answers = data.answers(variables[variable]);
+        let (mut block, mut found) = ([0.0; BLOCK], [f64::NAN; 2]);
+        for from in (0..rows.len()).step_by(BLOCK) {
+            let values = &mut block[..(rows.len() - from).min(BLOCK)];
+            rows.copy(&answers, from, values);
+            for v in values.iter().filter(|v| !v.is_nan()) {
+                if !found.contains(v) {
+                    *found.iter_mut().find(|f| f.is_nan())? = *v;
+                }
+            }
+        }
+        let [a, b] = found;
+        (!b.is_nan()).then(|| [a.min(b), a.max(b)])
+    }
+
+    /// What an answer to a variable means, if the data says so.
+    pub(crate) fn label(&self, variable: usize, answer: f64) -> Option<String> {
+        let (data, variables, _) = self.rows.as_ref()?;
+        data.variables[variables[variable]].label_of(&Value::Number(answer)).map(str::to_string)
     }
 
     pub fn is_weighted(&self) -> bool {

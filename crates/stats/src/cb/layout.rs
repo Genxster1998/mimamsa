@@ -8,7 +8,9 @@ use mimamsa_model::{Constraint, Measurement, Model, Param};
 use super::alike::Loose;
 use super::product::{Expanded, Products, Times, expand};
 use super::{CbSem, Means, Scale};
+use crate::hold::{Hold, USUAL};
 use crate::plan::Moderated;
+use crate::sample::Sample;
 
 /// Where a number stands. Latent variables are the constructs and, after them,
 /// the indicators that lead to a construct or covary with one that does.
@@ -78,6 +80,8 @@ pub struct Layout {
     /// How they are made.
     pub multiplied: Products,
     pub moderated: Vec<Moderated>,
+    /// Where each construct is held if it moderates something.
+    pub holds: Vec<Vec<Hold>>,
 }
 
 /// More indirect ways than this are of no use to anyone.
@@ -327,9 +331,17 @@ impl Layout {
             times,
             multiplied: how.products,
             moderated,
+            holds: vec![USUAL.to_vec(); constructs],
         };
         out.find_chains();
         Ok(out)
+    }
+
+    /// Holds moderators with only two answers at these, as `Plan::look_at`.
+    pub fn look_at(&mut self, samples: &[&Sample]) {
+        for m in self.moderated.iter().filter(|m| m.from != m.moderator) {
+            [m.from, m.moderator].into_iter().for_each(|c| self.holds[c] = Hold::of(&self.items[c], samples));
+        }
     }
 
     /// How many variances, covariances and means there are to estimate from.
