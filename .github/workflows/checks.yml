@@ -1,7 +1,10 @@
-# A second check for when the workstation is off. Started by hand: a private
-# repository pays for its minutes.
+# Checks each change. Free for a public repository.
 name: Checks
-on: workflow_dispatch
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:

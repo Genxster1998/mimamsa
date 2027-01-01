@@ -6,7 +6,8 @@
 #   scripts/remote shots               pictures of every screen, into dist/shots/
 #   scripts/remote mac                 the Mac app, into dist/Mimamsa.app
 #
-# The sources are copied over first. Nothing is compiled here.
+# The sources are copied over first. Nothing is compiled here. There, it builds
+# in memory and only keeps what it downloaded on a drive.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ -f scripts/remote.env ] || { echo "Copy scripts/remote.env.example to scripts/remote.env and fill it in." >&2; exit 2; }
@@ -14,10 +15,10 @@ cd "$(dirname "$0")/.."
 
 on_host() { ssh -o BatchMode=yes -o ConnectTimeout=10 "$HOST" "$@"; }
 
-on_host "mountpoint -q '$MOUNT' || { echo 'The build drive is not mounted: $MOUNT' >&2; exit 1; }; mkdir -p '$ROOT/src'"
+on_host "mountpoint -q '$MOUNT' || { echo 'The drive for downloads is not mounted: $MOUNT' >&2; exit 1; }; mkdir -p '$ROOT/src' '$DOWNLOADS'"
 rsync -a --delete --exclude=/.git --exclude=/target --exclude=/dist --exclude=/refs --exclude=.DS_Store ./ "$HOST:$ROOT/src/"
 # Cargo picks the versions there; keep the list of them here.
-run() { on_host "'$ROOT/src/scripts/on-build-drive' '$ROOT' $(printf '%q ' "$@")"; }
+run() { on_host "'$ROOT/src/scripts/on-workstation' '$ROOT' '$DOWNLOADS' $(printf '%q ' "$@")"; }
 keep_lock() { rsync -a "$HOST:$ROOT/src/Cargo.lock" Cargo.lock; }
 
 case "${1:-}" in

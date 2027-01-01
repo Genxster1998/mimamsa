@@ -12,9 +12,10 @@ a Linux workstation instead (address in the git-ignored `scripts/remote.env`):
   them after changing what the app shows.
 - `scripts/remote mac`: the Mac app, in `dist/Mimamsa.app`.
 
-`cargo fmt` may run on the Mac. On the workstation everything stays on its build
-drive (`scripts/on-build-drive`); don't write elsewhere there. GitHub Actions is
-the backup, and its minutes cost money: start `Mac app` only when it's needed.
+`cargo fmt` may run on the Mac. The workstation builds in memory, in `/tmp`, and
+keeps only downloaded packages on a drive (`scripts/on-workstation`); don't write
+elsewhere there. After a restart the first check takes about four minutes. GitHub
+Actions checks each push to `main` too, and builds the Mac app.
 
 ## Where things are
 - `crates/ui`: buttons, fields, windows, lists. From Mapache, see `NOTICE.md`.

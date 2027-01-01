@@ -45,9 +45,9 @@ Arranged like VS Code, with Mapache's look:
 ## Building: your workstation first, never your Mac
 - Nothing compiles on your Mac, not even quick checks. A rule in the project blocks local `cargo` builds, so later sessions can't forget.
 - **Workstation** (i5-12400F with 12 threads, 32 GB RAM): all everyday work, meaning compiling, tests, million-row file tests and pictures of each screen.
-- **Mac app:** also built on the workstation, the way your FinderOpenWith project does it, with the Apple SDK already installed there. I copy only the finished app to your Mac and sign it here.
-- Build files stay on its `opt` drive (30 GB free) in `build/mimamsa`, using a copy of your `cargo-on-opt` script.
-- **GitHub Actions:** the backup for when the workstation is off, and a second check on real Apple tools. The free plan covers [$12 of build time a month](https://docs.github.com/en/billing/concepts/product-billing/github-actions), roughly 30 Mac builds.
+- **Mac app:** also built on the workstation, with the Apple SDK already installed there. I copy only the finished app to your Mac and sign it here.
+- It builds in memory, in `/tmp`, which takes about 5 GB and wears out no drive. Only downloaded packages stay on its `opt` drive.
+- **GitHub Actions:** checks each push to `main` and builds the Mac app with real Apple tools. This is free once the repo is public.
 
 ## Stages
 1. **Base:** create the private repo with `gh`, set up the workstation and GitHub Actions, clone Mapache and GridCraft into an ignored `refs/` folder, and move Mapache's UI kit to egui 0.38. Add the command list and the AI connection. Done when the app opens an empty window here and AI can control it. **Built.**
@@ -73,4 +73,4 @@ I'll go with these unless you comment:
 - **Licence:** GPL-3.0, because we reuse Mapache and `seminr` code. MIT or Apache would mean writing those parts from scratch.
 - **"Identical":** the same steps, defaults and result tables, in the main window described above and with our own name, icons and wording. [SmartPLS's terms](https://smartpls.com/terms/) bar decompiling it or publishing its screenshots, so I work from its [public docs](https://www.smartpls.com/documentation/algorithms-and-techniques/).
 - **Platforms:** macOS first, with Linux built and tested along the way on the workstation. Windows follows after stage 5.
-- **GitHub:** the private repo is `mimamsa` under your active `gh` account, `Genxster1998`. Making it public later would make builds free.
+- **GitHub:** the repo is `mimamsa` under your active `gh` account, `Genxster1998`. You chose to make it public.

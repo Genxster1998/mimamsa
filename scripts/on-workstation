@@ -1,19 +1,31 @@
 #!/bin/bash
 # On the Linux workstation: runs a command so that everything it writes stays
-# in one folder on the build drive. The rest of the machine is read-only to it.
+# in two folders. The rest of the machine is read-only to it.
 #
-#   on-build-drive <folder on the build drive> <command> [arguments]
+#   on-workstation <folder to build in> <folder for downloads> <command> [arguments]
+#
+# The folder to build in should be in memory, as /tmp often is: that is fast and
+# wears out no drive. It is empty after a restart, and then filled again.
 #
 # Building for the Mac uses the Apple SDK that Swift's SDK bundle installed.
 set -euo pipefail
 root=$1
-shift
+downloads=$2
+shift 2
 scratch=$(mktemp -d /tmp/mimamsa-build.XXXXXX)
 trap 'rm -rf -- "$scratch"' EXIT
-mkdir -p "$root/cargo-home" "$root/target"
+mkdir -p "$downloads/cargo-home" "$root/target"
+
+# Old build files pile up. Begin again before they fill the memory.
+used=$(du -sm "$root/target" | cut -f1)
+left=$(df -m --output=avail "$root" | tail -1)
+if [ "$used" -gt 9000 ] || [ "$left" -lt 2500 ]; then
+    echo "Clearing $used MB of old build files." >&2
+    find "$root/target" -mindepth 1 -delete
+fi
 
 env=(
-    --setenv CARGO_HOME "$root/cargo-home"
+    --setenv CARGO_HOME "$downloads/cargo-home"
     --setenv CARGO_TARGET_DIR "$root/target"
     --setenv TMPDIR "$scratch"
     --setenv XDG_CACHE_HOME "$scratch"
@@ -40,5 +52,5 @@ case " $* " in
 esac
 
 nice -n 5 bwrap --die-with-parent --ro-bind / / --dev-bind /dev /dev --proc /proc \
-    --bind "$scratch" "$scratch" --bind "$root" "$root" \
+    --bind "$scratch" "$scratch" --bind "$root" "$root" --bind "$downloads/cargo-home" "$downloads/cargo-home" \
     --chdir "$root/src" "${env[@]}" "$@"

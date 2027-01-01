@@ -1,7 +1,10 @@
-# The Mac app from real Apple tools. Started by hand: a minute on a Mac costs
-# ten times one on Linux, so the workstation builds the everyday ones.
+# The Mac app from real Apple tools, after each change. Free for a public
+# repository.
 name: Mac app
-on: workflow_dispatch
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
