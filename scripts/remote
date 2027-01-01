@@ -4,6 +4,7 @@
 #   scripts/remote cargo test          any cargo command, on the workstation
 #   scripts/remote check               format, lints and tests
 #   scripts/remote shots               pictures of every screen, into dist/shots/
+#   scripts/remote sweep               tries out everything on every screen
 #   scripts/remote mac                 the Mac app, into dist/Mimamsa.app
 #
 # The sources are copied over first. Nothing is compiled here. There, it builds
@@ -40,6 +41,9 @@ case "${1:-}" in
         rsync -a --delete "$HOST:$ROOT/target/shots/" dist/shots/
         keep_lock
         ;;
+    sweep)
+        run env MIMAMSA_SWEEP="${2:-}" cargo test -p mimamsa --test screens -- --ignored --nocapture
+        ;;
     mac)
         run cargo build --release --target aarch64-apple-darwin -p mimamsa
         keep_lock
@@ -49,7 +53,7 @@ case "${1:-}" in
         rm dist/mimamsa-arm64
         ;;
     *)
-        sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' >&2
+        sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//' >&2
         exit 2
         ;;
 esac

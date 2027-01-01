@@ -143,7 +143,7 @@ impl App {
             self.ask("open_results", json!({ "results": set.name }));
         }
         row.context_menu(|ui| {
-            if !open && ui.button("Open").clicked() {
+            if !open && ui.button(ui::icons::with("folder-open", "Open")).clicked() {
                 self.ask("open_results", json!({ "results": set.name }));
             }
             if open {

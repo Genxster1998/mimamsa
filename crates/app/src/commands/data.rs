@@ -13,7 +13,7 @@ use super::{file, short};
 use crate::app::App;
 use crate::command::{Command, Effect};
 use crate::jobs::Later;
-use crate::project::{Files, Fresh, Holds, free_name};
+use crate::project::{Files, Fresh, Holds, Project, free_name};
 use crate::tabs::{Asked, Page, Which};
 
 pub(super) fn list() -> Vec<Command> {
@@ -404,6 +404,24 @@ impl App {
         }
         let about: About = serde_json::from_str(include_str!("../../../../examples/simulated-survey.json")).map_err(|e| format!("The example is damaged: {e}"))?;
         let projects = self.projects_folder();
+        // The one there is, with all that was done in it.
+        let known = projects.join("Example");
+        let is_example = |p: &Project| p.document.data.iter().find(|d| d.source == MADE_UP).map(|d| d.id);
+        if self.project.as_ref().is_some_and(|p| p.folder() == known && is_example(p).is_some()) || Project::open(&known).is_ok_and(|p| is_example(&p).is_some()) {
+            return self.start(
+                "Opening the example",
+                0,
+                |_| Ok(()),
+                move |app, ()| {
+                    if app.project.as_ref().is_none_or(|p| p.folder() != known) {
+                        app.use_project(Project::open(&known)?)?;
+                    }
+                    let id = app.project.as_ref().and_then(is_example).ok_or("The example is gone.")?;
+                    app.show_data(id, None)?;
+                    project_status(app)
+                },
+            );
+        }
         let work = move |progress: &mimamsa_data::Progress| {
             let project = Fresh::create(&projects, &free_name(&projects, "Example"))?;
             let file = project.folder().join("example.csv");
@@ -419,7 +437,7 @@ impl App {
             let mut project = project.keep().ok_or("The example is gone.")?;
             let model = example_model()?;
             let id = project.change("Add the example", |d| {
-                let id = d.add("Simulated survey".into(), "Made up for trying things out: nobody answered it".into(), Vec::new(), holds);
+                let id = d.add("Simulated survey".into(), MADE_UP.into(), Vec::new(), holds);
                 d.add_model("Loyalty".into(), Some(id), model);
                 Ok(id)
             })?;
@@ -429,6 +447,9 @@ impl App {
         })
     }
 }
+
+/// Where the example's answers come from.
+const MADE_UP: &str = "Made up for trying things out: nobody answered it";
 
 /// The model that the example's answers were made from. Its right results are
 /// in `examples/`.

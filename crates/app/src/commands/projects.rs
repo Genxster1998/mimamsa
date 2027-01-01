@@ -75,7 +75,7 @@ pub(super) fn list() -> Vec<Command> {
             "open_example",
             "Open the example",
             Effect::Changes,
-            "Makes a project with a simulated survey of 500 customers and a model for it, whose right results are known. Good for trying things out.",
+            "Opens the example: a project with a simulated survey of 500 customers and a model for it, whose right results are known. Good for trying things out. It is made at first, and from then on opened as it was left.",
             |app, _: Nothing| -> Result<Later<ProjectStatus>, String> { app.open_example() },
         ),
     ]

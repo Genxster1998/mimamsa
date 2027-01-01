@@ -239,6 +239,7 @@ impl App {
         };
         app.reload_settings();
         app.apply_theme();
+        ui::load_folds(app.settings.folds.clone());
         app
     }
 

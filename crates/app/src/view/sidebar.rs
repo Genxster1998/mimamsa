@@ -88,16 +88,16 @@ impl App {
                     self.ask("open_project", json!({ "project": name }));
                 }
                 row.context_menu(|ui| {
-                    if !open && ui.button("Open").clicked() {
+                    if !open && ui.button(ui::icons::with("folder-open", "Open")).clicked() {
                         self.ask("open_project", json!({ "project": name }));
                     }
-                    if ui.button("Rename…").clicked() {
+                    if ui.button(ui::icons::with("pencil", "Rename…")).clicked() {
                         self.rename_or_delete(Dialog::RenameProject, name);
                     }
-                    if ui.button("Delete…").clicked() {
+                    if ui.button(ui::icons::with("trash-2", "Delete…")).clicked() {
                         self.rename_or_delete(Dialog::DeleteProject, name);
                     }
-                    if *open && ui.button("Close").clicked() {
+                    if *open && ui.button(ui::icons::with("x", "Close")).clicked() {
                         self.ask("close_project", json!({}));
                     }
                 });
@@ -154,12 +154,18 @@ impl App {
                     let picked = self.tab().is_some_and(|t| t.page == crate::tabs::Page::Groups && t.group.has(*at));
                     let rows = self.tab().and_then(|t| t.counts.get(&group.name)).map_or_else(String::new, |(_, _, n)| grouped(*n));
                     let row = ui::icon_row(ui, IconRow { icon: "users", text: &group.name, note: &rows, selected: picked, ..Default::default() });
-                    if row.clicked() {
+                    let (asked, mut change) = (super::pages::Asked::default(), false);
+                    row.context_menu(|ui| change = super::pages::offered_of_group(ui, &asked, &data, group));
+                    self.ask_all(asked);
+                    if row.clicked() || change {
                         self.ask("open_data", json!({ "data": data, "page": "groups" }));
                         if let Some(tab) = self.tabs.iter_mut().find(|t| Some(t.data) == open) {
                             tab.group = ui::Picked::one(*at);
                             tab.groups.reveal(Some(*at), None);
                         }
+                    }
+                    if change {
+                        self.ask("open_dialog", json!({ "dialog": Dialog::ChangeGroup }));
                     }
                 }
                 Line::Variable(at) => self.variable_row(ui, *at, &variables[*at].variable),
@@ -183,20 +189,21 @@ impl App {
             }
         }
         row.context_menu(|ui| {
-            if ui.button("Open").clicked() {
+            if ui.button(ui::icons::with("folder-open", "Open")).clicked() {
                 self.ask("open_data", json!({ "data": set.name }));
             }
             if open {
                 self.menu(ui, if set.is_matrix() { &[&RENAME_DATA] } else { &[&RENAME_DATA, &SAVE_ROWS, &ADD_GROUP] });
             }
-            if ui.button("Delete").clicked() {
+            if ui.button(ui::icons::with("trash-2", "Delete")).clicked() {
                 self.ask("delete_data", json!({ "data": set.name }));
             }
         });
     }
 
     fn variable_row(&mut self, ui: &mut egui::Ui, at: usize, v: &mimamsa_data::Variable) {
-        let picked = self.tab().is_some_and(|t| t.picked.has(at));
+        // On the page of the groups, what is selected are groups.
+        let picked = self.tab().is_some_and(|t| t.page != crate::tabs::Page::Groups && t.picked.has(at));
         let row = ui::icon_row(ui, IconRow { icon: scale_icon(v.scale), text: &v.name, note: &v.label, selected: picked, ..Default::default() });
         if row.clicked() {
             let keys = ui.input(|i| i.modifiers);

@@ -22,6 +22,9 @@ pub struct Headless {
     person: Vec<egui::Event>,
     /// Images the camera hasn't seen yet.
     textures: TexturesDelta,
+    /// What egui wrote over the window because something is wrong with how it
+    /// is drawn, such as two controls that can't be told apart.
+    pub warnings: Vec<String>,
     camera: Option<Camera>,
 }
 
@@ -44,7 +47,7 @@ impl Headless {
         let app = App::new(&ctx, home);
         // After the app's own plugin, which puts names to the controls.
         ctx.add_plugin(InspectionPlugin::new(Some("Mimamsa".into())));
-        let mut me = Self { ctx, app, size: vec2(1280.0, 800.0), pixels_per_point: 1.0, frames: 0, person: Vec::new(), textures: TexturesDelta::default(), camera: None };
+        let mut me = Self { ctx, app, size: vec2(1280.0, 800.0), pixels_per_point: 1.0, frames: 0, person: Vec::new(), textures: TexturesDelta::default(), warnings: Vec::new(), camera: None };
         me.app.set_ai(Ai { connected: 1, pressing: false });
         me.after();
         me
@@ -147,6 +150,9 @@ impl Headless {
         self.app.tick();
         let mut output = self.ctx.run_ui(input, |ui| self.app.ui(ui));
         self.textures.append(std::mem::take(&mut output.textures_delta));
+        if cfg!(debug_assertions) {
+            self.warnings.extend(output.shapes.iter().flat_map(|s| warnings(&s.shape)));
+        }
         let mut pictures = Vec::new();
         for command in output.viewport_output.remove(&ViewportId::ROOT).map(|v| v.commands).unwrap_or_default() {
             match command {
@@ -169,5 +175,13 @@ impl Headless {
             }
         }
         Ok(())
+    }
+}
+
+fn warnings(shape: &egui::Shape) -> Vec<String> {
+    match shape {
+        egui::Shape::Vec(some) => some.iter().flat_map(warnings).collect(),
+        egui::Shape::Text(text) if [" use of widget ID ", "PERF WARNING", "changed id between passes"].iter().any(|w| text.galley.text().contains(w)) => vec![text.galley.text().to_owned()],
+        _ => Vec::new(),
     }
 }

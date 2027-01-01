@@ -10,7 +10,7 @@ use serde_json::{Value as Json, json};
 use super::actions::{ADD_GROUP, ALL_ROWS, MAKE_GROUPS, PAGES};
 use super::dialogs::{choose_rows, which_arguments};
 use super::results::results_icon;
-use super::{chance, end, percent, three};
+use super::{bend, chance, end, percent, three};
 use crate::app::{App, Dialog, Front};
 use crate::project::{DataSet, Document};
 use crate::tabs::Page;
@@ -35,7 +35,7 @@ impl Open {
     }
 }
 
-type Asked = RefCell<Vec<(&'static str, Json)>>;
+pub(super) type Asked = RefCell<Vec<(&'static str, Json)>>;
 
 impl App {
     pub(super) fn middle(&mut self, ui: &mut egui::Ui) {
@@ -238,9 +238,10 @@ impl App {
             .frozen(1)
             .picks(&mut picked)
             .cell_menu(|ui, (row, _)| {
-                if ui.button("Show its answers").clicked() {
+                let Some(variable) = kept.get(row).map(|v| &v.variable) else { return };
+                if ui.button(ui::icons::with("table-2", "Show its answers")).clicked() {
                     asked.borrow_mut().push(("open_data", json!({ "data": open.name(), "page": "answers" })));
-                    asked.borrow_mut().push(("select_variables", json!({ "data": open.name(), "variables": [kept[row].variable.name] })));
+                    asked.borrow_mut().push(("select_variables", json!({ "data": open.name(), "variables": [variable.name] })));
                 }
                 ui.separator();
                 offered(ui, &asked, open.name(), kept, row, &before);
@@ -263,8 +264,8 @@ impl App {
                     7 => end(s.min),
                     8 => end(s.max),
                     9 => three(s.deviation),
-                    10 => three(s.kurtosis),
-                    11 => three(s.skewness),
+                    10 => bend(s.kurtosis),
+                    11 => bend(s.skewness),
                     _ => chance(s.normality),
                 };
                 cell.set(&text, Look::Number);
@@ -477,19 +478,8 @@ impl App {
             .cell_menu(|ui, (row, _)| {
                 let Some(group) = groups.get(row) else { return };
                 *menu.borrow_mut() = Some(row);
-                if ui.button(ui::icons::with("pencil", "Change…")).clicked() {
+                if offered_of_group(ui, &asked, open.name(), group) {
                     *change.borrow_mut() = true;
-                }
-                if ui.button(ui::icons::with("funnel", "Show only these rows")).clicked() {
-                    asked.borrow_mut().push(("filter_data", json!({ "data": open.name(), "conditions": group.conditions })));
-                    asked.borrow_mut().push(("open_data", json!({ "data": open.name(), "page": "answers" })));
-                }
-                if ui.button(ui::icons::with("copy-plus", "Save as new data")).clicked() {
-                    asked.borrow_mut().push(("save_rows_as_data", json!({ "data": open.name(), "group": group.name })));
-                }
-                ui.separator();
-                if ui.button(ui::icons::with("trash-2", "Delete")).clicked() {
-                    asked.borrow_mut().push(("delete_groups", json!({ "data": open.name(), "groups": [group.name] })));
                 }
             })
             .show(ui, &mut state, |row, column, cell: &mut Cell| {
@@ -519,11 +509,28 @@ impl App {
         self.ask_all(asked);
     }
 
-    fn ask_all(&mut self, asked: Asked) {
+    pub(super) fn ask_all(&mut self, asked: Asked) {
         for (name, arguments) in asked.into_inner() {
             self.ask(name, arguments);
         }
     }
+}
+
+/// What the menu of a group offers. Says whether it is to be changed.
+pub(super) fn offered_of_group(ui: &mut egui::Ui, asked: &Asked, data: &str, group: &mimamsa_data::Group) -> bool {
+    let change = ui.button(ui::icons::with("pencil", "Change…")).clicked();
+    if ui.button(ui::icons::with("funnel", "Show only these rows")).clicked() {
+        asked.borrow_mut().push(("filter_data", json!({ "data": data, "conditions": group.conditions })));
+        asked.borrow_mut().push(("open_data", json!({ "data": data, "page": "answers" })));
+    }
+    if ui.button(ui::icons::with("copy-plus", "Save as new data")).clicked() {
+        asked.borrow_mut().push(("save_rows_as_data", json!({ "data": data, "group": group.name })));
+    }
+    ui.separator();
+    if ui.button(ui::icons::with("trash-2", "Delete")).clicked() {
+        asked.borrow_mut().push(("delete_groups", json!({ "data": data, "groups": [group.name] })));
+    }
+    change
 }
 
 /// What a table's menu offers for a variable, and for those selected with it.

@@ -22,7 +22,7 @@ impl App {
         recent.truncate(FEW);
         column(ui, |ui| {
             ui.label(ui::strong("Mimamsa", 22.0));
-            ui.label(ui::hint("PLS-SEM and CB-SEM, free and open source."));
+            ui.label(ui::hint("Path models and statistics, free and open source."));
             ui.add_space(space::L);
             for action in [&IMPORT, &NEW_PROJECT, &EXAMPLE] {
                 self.large(ui, action);

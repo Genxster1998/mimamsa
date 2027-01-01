@@ -1,5 +1,6 @@
 //! What a person chose, kept between runs in one small file.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -64,6 +65,9 @@ pub struct Settings {
     pub decimals: u8,
     pub left: Side,
     pub right: Side,
+    /// Which parts of the sidebars and pop-up windows were folded up or open.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub folds: BTreeMap<String, bool>,
 }
 
 impl Default for Settings {
@@ -77,6 +81,7 @@ impl Default for Settings {
             decimals: 3,
             left: Side { open: true, width: 220.0 },
             right: Side { open: true, width: 270.0 },
+            folds: BTreeMap::new(),
         }
     }
 }

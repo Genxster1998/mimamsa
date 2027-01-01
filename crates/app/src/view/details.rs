@@ -9,7 +9,7 @@ use serde_json::{Value as Json, json};
 use super::actions::{COMBINE, RECODE, REVERSE};
 use super::dialogs::which_text;
 use super::fields::{number, scale_icon, value_name, values, values_text};
-use super::{chance, end, percent, plain, side_frame, three, title};
+use super::{bend, chance, end, percent, plain, side_frame, three, title};
 use crate::app::{App, Dialog};
 use crate::glance::Shape;
 use crate::project::{DataSet, Kept};
@@ -188,8 +188,8 @@ impl App {
                         ("SD", three(s.deviation)),
                         ("Lowest", end(s.min)),
                         ("Highest", end(s.max)),
-                        ("Skewness", three(s.skewness)),
-                        ("Kurtosis", three(s.kurtosis)),
+                        ("Skewness", bend(s.skewness)),
+                        ("Kurtosis", bend(s.kurtosis)),
                         ("Normality p", chance(s.normality)),
                     ]);
                 }
@@ -412,7 +412,7 @@ fn figures(ui: &mut egui::Ui, facts: &[(&str, String)]) {
                         ui.set_min_width(half);
                         ui.spacing_mut().item_spacing.x = 0.0;
                         ui.label(ui::field_label(*name));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.add(egui::Label::new(mono(value)).truncate()));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.add(egui::Label::new(mono(if value.is_empty() { "–" } else { value })).truncate()));
                     });
                 }
             });

@@ -47,6 +47,10 @@ impl App {
         self.dialogs(&ctx);
         self.dropped(&ctx);
         self.carried(&ctx);
+        if let Some(folds) = ui::take_folds() {
+            self.settings.folds = folds;
+            self.write_settings();
+        }
         self.run_asked();
     }
 
@@ -154,6 +158,11 @@ fn three(value: Option<f64>) -> String {
     }
 }
 
+/// Skewness and kurtosis, which mean nothing beyond the third digit.
+fn bend(value: Option<f64>) -> String {
+    value.map_or_else(String::new, |v| format!("{:.3}", if v.abs() < 5e-4 { 0.0 } else { v }))
+}
+
 /// A value from the data.
 fn plain(value: Option<f64>) -> String {
     value.map_or_else(String::new, mimamsa_data::short)
@@ -171,6 +180,7 @@ mod tests {
     #[test]
     fn numbers_read_well() {
         assert_eq!((three(Some(4.5)), three(Some(-0.123_45)), three(None)), ("4.500".into(), "-0.123".into(), String::new()));
+        assert_eq!((bend(Some(-4.5e-4)), bend(Some(-0.556)), bend(None)), ("0.000".into(), "-0.556".into(), String::new()));
         assert_eq!((three(Some(0.0)), three(Some(3.2e-7)), three(Some(5.25e12))), ("0.000".into(), "3.20e-7".into(), "5.25e12".into()));
         assert_eq!((chance(Some(0.0004)), chance(Some(0.026)), chance(None)), ("<0.001".into(), "0.026".into(), String::new()));
         assert_eq!((end(Some(7.0)), end(Some(5.0 / 3.0)), end(Some(1234567.0))), ("7".into(), "1.667".into(), "1234567".into()));

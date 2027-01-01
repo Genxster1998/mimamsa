@@ -10,6 +10,9 @@ a Linux workstation instead (address in the git-ignored `scripts/remote.env`):
 - `scripts/remote cargo test -p mimamsa --test ai`: any cargo command.
 - `scripts/remote shots`: a picture of every screen, in `dist/shots/`. Look at
   them after changing what the app shows.
+- `scripts/remote sweep`: presses everything on every screen, types nonsense, drags
+  and scrolls, and lists what broke as lines with `FOUND`. Run it after changing
+  controls of the kit or adding screens.
 - `scripts/remote mac`: the Mac app, in `dist/Mimamsa.app`.
 
 `cargo fmt` may run on the Mac. The workstation builds in memory, in `/tmp`, and
@@ -102,5 +105,10 @@ Actions checks each push to `main` too, and builds the Mac app.
 - Use the kit instead of egui's own widgets; `tests/conventions.rs` checks it.
 - A control in a settings row needs a width of its own. One that is cut to its
   room shrinks in every frame.
+- Nothing that asks egui something, such as `response.clicked()`, belongs inside
+  `ui.data_mut(|d| …)`, `ui.input(|i| …)` and the like. Both take the same lock, and
+  the window freezes for good.
+- Commands don't go through what is drawn. Test what the mouse does in
+  `crates/app/tests/hands.rs`.
 - Icons are Lucide names. `scripts/icon-font` explains why they were moved.
 - Text is short, plain and in sentence case. Say what went wrong and what to do.

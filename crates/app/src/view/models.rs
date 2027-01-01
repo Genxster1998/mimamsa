@@ -121,7 +121,7 @@ impl App {
             }
         }
         row.context_menu(|ui| {
-            if !open && ui.button("Open").clicked() {
+            if !open && ui.button(ui::icons::with("folder-open", "Open")).clicked() {
                 self.ask("open_model", json!({ "model": set.name }));
             }
             if open {

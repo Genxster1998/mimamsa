@@ -45,6 +45,62 @@ fn the_app_uses_the_kits_controls() {
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
 
+/// What takes egui's one lock for as long as the function in it runs.
+const LOCKS: [&str; 11] = ["data(|", "data_mut(|", "input(|", "input_mut(|", "memory(|", "memory_mut(|", "output(|", "output_mut(|", "fonts(|", "fonts_mut(|", "options(|"];
+
+/// What needs that lock, too. Inside, it waits for itself for ever: the window freezes.
+const NEEDS: [&str; 14] = [
+    "clicked()",
+    "clicked_by(",
+    "dragged()",
+    "hovered()",
+    "has_focus()",
+    "lost_focus()",
+    "changed()",
+    "ctx()",
+    "ctx.",
+    "ui.",
+    "request_",
+    "is_pointer_button_down_on()",
+    "context_menu(",
+    "rect_contains_pointer(",
+];
+
+#[test]
+fn nothing_asks_egui_while_it_is_being_asked() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut files = Vec::new();
+    collect(&crates.join("app/src"), &mut files);
+    collect(&crates.join("ui/src"), &mut files);
+    let (mut wrong, mut seen) = (Vec::new(), 0);
+    for file in &files {
+        let text = std::fs::read_to_string(file).unwrap();
+        for (at, what) in LOCKS.iter().flat_map(|l| text.match_indices(&format!(".{l}")).map(|(at, _)| (at, *l)).collect::<Vec<_>>()) {
+            seen += 1;
+            let inside = within(&text[at + 1 + what.find('(').unwrap()..]);
+            if let Some(needs) = NEEDS.iter().find(|n| inside.contains(**n)) {
+                wrong.push(format!("{}:{}: `{needs}` inside `{what}`: ask before, and use the answer", file.display(), text[..at].lines().count()));
+            }
+        }
+    }
+    assert!(seen > 50, "only {seen} places were found");
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+/// What is between the bracket that this begins with and the one that closes it.
+fn within(text: &str) -> &str {
+    let mut open = 0;
+    let end = text.char_indices().find(|(_, c)| {
+        open += match c {
+            '(' => 1,
+            ')' => -1,
+            _ => 0,
+        };
+        open == 0
+    });
+    &text[..end.map_or(text.len(), |(at, _)| at)]
+}
+
 fn collect(dir: &Path, into: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();

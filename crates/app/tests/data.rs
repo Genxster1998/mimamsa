@@ -342,7 +342,7 @@ fn the_example_is_ready_to_use() {
     let all = run.long("describe_data", json!({}));
     let variables = all["variables"].as_array().unwrap();
     assert!(variables.len() == 24 && variables.iter().all(|v| v["variable"]["label"].as_str().is_some_and(|l| !l.is_empty())), "each question can be read");
-    assert_eq!(run.long("open_example", json!({}))["name"], "Example 2");
+    assert_eq!(run.long("open_example", json!({}))["name"], "Example", "there is only one");
 }
 
 /// Enough data for real jobs, in threads of their own.

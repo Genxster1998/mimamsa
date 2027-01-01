@@ -10,6 +10,9 @@ use mimamsa::control::{Answer, Ask, headless::Headless};
 use mimamsa::settings::{Home, Theme};
 use serde_json::{Value, json};
 
+#[path = "common/sweep.rs"]
+mod sweep;
+
 type Screen = (&'static str, fn(&mut Headless));
 
 /// Add each new screen here.

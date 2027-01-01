@@ -6,6 +6,8 @@ mod common;
 use common::Run;
 use egui::accesskit::{Node, Rect, Role};
 use egui::{Event, Modifiers, PointerButton, pos2};
+use mimamsa::control::headless::Headless;
+use mimamsa::settings::Home;
 use serde_json::{Value, json};
 
 /// Each press in a frame of its own, as in a window.
@@ -94,4 +96,56 @@ fn groups_are_looked_at_and_shown_with_the_mouse() {
     let place = row(&mut run, Role::Row, "Name: Returning customers");
     press(&mut run, place, PointerButton::Primary, 2);
     assert!(run.ask("app_status", json!({}))["dialogs"].to_string().contains("change_group"), "a double-click changes a group");
+}
+
+#[test]
+fn groups_in_the_sidebar_have_a_menu() {
+    let mut run = Run::example();
+    run.ask("open_data", json!({ "data": "Simulated survey" }));
+    let place = row(&mut run, Role::Button, "New customers");
+    press(&mut run, place, PointerButton::Secondary, 1);
+    run.press("Show only these rows");
+    run.wait();
+    assert_eq!(data(&mut run)["shown"], 265);
+    let place = row(&mut run, Role::Button, "Returning customers");
+    press(&mut run, place, PointerButton::Secondary, 1);
+    run.press("Change…");
+    assert!(shows(&mut run, "Returning customers") && run.ask("app_status", json!({}))["dialogs"].to_string().contains("change_group"));
+}
+
+#[test]
+fn the_example_is_opened_as_it_was_left() {
+    let mut run = Run::example();
+    run.ask("delete_groups", json!({ "data": "Simulated survey", "groups": ["New customers"] }));
+    for close in [false, true] {
+        if close {
+            run.ask("close_project", json!({}));
+        }
+        run.long("open_example", json!({}));
+        assert_eq!((&run.project()["name"], data(&mut run)["groups"].as_array().unwrap().len()), (&json!("Example"), 1));
+    }
+    // Somebody's own project may have that name.
+    run.ask("rename_project", json!({ "project": "Example", "new_name": "Mine" }));
+    run.ask("create_project", json!({ "name": "Example" }));
+    run.long("open_example", json!({}));
+    assert_eq!(run.project()["name"], "Example 2");
+}
+
+#[test]
+fn what_is_folded_up_stays_so() {
+    let mut home = Home::passing();
+    home.settings = Some(home.projects.with_file_name("settings.json"));
+    let app = |home: &Home| {
+        let mut run = Run(Headless::for_person(home.clone()));
+        run.long("open_example", json!({}));
+        run
+    };
+    let mut run = app(&home);
+    assert!(shows(&mut run, "New customers"));
+    let place = row(&mut run, Role::Button, "Groups");
+    press(&mut run, place, PointerButton::Primary, 1);
+    assert!(!shows(&mut run, "New customers"));
+    drop(run);
+    assert!(!shows(&mut app(&home), "New customers"), "in the next window, too");
+    assert!(shows(&mut app(&Home::passing()), "New customers"), "but not for others");
 }

@@ -45,7 +45,7 @@ pub use layout::{Col, Flow, Scroll, ScrollOutputExt, SidePanel, col_width, conta
 pub use lists::{IconRow, RowOpts, drop_line, icon_row, list_row, list_row_actions, list_row_note, row, row_sized, row_with};
 pub use names::ReadableNames;
 pub use paint::{turned, turned_origin};
-pub use state::{is_open, load_folds, load_prefs, pref, set_open, set_pref, take_folds, take_prefs};
+pub use state::{is_open, load_folds, set_open, take_folds};
 pub use style::{apply, set_colors, set_theme, theme_preference};
 pub use tokens::{
     ACCENT, CHIP, ERROR, GOOD, MARGIN, ROW, ROW_RADIUS, SEMIBOLD, Status, WARNING, color, control, default_link, diagram, emphasis, error, field_label, good, hint, indicator, ink_on, on_accent,
