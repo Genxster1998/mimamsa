@@ -15,6 +15,8 @@ use crate::tokens::{SEMIBOLD, color, size, space};
 /// The height of a row.
 pub const GRID_ROW: f32 = 22.0;
 const HEAD: f32 = 24.0;
+/// The same where titles have two lines.
+const TALL: f32 = 40.0;
 const BAR: f32 = 11.0;
 const PAD: f32 = space::M - 2.0;
 const NARROWEST: f32 = 32.0;
@@ -126,10 +128,11 @@ impl GridState {
         (self.y / f64::from(GRID_ROW)) as usize
     }
 
-    fn fit(&mut self, ui: &Ui, columns: &[GridColumn]) {
+    fn fit(&mut self, ui: &Ui, columns: &[GridColumn], two_lines: bool) {
         let same = self.titles.len() == columns.len() && self.titles.iter().zip(&self.meant).zip(columns).all(|((title, meant), c)| *title == c.title && *meant == c.width);
         if !same {
-            let usual = |c: &GridColumn, meant: f32| meant.max(title_width(ui, &c.title) + 2.0 * PAD + if c.press.is_empty() { 0.0 } else { size::ICON });
+            let title = |c: &GridColumn| if two_lines { halved_width(ui, &c.title) } else { title_width(ui, &c.title) };
+            let usual = |c: &GridColumn, meant: f32| meant.max(title(c) + 2.0 * PAD + if c.press.is_empty() { 0.0 } else { size::ICON });
             // Columns that are still there keep the width a person gave them.
             let old: std::collections::HashMap<&str, (f32, f32)> = self.titles.iter().map(String::as_str).zip(self.meant.iter().copied().zip(self.widths.iter().copied())).collect();
             let width = |c: &GridColumn| match old.get(c.title.as_str()) {
@@ -164,6 +167,17 @@ impl GridState {
 
 fn title_width(ui: &Ui, title: &str) -> f32 {
     ui.fonts_mut(|f| f.layout_no_wrap(title.into(), FontId::new(size::LABEL, egui::FontFamily::Name(SEMIBOLD.into())), Color32::WHITE).size().x)
+}
+
+/// How much room a title needs in two lines, or in one if it is a single word.
+fn halved_width(ui: &Ui, title: &str) -> f32 {
+    halved(ui, title).map_or_else(|| title_width(ui, title), |(_, width)| width)
+}
+
+/// The space at which two lines need the least room, and how much that is.
+fn halved(ui: &Ui, title: &str) -> Option<(usize, f32)> {
+    let halves = title.match_indices(' ').map(|(at, _)| (at, title_width(ui, &title[..at]).max(title_width(ui, &title[at + 1..])) + 1.0));
+    halves.min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
 /// Rows picked from a list: one, several, or none.
@@ -245,6 +259,8 @@ pub struct Grid<'a> {
     frozen: usize,
     /// The first column only numbers the rows.
     numbered: bool,
+    /// Titles may have two lines.
+    two_lines: bool,
     picked: Option<&'a mut Picked>,
     title_menu: Option<Menu<'a, usize>>,
     cell_menu: Option<Menu<'a, Place>>,
@@ -253,7 +269,7 @@ pub struct Grid<'a> {
 impl<'a> Grid<'a> {
     /// The name says what is in the table, such as "Answers".
     pub fn new(name: &'a str, rows: usize, columns: &'a [GridColumn]) -> Self {
-        Self { name, rows, columns, frozen: 0, numbered: false, picked: None, title_menu: None, cell_menu: None }
+        Self { name, rows, columns, frozen: 0, numbered: false, two_lines: false, picked: None, title_menu: None, cell_menu: None }
     }
 
     /// Keeps the first columns in place.
@@ -265,6 +281,12 @@ impl<'a> Grid<'a> {
     /// The first column numbers the rows. It stays in place, and a press on it selects the whole row.
     pub fn numbered(mut self) -> Self {
         (self.numbered, self.frozen) = (true, 1);
+        self
+    }
+
+    /// Puts long titles into two lines, so that columns aren't much wider than their contents.
+    pub fn two_lines(mut self) -> Self {
+        self.two_lines = true;
         self
     }
 
@@ -294,20 +316,22 @@ impl<'a> Grid<'a> {
         if self.columns.is_empty() || !room.is_positive() {
             return done;
         }
-        state.fit(ui, self.columns);
+        state.fit(ui, self.columns, self.two_lines);
+        let tall = self.two_lines && self.columns.iter().zip(&state.widths).any(|(c, width)| title_width(ui, &c.title) + 2.0 * PAD > *width + 0.5);
+        let top = if tall { TALL } else { HEAD };
         let frozen = self.frozen.min(self.columns.len());
         let (still, all) = (state.starts[frozen], state.starts[self.columns.len()]);
         let height = self.rows as f64 * f64::from(GRID_ROW);
 
         // A bar takes room from the table, which can make the other one necessary.
-        let mut inner = room.size() - vec2(0.0, HEAD);
+        let mut inner = room.size() - vec2(0.0, top);
         let mut bars = [false, false];
         for _ in 0..2 {
             bars = [all > inner.x, height > f64::from(inner.y)];
-            inner = room.size() - vec2(if bars[1] { BAR } else { 0.0 }, HEAD + if bars[0] { BAR } else { 0.0 });
+            inner = room.size() - vec2(if bars[1] { BAR } else { 0.0 }, top + if bars[0] { BAR } else { 0.0 });
         }
-        let body = Rect::from_min_size(room.min + vec2(0.0, HEAD), inner.max(Vec2::ZERO));
-        let head = Rect::from_min_size(room.min, vec2(body.width(), HEAD));
+        let body = Rect::from_min_size(room.min + vec2(0.0, top), inner.max(Vec2::ZERO));
+        let head = Rect::from_min_size(room.min, vec2(body.width(), top));
         let most = (f64::from((all - body.width()).max(0.0)), (height - f64::from(body.height())).max(0.0));
 
         let id = ui.scope_id().with(("grid", self.name));
@@ -566,7 +590,7 @@ impl<'a> Grid<'a> {
             let stays = column < frame.frozen;
             let clip = if stays { head.with_max_x(head.left() + frame.still) } else { head.with_min_x(head.left() + frame.still) };
             let left = head.left() + state.starts[column] - if stays { 0.0 } else { state.x };
-            let rect = Rect::from_min_size(pos2(left, head.top()), vec2(state.widths[column], HEAD));
+            let rect = Rect::from_min_size(pos2(left, head.top()), vec2(state.widths[column], head.height()));
             let painter = ui.painter_at(clip);
             let c = &self.columns[column];
             let id = ui.scope_id().with((self.name, "title", column));
@@ -591,10 +615,25 @@ impl<'a> Grid<'a> {
                 painter.text(rect.right_center() - vec2(PAD - 2.0, 0.0), Align2::RIGHT_CENTER, icon, FontId::proportional(size::SMALL), color::accent_indicator(ui));
             }
             let font = FontId::new(size::LABEL, egui::FontFamily::Name(SEMIBOLD.into()));
-            let mut job = egui::text::LayoutJob::simple_singleline(c.title.clone(), font, ink);
-            job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 2.0 * PAD - arrow).max(1.0));
+            let most = (rect.width() - 2.0 * PAD - arrow).max(1.0);
+            let mut text = c.title.clone();
+            if head.height() > HEAD
+                && title_width(ui, &text) > most
+                && let Some((at, _)) = halved(ui, &text)
+            {
+                text.replace_range(at..=at, "\n");
+            }
+            let two = text.contains('\n');
+            let mut job = egui::text::LayoutJob::simple_singleline(text, font, ink);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(most);
+            if two {
+                job.break_on_newline = true;
+                job.wrap.max_rows = 2;
+                job.wrap.break_anywhere = false;
+            }
+            job.halign = if c.right { egui::Align::RIGHT } else { egui::Align::LEFT };
             let galley = ui.fonts_mut(|f| f.layout_job(job));
-            let x = if c.right { rect.right() - PAD - arrow - galley.size().x } else { rect.left() + PAD };
+            let x = if c.right { rect.right() - PAD - arrow } else { rect.left() + PAD };
             painter.galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, ink);
             painter.vline(rect.right() - 0.5, rect.y_range().shrink(space::S + 1.0), Stroke::new(1.0, color::border_default(ui)));
             let r = if c.about.is_empty() { r } else { r.on_hover_text(&c.about) };
@@ -617,7 +656,8 @@ impl<'a> Grid<'a> {
                 state.widen(column, pointer.x - rect.left());
             } else if handle.double_clicked() {
                 // As wide as what is in view needs.
-                let mut widest = title_width(ui, &self.columns[column].title) + arrow;
+                let title = &self.columns[column].title;
+                let mut widest = if self.two_lines { halved_width(ui, title) } else { title_width(ui, title) } + arrow;
                 let mut now = Cell::default();
                 for row in shown.clone() {
                     now.text.clear();
@@ -627,7 +667,7 @@ impl<'a> Grid<'a> {
                 state.widen(column, widest + 2.0 * PAD + 1.0);
             }
             if state.starts.is_empty() {
-                state.fit(ui, self.columns);
+                state.fit(ui, self.columns, self.two_lines);
                 ui.ctx().request_repaint();
             }
         }

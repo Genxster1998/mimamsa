@@ -22,16 +22,24 @@ the backup, and its minutes cost money: start `Mac app` only when it's needed.
   No interface code. Missing answers stay in a column and `Answers` hides them.
 - `crates/model`: path models. Changing, checking, arranging and drawing them, as
   shapes that the canvas and the exported images share. No interface code.
+- `crates/stats`: PLS-SEM and bootstrapping. `plan.rs` turns a model into what has
+  to be worked out, `sample.rs` goes through the rows, `pls.rs` estimates,
+  `fit.rs` is model fit, `bootstrap.rs` the samples. No interface code.
+- `crates/report`: results as sections of tables and charts, with SmartPLS's
+  limits for colours (`Rule`). The app, Excel and HTML all show these.
 - `crates/app`: the app. `command.rs` and `commands/` are what it can do,
   `app.rs` its state, `project.rs` projects on disk and undo, `tabs.rs` what is
   open, `board.rs` how an open model is shown, `image.rs` models as image files,
+  `results.rs` calculating and which results are open,
   `jobs.rs` work in the background, `window.rs` its window, `control/` how AI
   uses it.
 - `crates/app/src/view/`: the screens. `mod.rs` arranges them, `actions.rs` lists
   the buttons of the toolbar and search, `dialogs/` are the pop-ups. `canvas.rs`
-  is the model's canvas, and `moves.rs` its geometry, tested on its own.
+  is the model's canvas, `moves.rs` its geometry, tested on its own, and
+  `results.rs` the pages of results.
 - `examples/`: a simulated survey whose right results are known, to check with.
-- `scripts/test-*` make the files and right results the tests in `crates/data` use.
+- `scripts/test-*` make the files and right results that tests compare with.
+  `test-pls` needs R with seminr and cSEM. R may run on the Mac.
 - `refs/` (git-ignored): Mapache, GridCraft and the SmartPLS docs, to read.
 
 ## AI can do everything a person can
@@ -51,6 +59,8 @@ the backup, and its minutes cost money: start `Mac app` only when it's needed.
   window's own thread. Results must not depend on the number of threads.
 - Data files are written once and never changed; `project.json` says which are
   used. The person's own files are only read.
+- Results keep the model and settings they were made with. Calculating again adds
+  new ones, and isn't a step that undo takes back.
 - `RUST_LOG=mimamsa=trace` shows how long each frame took.
 
 ## Interface

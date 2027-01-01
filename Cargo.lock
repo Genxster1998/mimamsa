@@ -2581,7 +2581,10 @@ dependencies = [
  "mimalloc",
  "mimamsa-data",
  "mimamsa-model",
+ "mimamsa-report",
+ "mimamsa-stats",
  "mimamsa-ui",
+ "png 0.18.1",
  "pollster 0.4.0",
  "resvg",
  "rfd",
@@ -2622,6 +2625,33 @@ name = "mimamsa-model"
 version = "0.1.0"
 dependencies = [
  "mimamsa-data",
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "mimamsa-report"
+version = "0.1.0"
+dependencies = [
+ "calamine",
+ "mimamsa-data",
+ "mimamsa-model",
+ "mimamsa-stats",
+ "rust_xlsxwriter",
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "mimamsa-stats"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "mimamsa-data",
+ "mimamsa-model",
+ "rayon",
  "schemars",
  "serde",
  "serde_json",
@@ -3841,6 +3871,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "rust_xlsxwriter"
+version = "0.108.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5515619650bb405e2681bfbfc2cce8d666da63402e81c0beb35abbf6ae1f33de"
+dependencies = [
+ "zip",
 ]
 
 [[package]]

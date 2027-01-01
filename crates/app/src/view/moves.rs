@@ -6,7 +6,7 @@ use mimamsa_model::{Covariance, Ends, Model, Moderation, One, Parts, Place, Plac
 use serde_json::{Value, json};
 
 /// What the window shows of the canvas.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct View {
     pub room: egui::Rect,
     /// What is in the middle of it.
@@ -36,6 +36,11 @@ impl View {
         let kept = self.at(around);
         let new = Self { zoom, ..self };
         Self { centre: new.centre + kept - new.at(around), ..new }
+    }
+
+    /// Moved as far as the pointer went.
+    pub fn panned(self, by: egui::Vec2) -> Self {
+        Self { centre: self.centre - Point::new(by.x, by.y) * (1.0 / self.zoom), ..self }
     }
 
     /// All of this, but nothing larger than it usually is.

@@ -1,0 +1,23 @@
+[package]
+name = "mimamsa-stats"
+description = "Mimamsa's statistics: PLS-SEM and its bootstrap. No interface code, so that each method can be tested on its own"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+libm.workspace = true
+mimamsa-data.workspace = true
+mimamsa-model.workspace = true
+rayon.workspace = true
+schemars.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

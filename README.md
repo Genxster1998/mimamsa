@@ -4,9 +4,9 @@ A free, native desktop app for statistics in social science. It starts with
 what SmartPLS does, PLS-SEM and CB-SEM, and then grows to cover methods from
 SPSS and Stata.
 
-It is written in Rust with [egui](https://github.com/emilk/egui). **It is at
-its start:** it prepares data and draws models, but it can't calculate them
-yet. [docs/plan.md](docs/plan.md) says what comes next.
+It is written in Rust with [egui](https://github.com/emilk/egui). **It is young:**
+it prepares data, draws models and calculates PLS-SEM, but not CB-SEM yet.
+[docs/plan.md](docs/plan.md) says what comes next.
 
 ## What it can do now
 
@@ -23,7 +23,14 @@ yet. [docs/plan.md](docs/plan.md) says what comes next.
   constructs, and add moderators and quadratic effects. Constructs can be
   reflective or formative. The app lists what is still missing, and arranges the
   model tidily.
-- **Export models** as PNG, SVG or PDF.
+- **Calculate PLS-SEM:** PLS and consistent PLS, with path, factor or PCA
+  weighting. It gives direct, indirect and total effects, simple slopes,
+  reliability, AVE, HTMT, Fornell-Larcker, VIF, R², f² and model fit, in
+  SmartPLS's colours.
+- **Bootstrap it:** percentile, bias-corrected or studentized intervals. 10,000
+  samples of a survey of 500 take well under a second.
+- **Export models** as PNG, SVG or PDF, and **results** as Excel or HTML.
+- **Use the scores:** add the constructs' scores to your data as new variables.
 
 **Open the example** on the start screen is a good first try. Projects are
 folders in `Mimamsa` in your home folder; Settings can change that. Your own
@@ -48,6 +55,14 @@ a window you opened, turn on **Let AI use windows I open** in Settings.
 | `mimamsa mcp` | lets an AI app use Mimamsa, in a window you can watch |
 | `mimamsa mcp --no-window` | the same, without any window |
 | `mimamsa commands` | lists everything AI can have it do, as JSON |
+
+## Are the numbers right?
+
+The tests compare them with R: estimates with
+[seminr](https://github.com/sem-in-r/seminr), model fit with
+[cSEM](https://github.com/FloSchuberth/cSEM). They agree to 6 decimals or more.
+Bootstrapping draws by chance, so its standard errors and intervals agree within
+what chance allows. The same seed always gives the same results.
 
 ## Build it
 

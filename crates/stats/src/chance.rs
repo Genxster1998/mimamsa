@@ -1,0 +1,189 @@
+//! Probabilities, and the random numbers that bootstrap samples are drawn with.
+
+/// How likely a normally distributed number is at most this large.
+pub fn normal(x: f64) -> f64 {
+    0.5 * libm::erfc(-x / std::f64::consts::SQRT_2)
+}
+
+/// Below which number this part of all normally distributed ones is.
+pub fn normal_quantile(p: f64) -> f64 {
+    if !(0.0..=1.0).contains(&p) {
+        return f64::NAN;
+    }
+    if p == 0.0 || p == 1.0 {
+        return if p == 0.0 { f64::NEG_INFINITY } else { f64::INFINITY };
+    }
+    // Acklam's approximation, and two steps that make it exact.
+    let tail = |q: f64| {
+        let q = (-2.0 * q.ln()).sqrt();
+        ((((-7.784894002430293e-3 * q - 3.223964580411365e-1) * q - 2.400758277161838) * q - 2.549732539343734) * q + 4.374664141464968) * q + 2.938163982698783
+    };
+    let under = |q: f64| {
+        let q = (-2.0 * q.ln()).sqrt();
+        (((7.784695709041462e-3 * q + 3.224671290700398e-1) * q + 2.445134137142996) * q + 3.754408661907416) * q + 1.0
+    };
+    let mut x = if p < 0.02425 {
+        tail(p) / under(p)
+    } else if p > 1.0 - 0.02425 {
+        -tail(1.0 - p) / under(1.0 - p)
+    } else {
+        let q = p - 0.5;
+        let r = q * q;
+        (((((-3.969683028665376e1 * r + 2.209460984245205e2) * r - 2.759285104469687e2) * r + 1.38357751867269e2) * r - 3.066479806614716e1) * r + 2.506628277459239) * q
+            / (((((-5.447609879822406e1 * r + 1.615858368580409e2) * r - 1.556989798598866e2) * r + 6.680131188771972e1) * r - 1.328068155288572e1) * r + 1.0)
+    };
+    for _ in 0..2 {
+        let density = (-0.5 * x * x).exp() / (2.0 * std::f64::consts::PI).sqrt();
+        if density > 0.0 {
+            let u = (normal(x) - p) / density;
+            x -= u / (1.0 + 0.5 * x * u);
+        }
+    }
+    x
+}
+
+/// The part of a beta distribution below `x`.
+fn beta(a: f64, b: f64, x: f64) -> f64 {
+    if x <= 0.0 || x >= 1.0 {
+        return if x <= 0.0 { 0.0 } else { 1.0 };
+    }
+    if x > (a + 1.0) / (a + b + 2.0) {
+        return 1.0 - beta(b, a, 1.0 - x);
+    }
+    let front = (libm::lgamma(a + b) - libm::lgamma(a) - libm::lgamma(b) + a * x.ln() + b * (-x).ln_1p()).exp() / a;
+    // A continued fraction, worked out from its front (Lentz).
+    let never = |v: f64| if v.abs() < 1e-300 { 1e-300 } else { v };
+    let mut c = 1.0;
+    let mut d = 1.0 / never(1.0 - (a + b) * x / (a + 1.0));
+    let mut f = d;
+    for m in 1..500 {
+        let m = f64::from(m);
+        for over in [m * (b - m) * x / ((a + 2.0 * m - 1.0) * (a + 2.0 * m)), -(a + m) * (a + b + m) * x / ((a + 2.0 * m) * (a + 2.0 * m + 1.0))] {
+            d = 1.0 / never(1.0 + over * d);
+            c = never(1.0 + over / c);
+            f *= c * d;
+        }
+        if (c * d - 1.0).abs() < 1e-15 {
+            break;
+        }
+    }
+    front * f
+}
+
+/// How likely a t value is at least this far from zero, in either direction,
+/// if there is no effect.
+pub fn t_both(t: f64, freedom: f64) -> f64 {
+    if t.is_nan() { f64::NAN } else { beta(freedom * 0.5, 0.5, freedom / (freedom + t * t)) }
+}
+
+/// Below which t value this part of all is, if there is no effect.
+pub fn t_quantile(p: f64, freedom: f64) -> f64 {
+    if p < 0.5 {
+        return -t_quantile(1.0 - p, freedom);
+    }
+    let above = 2.0 * (1.0 - p);
+    let (mut low, mut high) = (0.0, 2.0);
+    while t_both(high, freedom) > above && high < 1e12 {
+        high *= 2.0;
+    }
+    for _ in 0..200 {
+        let middle = 0.5 * (low + high);
+        if middle <= low || middle >= high {
+            break;
+        }
+        if t_both(middle, freedom) > above { low = middle } else { high = middle }
+    }
+    0.5 * (low + high)
+}
+
+/// Random numbers that are the same for the same seed, in every version of the
+/// app and on every computer (xoshiro256++, by Blackman and Vigna).
+pub struct Random([u64; 4]);
+
+impl Random {
+    /// Every stream of a seed has numbers of its own, so that samples can be
+    /// drawn at the same time and in any order.
+    pub fn new(seed: u64, stream: u64) -> Self {
+        let mut state = seed ^ stream.wrapping_mul(0x9e37_79b9_7f4a_7c15).rotate_left(17);
+        let mut next = || {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let z = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        };
+        Self(std::array::from_fn(|_| next()))
+    }
+
+    fn next(&mut self) -> u64 {
+        let s = &mut self.0;
+        let out = s[0].wrapping_add(s[3]).rotate_left(23).wrapping_add(s[0]);
+        let t = s[1] << 17;
+        s[2] ^= s[0];
+        s[3] ^= s[1];
+        s[1] ^= s[2];
+        s[0] ^= s[3];
+        s[2] ^= t;
+        s[3] = s[3].rotate_left(45);
+        out
+    }
+
+    /// Draws as many rows as there are, each as likely as any other every
+    /// time, and says how often each of them came.
+    pub fn draw(&mut self, rows: usize, counts: &mut Vec<u8>) {
+        counts.clear();
+        counts.resize(rows, 0);
+        let all = rows as u64;
+        // Two rows out of every number.
+        for _ in 0..rows / 2 {
+            let n = self.next();
+            for half in [n & 0xffff_ffff, n >> 32] {
+                let c = &mut counts[((half * all) >> 32) as usize];
+                *c = c.saturating_add(1);
+            }
+        }
+        if rows % 2 == 1 {
+            counts[(((self.next() >> 32) * all) >> 32) as usize] += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn near(a: f64, b: f64) {
+        assert!((a - b).abs() < 1e-10 * b.abs().max(1.0), "{a} isn't {b}");
+    }
+
+    #[test]
+    fn probabilities_are_those_of_r() {
+        near(normal(1.96), 0.9750021048517795);
+        near(normal(-5.0), 2.866515718791939e-7);
+        near(normal_quantile(0.975), 1.959963984540054);
+        near(normal_quantile(0.001), -3.090232306167813);
+        near(normal_quantile(0.5), 0.0);
+        near(t_both(2.5, 10.0), 0.03144684423660878);
+        near(t_both(-1.2, 499.0), 0.2307087493730744);
+        near(t_both(0.0, 7.0), 1.0);
+        near(t_quantile(0.975, 9999.0), 1.960201263621357);
+        near(t_quantile(0.05, 4.0), -2.13184678632665);
+    }
+
+    #[test]
+    fn draws_are_fair_and_can_be_repeated() {
+        let (mut counts, mut again) = (Vec::new(), Vec::new());
+        Random::new(7, 3).draw(1001, &mut counts);
+        Random::new(7, 3).draw(1001, &mut again);
+        assert_eq!(counts, again);
+        assert_eq!(counts.iter().map(|c| usize::from(*c)).sum::<usize>(), 1001);
+        Random::new(7, 4).draw(1001, &mut again);
+        assert_ne!(counts, again);
+        // Every row comes as often as the others, in the long run.
+        let mut all = [0usize; 10];
+        for stream in 0..20_000 {
+            Random::new(1, stream).draw(10, &mut counts);
+            all.iter_mut().zip(&counts).for_each(|(a, c)| *a += usize::from(*c));
+        }
+        assert!(all.iter().all(|n| n.abs_diff(20_000) < 600), "{all:?}");
+    }
+}

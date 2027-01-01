@@ -1,0 +1,549 @@
+//! Commands that calculate models, and for what comes of it.
+
+use mimamsa_model::Model;
+use mimamsa_report::{Cell, Chosen, Report, Row, excel, html};
+use mimamsa_stats::{Bootstrap, Pls};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::projects::project_status;
+use super::variables::VariableList;
+use super::{file, given, status};
+use crate::app::{App, Front};
+use crate::board::ZOOM;
+use crate::command::{Command, Effect};
+use crate::image::{self, Image, Painter};
+use crate::jobs::Later;
+use crate::project::Calculation;
+use crate::results::{CHARTS, DECIMALS, MODEL};
+use crate::tabs::Which;
+
+pub(super) fn list() -> Vec<Command> {
+    vec![
+        Command::long(
+            "estimate_pls",
+            "Calculate PLS-SEM",
+            Effect::Changes,
+            "Estimates a PLS-SEM model: path coefficients, indirect and total effects, loadings, weights, R², f², reliability, validity, collinearity and model fit. Keeps the results in the project and opens them; `read_results` gives the numbers. Whether an effect is significant is what `bootstrap_pls` tells.",
+            |app, a: EstimatePls| {
+                let model = app.to_calculate(&a.model)?;
+                app.calculate(model, a.name, Calculation { pls: a.pls, which: a.which, ..Calculation::default() }, results_status)
+            },
+        ),
+        Command::long(
+            "bootstrap_pls",
+            "Calculate bootstrapping",
+            Effect::Changes,
+            "Tests the results of a PLS-SEM model: estimates it again with many samples drawn from its rows, which gives standard errors, t and p values, and confidence intervals. Also the test for mediation (indirect effects) and moderation. With `complete`, also for the quality criteria and the model fit. Keeps the results in the project and opens them; `read_results` gives the numbers.",
+            |app, a: BootstrapPls| {
+                let model = app.to_calculate(&a.model)?;
+                app.calculate(model, a.name, Calculation { pls: a.pls, bootstrap: Some(a.bootstrap), which: a.which, ..Calculation::default() }, results_status)
+            },
+        ),
+        Command::new(
+            "read_results",
+            "Read results",
+            Effect::Reads,
+            "Gives the tables of results, section by section, with how to read them. Says which sections there are. Works for any results in the project, also while they aren't open.",
+            read,
+        ),
+        Command::new(
+            "open_results",
+            "Open results",
+            Effect::Changes,
+            "Brings results to the front of the window, and turns to a section of them if you name one. `Model` shows the model with its numbers.",
+            |app, a: OpenResults| {
+                let id = app.chosen_result(&a.results)?;
+                let report = app.report_of(id)?;
+                let wanted = match a.section.as_deref().map(str::trim) {
+                    None if a.page.is_none() => None,
+                    None => Some(app.binder_for(id)?.section),
+                    Some(title) if title.eq_ignore_ascii_case(MODEL) => Some(None),
+                    Some(title) => {
+                        let found = report.section(title)?;
+                        Some(report.sections.iter().position(|s| s.title == found.title))
+                    }
+                };
+                let page = match (&a.page, wanted.flatten().and_then(|s| report.sections.get(s))) {
+                    (None, _) => 0,
+                    (Some(_), None) => return Err("The model has no pages. Name a section, too.".into()),
+                    (Some(page), Some(section)) => {
+                        let names = section.tables.iter().map(|t| t.title.as_str()).chain((!section.charts.is_empty()).then_some(CHARTS));
+                        let names: Vec<&str> = names.collect();
+                        names.iter().position(|n| n.eq_ignore_ascii_case(page.trim())).ok_or_else(|| format!("{} has no page called {page}. It has: {}.", section.title, names.join(", ")))?
+                    }
+                };
+                app.show_result(id)?;
+                if let Some(section) = wanted {
+                    app.binder_for(id)?.turn(section, page);
+                }
+                results_status(app, id)
+            },
+        ),
+        Command::new("close_results", "Close results", Effect::Changes, "Closes the tab of results. They stay in the project.", |app, a: OneResults| {
+            let id = app.chosen_result(&a.results)?;
+            app.close_tab(Front::Results(id));
+            project_status(app)
+        }),
+        Command::new("rename_results", "Rename results", Effect::Changes, "Gives results another name, such as one that says what was tried.", |app, a: RenameResults| {
+            let id = app.chosen_result(&a.results)?;
+            let old = app.result(id)?.name.clone();
+            app.project_mut()?.change(format!("Rename {old}"), |d| {
+                if mimamsa_data::tidy(&a.new_name) != old {
+                    if mimamsa_data::tidy(&a.new_name).is_empty() {
+                        return Err("Give the results a name.".into());
+                    }
+                    let name = d.new_result_name(Some(&a.new_name), "")?;
+                    d.results.iter_mut().filter(|r| r.id == id).for_each(|r| r.name.clone_from(&name));
+                }
+                Ok(())
+            })?;
+            results_status(app, id)
+        }),
+        Command::new("delete_results", "Delete results", Effect::Loses, "Removes results from the project. `undo` brings them back as long as the project stays open.", |app, a: DeleteResults| {
+            if a.results.is_empty() {
+                return Err("Say which results to delete.".into());
+            }
+            let ids = a.results.iter().map(|name| app.chosen_result(&Some(name.clone()))).collect::<Result<Vec<_>, _>>()?;
+            app.project_mut()?.change(format!("Delete {}", mimamsa_data::listed(&a.results)), |d| {
+                d.results.retain(|r| !ids.contains(&r.id));
+                Ok(())
+            })?;
+            ids.into_iter().for_each(|id| app.close_tab(Front::Results(id)));
+            project_status(app)
+        }),
+        Command::new(
+            "choose_numbers",
+            "Choose the numbers on the model",
+            Effect::Changes,
+            "Chooses which results are written on the model of open results: one kind inside the constructs, one on the paths and one beside the indicators. The answer says what there is to choose from. What is left out stays as it is.",
+            choose,
+        ),
+        Command::new(
+            "zoom_results",
+            "Zoom the model with its numbers",
+            Effect::Changes,
+            "Shows the model of results larger or smaller in the window. Without a size, all of it is brought into view.",
+            |app, a: Zoom| {
+                let id = app.chosen_result(&a.results)?;
+                let binder = app.binder_for(id)?;
+                binder.fit = a.percent.is_none();
+                if let Some(percent) = a.percent {
+                    binder.zoom = (percent / 100.0).clamp(*ZOOM.start(), *ZOOM.end());
+                }
+                results_status(app, id)
+            },
+        ),
+        Command::new(
+            "set_decimals",
+            "Set the decimals",
+            Effect::Changes,
+            "Chooses how many decimals the window and exported files show results with. They are always calculated and kept in full.",
+            |app, a: SetDecimals| {
+                app.settings.decimals = a.decimals.min(DECIMALS);
+                app.save_settings()?;
+                status(app)
+            },
+        ),
+        Command::long(
+            "export_results",
+            "Export results",
+            Effect::Changes,
+            "Writes results to a file. The file's ending says what kind: .xlsx gives an Excel workbook with a sheet for each section, .html a report to read, print and send, and .png, .svg or .pdf the picture of the model with its numbers.",
+            export,
+        ),
+        Command::long(
+            "add_scores_to_data",
+            "Add scores to the data",
+            Effect::Changes,
+            "Adds the scores of the constructs to the data that results are of, as new variables named after the constructs. To go on working with them, such as in other models.",
+            |app, a: OneResults| {
+                let id = app.chosen_result(&a.results)?;
+                app.add_scores(id, |variables| VariableList { variables })
+            },
+        ),
+    ]
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct EstimatePls {
+    /// The model. The one in front, if left out, or the one that the results in front are of.
+    #[serde(default)]
+    model: Option<String>,
+    /// What to call the results. The model and the method, if left out.
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(flatten)]
+    which: Which,
+    #[serde(flatten)]
+    pls: Pls,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct BootstrapPls {
+    /// The model. The one in front, if left out, or the one that the results in front are of.
+    #[serde(default)]
+    model: Option<String>,
+    /// What to call the results. The model and the method, if left out.
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(flatten)]
+    which: Which,
+    #[serde(flatten)]
+    bootstrap: Bootstrap,
+    #[serde(flatten)]
+    pls: Pls,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct OneResults {
+    /// The name of the results. Those in front, if left out.
+    #[serde(default)]
+    results: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct OpenResults {
+    /// The name of the results. Those in front, if left out.
+    #[serde(default)]
+    results: Option<String>,
+    /// The title of a section, such as `R-square`, or `Model`.
+    #[serde(default)]
+    section: Option<String>,
+    /// The title of one of the section's tables, or `Charts`. The first table, if left out.
+    #[serde(default)]
+    page: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct RenameResults {
+    /// The name they have. Those in front, if left out.
+    #[serde(default)]
+    results: Option<String>,
+    /// The name they get.
+    new_name: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct DeleteResults {
+    /// The names of the results.
+    results: Vec<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct Zoom {
+    /// The name of the results. Those in front, if left out.
+    #[serde(default)]
+    results: Option<String>,
+    /// How large things are, in percent of their usual size, from 10 to 400.
+    #[serde(default)]
+    percent: Option<f32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SetDecimals {
+    /// How many.
+    #[schemars(range(min = 0, max = 8))]
+    decimals: u8,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ReadResults {
+    /// The name of the results. Those in front, if left out.
+    #[serde(default)]
+    results: Option<String>,
+    /// The titles of the sections to read, such as `Path coefficients`. If left out, the path coefficients, R-square, and reliability and validity.
+    #[serde(default)]
+    sections: Vec<String>,
+    /// How many decimals the numbers have. 4, if left out.
+    #[serde(default)]
+    decimals: Option<u8>,
+}
+
+/// The sections that are read if nobody says which.
+const MAIN: [&str; 3] = ["Path coefficients", "R-square", "Reliability and validity"];
+
+/// Results in the list of a project's contents.
+#[derive(Serialize, JsonSchema)]
+pub(super) struct ResultsListed {
+    pub name: String,
+    /// Such as `Bootstrapping`.
+    pub method: String,
+    /// The model they are of, if it is still there.
+    pub model: Option<String>,
+    /// When they were calculated.
+    pub made: String,
+}
+
+pub(super) fn results_listed(app: &App) -> Vec<ResultsListed> {
+    let Some(document) = app.project.as_ref().map(|p| &p.document) else { return Vec::new() };
+    let one =
+        |r: &crate::project::ResultSet| ResultsListed { name: r.name.clone(), method: r.method.clone(), model: document.model(r.model).map(|m| m.name.clone()), made: crate::when::exact(r.when()) };
+    document.results.iter().map(one).collect()
+}
+
+/// What there is to know about results, except their numbers.
+#[derive(Serialize, JsonSchema)]
+pub(super) struct ResultsStatus {
+    name: String,
+    method: String,
+    /// The names of the model and the data at that time.
+    model: String,
+    data: String,
+    /// The group or the filter, unless all rows were used.
+    rows: Option<String>,
+    made: String,
+    /// What to know before using them. Tell the person about it.
+    notes: Vec<String>,
+    /// The model was changed since, or deleted. The results are of the model as it was.
+    model_changed: bool,
+    /// What can be read with `read_results` and shown with `open_results`.
+    sections: Vec<SectionListed>,
+    /// What the window shows, if they are open.
+    shown: Option<Turned>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct SectionListed {
+    title: String,
+    tables: Vec<String>,
+    /// How many charts it has.
+    charts: usize,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Turned {
+    section: String,
+    /// The table of it, or `Charts`.
+    page: Option<String>,
+    /// What is written on the model. `choose_numbers` changes it.
+    numbers: [Written; 3],
+}
+
+/// One kind of results on a model.
+#[derive(Serialize, JsonSchema)]
+struct Written {
+    /// Where they stand: `constructs`, `paths` or `indicators`.
+    on: &'static str,
+    shown: Option<String>,
+    choices: Vec<String>,
+}
+
+fn written(report: &Report, chosen: Chosen) -> [Written; 3] {
+    let m = &report.marks;
+    [("constructs", &m.constructs, chosen.constructs), ("paths", &m.paths, chosen.paths), ("indicators", &m.indicators, chosen.indicators)].map(|(on, marks, at)| Written {
+        on,
+        shown: at.and_then(|at| marks.get(at)).map(|m| m.name.clone()),
+        choices: marks.iter().map(|m| m.name.clone()).collect(),
+    })
+}
+
+impl App {
+    /// Whether the model of results isn't any more as it was then.
+    pub(crate) fn has_changed(&self, model: u64, then: &Model) -> bool {
+        self.model(model).map_or(true, |now| !now.model.calculates_as(then))
+    }
+}
+
+pub(super) fn results_status(app: &mut App, id: u64) -> Result<ResultsStatus, String> {
+    let report = app.report_of(id)?;
+    let set = app.result(id)?;
+    let binder = app.binders.iter().find(|s| s.result == id);
+    let shown = binder.map(|s| {
+        let section = s.section.and_then(|at| report.sections.get(at));
+        Turned { section: section.map_or(MODEL, |s| &s.title).into(), page: section.map(|of| of.tables.get(s.page).map_or(CHARTS, |t| &t.title).into()), numbers: written(&report, s.chosen) }
+    });
+    let listed = |s: &mimamsa_report::Section| SectionListed { title: s.title.clone(), tables: s.tables.iter().map(|t| t.title.clone()).collect(), charts: s.charts.len() };
+    Ok(ResultsStatus {
+        name: set.name.clone(),
+        method: set.method.clone(),
+        model: report.model_name.clone(),
+        data: report.data_name.clone(),
+        rows: set.how.rows(),
+        made: crate::when::exact(set.when()),
+        notes: report.notes.clone(),
+        model_changed: app.has_changed(set.model, &report.model),
+        sections: report.sections.iter().map(listed).collect(),
+        shown,
+    })
+}
+
+/// Results with their numbers.
+#[derive(Serialize, JsonSchema)]
+struct ResultsRead {
+    name: String,
+    method: String,
+    /// What to know before using them. Tell the person about it.
+    notes: Vec<String>,
+    sections: Vec<SectionRead>,
+    /// The titles of the sections that weren't asked for.
+    others: Vec<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct SectionRead {
+    title: String,
+    /// What it says, and how to read it.
+    about: String,
+    tables: Vec<TableRead>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct TableRead {
+    title: String,
+    /// What the rows are.
+    of: String,
+    columns: Vec<String>,
+    /// What counts as good and bad in it, if that is colored.
+    limits: Option<String>,
+    /// A name and a cell for each column. A cell is null where there is nothing to say.
+    rows: Vec<Row>,
+}
+
+fn read(app: &mut App, a: ReadResults) -> Result<ResultsRead, String> {
+    let id = app.chosen_result(&a.results)?;
+    let report = app.report_of(id)?;
+    let sections = if a.sections.is_empty() { MAIN.iter().filter_map(|t| report.section(t).ok()).collect() } else { a.sections.iter().map(|t| report.section(t)).collect::<Result<Vec<_>, _>>()? };
+    let full = 10f64.powi(i32::from(a.decimals.unwrap_or(4).min(12)));
+    let rounded = |cell: &Option<Cell>| match cell {
+        Some(Cell::Number(v)) => Some(Cell::Number((v * full).round() / full + 0.0)),
+        other => other.clone(),
+    };
+    let set = app.result(id)?;
+    Ok(ResultsRead {
+        name: set.name.clone(),
+        method: set.method.clone(),
+        notes: report.notes.clone(),
+        others: report.sections.iter().filter(|s| !sections.iter().any(|w| w.title == s.title)).map(|s| s.title.clone()).collect(),
+        sections: sections
+            .into_iter()
+            .map(|s| SectionRead {
+                title: s.title.clone(),
+                about: s.about.clone(),
+                tables: s
+                    .tables
+                    .iter()
+                    .map(|t| TableRead {
+                        title: t.title.clone(),
+                        of: t.of.clone(),
+                        columns: t.columns.iter().map(|c| c.title.clone()).collect(),
+                        limits: t.colours(),
+                        rows: t.rows.iter().map(|r| Row { name: r.name.clone(), cells: r.cells.iter().map(rounded).collect() }).collect(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    })
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ChooseNumbers {
+    /// The name of the results. Those in front, if left out.
+    #[serde(default)]
+    results: Option<String>,
+    /// What stands in the constructs, such as `R-square`. `null` for nothing.
+    #[serde(default, deserialize_with = "given")]
+    constructs: Option<Option<String>>,
+    /// What stands on the paths, such as `f-square`. `null` for nothing.
+    #[serde(default, deserialize_with = "given")]
+    paths: Option<Option<String>>,
+    /// What stands beside the indicators, such as `Outer weights`. `null` for nothing.
+    #[serde(default, deserialize_with = "given")]
+    indicators: Option<Option<String>>,
+}
+
+fn choose(app: &mut App, a: ChooseNumbers) -> Result<ResultsStatus, String> {
+    let id = app.chosen_result(&a.results)?;
+    let report = app.report_of(id)?;
+    let mut chosen = app.binder_for(id)?.chosen;
+    for (asked, marks, at) in
+        [(a.constructs, &report.marks.constructs, &mut chosen.constructs), (a.paths, &report.marks.paths, &mut chosen.paths), (a.indicators, &report.marks.indicators, &mut chosen.indicators)]
+    {
+        match asked {
+            None => {}
+            Some(None) => *at = None,
+            Some(Some(name)) => {
+                let found = marks.iter().position(|m| m.name.eq_ignore_ascii_case(name.trim()));
+                let all = || marks.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", ");
+                *at = Some(found.ok_or_else(|| format!("{name} can't be written there. There is: {}.", all()))?);
+            }
+        }
+    }
+    app.binder_for(id)?.chosen = chosen;
+    results_status(app, id)
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ExportResults {
+    /// The name of the results. Those in front, if left out.
+    #[serde(default)]
+    results: Option<String>,
+    /// The whole path of the file, such as `~/Documents/results.xlsx`.
+    path: String,
+    /// Writes over a file that is there already.
+    #[serde(default)]
+    replace: bool,
+}
+
+/// What a file of results is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Export {
+    Excel,
+    Html,
+    Picture(Image),
+}
+
+impl Export {
+    pub const ALL: [(Self, &'static str); 5] =
+        [(Self::Excel, "xlsx"), (Self::Html, "html"), (Self::Picture(Image::Png), "png"), (Self::Picture(Image::Svg), "svg"), (Self::Picture(Image::Pdf), "pdf")];
+
+    pub fn of(path: &std::path::Path) -> Result<Self, String> {
+        let ending = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        Self::ALL.into_iter().find(|(_, e)| *e == ending).map(|(kind, _)| kind).ok_or_else(|| "The file's name has to end in .xlsx, .html, .png, .svg or .pdf.".into())
+    }
+}
+
+#[derive(Serialize, JsonSchema)]
+struct ResultsExported {
+    /// The file that was written.
+    path: String,
+}
+
+fn export(app: &mut App, a: ExportResults) -> Result<Later<ResultsExported>, String> {
+    let id = app.chosen_result(&a.results)?;
+    let report = app.report_of(id)?;
+    let path = file(&a.path)?;
+    let kind = Export::of(&path)?;
+    if path.is_dir() {
+        return Err(format!("{} is a folder. Add a name for the file.", path.display()));
+    }
+    if path.exists() && !a.replace {
+        return Err(format!("There is already a file {}. Choose another name, or have it replaced.", path.display()));
+    }
+    let chosen = app.binders.iter().find(|s| s.result == id).map_or(Chosen::FIRST, |s| s.chosen);
+    let digits = usize::from(app.settings.decimals);
+    let made = crate::when::exact(app.result(id)?.when());
+    let made = format!("Calculated with Mimamsa {} on {}", env!("CARGO_PKG_VERSION"), made.split('T').next().unwrap_or_default());
+    let title = format!("Exporting {}", path.file_name().unwrap_or_default().to_string_lossy());
+    let work = move |progress: &mimamsa_data::Progress| {
+        let bytes = match kind {
+            Export::Html => html(&report, chosen, digits, &made, CITE).into_bytes(),
+            Export::Excel => {
+                // Names may have letters that only the computer's fonts have.
+                let names: String = report.model.constructs.iter().flat_map(|c| c.indicators.iter().map(|i| &i.name).chain([&c.name])).cloned().collect();
+                let painter = Painter::new(&names);
+                excel(&report, chosen, digits, &made, &|svg, scale| {
+                    progress.check()?;
+                    painter.png(svg, scale).map(|(png, _)| png)
+                })?
+            }
+            Export::Picture(kind) => image::draw((report.picture(chosen, digits), report.model.bounds().grown(16.0).size()), kind, image::PRINT)?.0,
+        };
+        std::fs::write(&path, bytes).map_err(|e| format!("{} couldn't be written: {e}", path.display()))?;
+        Ok(ResultsExported { path: path.display().to_string() })
+    };
+    app.start(title, usize::MAX, work, |_, e| Ok(e))
+}
+
+/// How to name the app in a publication.
+const CITE: &str = concat!("Mimamsa contributors (2027). Mimamsa (Version ", env!("CARGO_PKG_VERSION"), ") [Computer software].");

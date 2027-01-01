@@ -1,0 +1,86 @@
+#!/usr/bin/env Rscript
+# Writes what R says about PLS-SEM models of examples/simulated-survey.csv, for
+# the tests in crates/stats to compare with. Takes a few minutes.
+#
+# Needs R with seminr (estimates), cSEM (model fit) and jsonlite.
+suppressPackageStartupMessages({ library(seminr); library(jsonlite) })
+here <- dirname(normalizePath(sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))))
+raw <- read.csv(file.path(here, "..", "examples", "simulated-survey.csv"))
+into <- file.path(here, "..", "crates", "stats", "tests", "right")
+dir.create(into, showWarnings = FALSE, recursive = TRUE)
+
+sizes <- c(QUAL = 4, PRICE = 3, TRUST = 3, SAT = 3, SWITCH = 3, LOY = 4)
+items <- lapply(names(sizes), function(n) paste0(n, seq_len(sizes[[n]]))); names(items) <- names(sizes)
+raw <- raw[unlist(items)]
+filled <- as.data.frame(lapply(raw, function(x) replace(x, is.na(x), mean(x, na.rm = TRUE))))
+sm <- relationships(paths("QUAL", c("TRUST", "SAT")), paths("PRICE", "SAT"), paths("TRUST", c("SAT", "LOY")), paths("SAT", "LOY"), paths("SWITCH", "LOY"))
+
+# A table as a list of rows, so that a test finds a value by its two names.
+table <- function(m) { m <- unclass(as.matrix(m)); class(m) <- NULL; lapply(split(m, row(m)), function(r) as.list(setNames(ifelse(is.finite(r), r, NA), colnames(m)))) |> setNames(rownames(m)) }
+quiet <- function(x) { sink(nullfile()); on.exit(sink()); suppressMessages(x) }
+
+pls <- function(data, formative = character(), scheme = path_weighting, consistent = FALSE) {
+  mm <- do.call(constructs, lapply(names(items), function(n) if (consistent) reflective(n, items[[n]]) else composite(n, items[[n]], weights = if (n %in% formative) mode_B else mode_A)))
+  m <- quiet(estimate_pls(data, mm, sm, inner_weights = scheme, maxIt = 3000, stopCriterion = 10))
+  s <- summary(m)
+  own <- function(m) { v <- rowSums(m); v[rownames(m)] }
+  list(weights = as.list(own(m$outer_weights)), loadings = as.list(own(m$outer_loadings)), cross = table(s$validity$cross_loadings),
+    paths = table(m$path_coef), r2 = table(m$rSquared), total = table(s$total_effects), indirect = table(s$total_indirect_effects),
+    f2 = table(effects(m)), reliability = table(s$reliability), htmt = table(s$validity$htmt), correlations = table(cor(m$construct_scores)),
+    vif_items = lapply(s$validity$vif_items, function(v) as.list(unclass(v))), vif_paths = lapply(s$vif_antecedents, function(v) as.list(unclass(v))),
+    bic = as.list(s$it_criteria["BIC", ]), cases = nrow(data))
+}
+
+# What each path adds to the explained variance while the scores stay as they
+# are. seminr would estimate the model anew without the path.
+effects <- function(m) {
+  Y <- as.data.frame(m$construct_scores); out <- m$path_coef * 0
+  r2 <- function(to, from) if (length(from)) summary(lm(reformulate(from, to), Y))$r.squared else 0
+  for (to in unique(sm[, "target"])) { from <- unname(sm[sm[, "target"] == to, "source"]); all <- r2(to, from); for (one in from) out[one, to] <- (all - r2(to, setdiff(from, one))) / (1 - all) }
+  out
+}
+
+# How far the correlations are from those the model implies.
+fit <- function(data, formative = character(), consistent = FALSE) {
+  lines <- c(vapply(names(items), function(n) paste(n, if (n %in% formative) "<~" else "=~", paste(items[[n]], collapse = " + ")), ""),
+    "TRUST ~ QUAL", "SAT ~ QUAL + PRICE + TRUST", "LOY ~ SAT + TRUST + SWITCH")
+  modes <- as.list(ifelse(names(items) %in% formative, "modeB", "modeA")); names(modes) <- names(items)
+  m <- cSEM::csem(data, paste(lines, collapse = "\n"), .disattenuate = consistent, .PLS_modes = modes, .PLS_weight_scheme_inner = "path", .tolerance = 1e-10)
+  one <- function(saturated) { S <- m$Estimates$Indicator_VCV; I <- cSEM::fit(m, .saturated = saturated, .type_vcv = "indicator")[rownames(S), rownames(S)]
+    p <- nrow(S); F <- log(det(I)) + sum(diag(S %*% solve(I))) - log(det(S)) - p
+    list(srmr = sqrt(sum((S - I)[lower.tri(S, diag = TRUE)]^2) / (p * (p + 1) / 2)), d_uls = sum((S - I)[lower.tri(S)]^2), d_g = cSEM::calculateDG(.matrix1 = S, .matrix2 = I),
+      chi2 = (nrow(data) - 1) * F, nfi = 1 - F / -log(det(S))) }
+  list(saturated = one(TRUE), estimated = one(FALSE), paths = table(t(m$Estimates$Path_estimates)))
+}
+
+# Two stages: scores without the products first, then regressions with them.
+moderated <- function(units) {
+  mm <- do.call(constructs, lapply(names(items), function(n) composite(n, items[[n]])))
+  m <- quiet(estimate_pls(filled, mm, sm, maxIt = 3000, stopCriterion = 10))
+  Y <- as.data.frame(sapply(names(items), function(n) { w <- m$outer_weights[items[[n]], n]; x <- as.matrix(filled[items[[n]]])
+    s <- as.vector(scale(x) %*% w); if (units == "standardized") return(s)
+    v <- w / apply(x, 2, sd); s <- as.vector(x %*% (v / sum(v))); if (units == "mean_centered") s - mean(s) else s }))
+  one <- function(f) { r <- lm(f, Y); c(as.list(coef(r)), r2 = summary(r)$r.squared) }
+  list(sat = one(SAT ~ QUAL + PRICE + TRUST + I(QUAL^2)), loy = one(LOY ~ SAT + TRUST + SWITCH + SAT:SWITCH),
+    three = one(LOY ~ SAT * TRUST * SWITCH))
+}
+
+spread <- function(f) { set.seed(1); b <- replicate(4000, f(raw_i <- sample(nrow(filled), replace = TRUE))); as.list(setNames(apply(b, 1, sd), rownames(b))) }
+bootstrap <- function(consistent) {
+  mm <- do.call(constructs, lapply(names(items), function(n) if (consistent) reflective(n, items[[n]]) else composite(n, items[[n]])))
+  m <- quiet(estimate_pls(filled, mm, sm)); b <- quiet(bootstrap_model(m, nboot = 10000, seed = 1)); s <- summary(b)
+  list(paths = table(s$bootstrapped_paths), loadings = table(s$bootstrapped_loadings), htmt = table(s$bootstrapped_HTMT), total = table(s$bootstrapped_total_paths))
+}
+exact <- function() {
+  lines <- c(vapply(names(items), function(n) paste(n, "=~", paste(items[[n]], collapse = " + ")), ""), "TRUST ~ QUAL", "SAT ~ QUAL + PRICE + TRUST", "LOY ~ SAT + TRUST + SWITCH")
+  m <- cSEM::csem(filled, paste(lines, collapse = "\n"), .disattenuate = FALSE, .PLS_weight_scheme_inner = "path")
+  one <- function(saturated) { t <- cSEM::testOMF(m, .R = 1999, .alpha = c(0.05, 0.01), .saturated = saturated, .seed = 1, .fit_measures = FALSE); lapply(as.data.frame(t(t$Critical_value)), as.list) }
+  t <- cSEM::testOMF(m, .R = 1999, .alpha = c(0.05, 0.01), .saturated = TRUE, .seed = 1); u <- cSEM::testOMF(m, .R = 1999, .alpha = c(0.05, 0.01), .saturated = FALSE, .seed = 1)
+  list(saturated = table(t$Critical_value), estimated = table(u$Critical_value))
+}
+
+all <- list(plain = pls(filled), factor = pls(filled, scheme = path_factorial), formative = pls(filled, c("QUAL", "PRICE")), consistent = pls(filled, consistent = TRUE),
+  casewise = pls(na.omit(raw)), fit = list(plain = fit(filled), formative = fit(filled, c("QUAL", "PRICE")), consistent = fit(filled, consistent = TRUE)),
+  moderated = list(standardized = moderated("standardized"), mean_centered = moderated("mean_centered"), unstandardized = moderated("unstandardized")))
+write(toJSON(all, digits = 12, auto_unbox = TRUE, na = "null"), file.path(into, "pls.json"))
+if (!"quick" %in% commandArgs(TRUE)) write(toJSON(list(plain = bootstrap(FALSE), consistent = bootstrap(TRUE), exact = exact()), digits = 8, auto_unbox = TRUE, na = "null"), file.path(into, "bootstrap.json"))

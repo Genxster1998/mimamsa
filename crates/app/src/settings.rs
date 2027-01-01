@@ -36,7 +36,7 @@ pub enum View {
     Data,
     /// The models of the open project, and the variables to build them with.
     Models,
-    /// Results of analyses. They come in a later version.
+    /// What was calculated in the open project, and the parts of the results in front.
     Results,
 }
 
@@ -60,6 +60,8 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_project: Option<PathBuf>,
     pub view: View,
+    /// How many decimals results are shown with.
+    pub decimals: u8,
     pub left: Side,
     pub right: Side,
 }
@@ -72,6 +74,7 @@ impl Default for Settings {
             projects: None,
             last_project: None,
             view: View::default(),
+            decimals: 3,
             left: Side { open: true, width: 220.0 },
             right: Side { open: true, width: 270.0 },
         }

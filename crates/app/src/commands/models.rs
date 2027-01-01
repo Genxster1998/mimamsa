@@ -914,7 +914,7 @@ fn export(app: &mut App, a: ExportModel) -> Result<Later<Exported>, String> {
     let title = format!("Exporting {}", path.file_name().unwrap_or_default().to_string_lossy());
     let scale = a.scale.unwrap_or(image::PRINT).clamp(1.0, 8.0);
     let work = move |_: &mimamsa_data::Progress| {
-        let (bytes, [width, height]) = image::draw(&model, kind, scale, !a.transparent)?;
+        let (bytes, [width, height]) = image::draw(image::of_model(&model, !a.transparent), kind, scale)?;
         std::fs::write(&path, bytes).map_err(|e| format!("{} couldn't be written: {e}", path.display()))?;
         Ok(Exported { path: path.display().to_string(), width, height })
     };

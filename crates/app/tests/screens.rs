@@ -151,9 +151,53 @@ const SCREENS: &[Screen] = &[
     ("new model", |h| dialog(h, "new_model")),
     ("rename model", |h| of_model(h, "rename_model")),
     ("export model", |h| of_model(h, "export_model")),
-    ("results", |h| {
-        example(h);
+    ("no results", |h| {
+        model(h);
         run(h, "show_view", json!({ "view": "results" }));
+    }),
+    ("results", calculated),
+    ("results of bootstrapping", |h| {
+        bootstrapped(h);
+        run(h, "choose_numbers", json!({ "paths": "P values" }));
+    }),
+    ("table of results", |h| section(h, "Reliability and validity", None)),
+    ("matrix of results", |h| section(h, "Discriminant validity", None)),
+    ("long table of results", |h| section(h, "Outer loadings", None)),
+    ("charts of results", |h| section(h, "Path coefficients", Some("Charts"))),
+    ("more charts of results", |h| section(h, "Reliability and validity", Some("Charts"))),
+    ("settings of results", |h| section(h, "Settings", None)),
+    ("simple slopes", |h| {
+        moderated(h);
+        run(h, "estimate_pls", json!({}));
+        run(h, "open_results", json!({ "section": "Simple slopes", "page": "Charts" }));
+    }),
+    ("tests of results", |h| {
+        bootstrapped(h);
+        run(h, "open_results", json!({ "section": "Path coefficients" }));
+    }),
+    ("charts of bootstrapping", |h| {
+        bootstrapped(h);
+        run(h, "open_results", json!({ "section": "Path coefficients", "page": "Charts" }));
+    }),
+    ("results of a model that changed", |h| {
+        calculated(h);
+        run(h, "delete_from_model", json!({ "model": "Loyalty", "parts": { "paths": [{ "from": "TRUST", "to": "LOY" }] } }));
+        run(h, "open_results", json!({ "results": "Loyalty, PLS-SEM", "section": "R-square" }));
+    }),
+    ("calculate", |h| of_model(h, "estimate_pls")),
+    ("calculate bootstrapping", |h| of_model(h, "bootstrap_pls")),
+    ("calculate a model to fix", |h| {
+        model(h);
+        run(h, "add_constructs", json!({ "constructs": [{ "name": "Word of mouth" }] }));
+        run(h, "open_dialog", json!({ "dialog": "estimate_pls" }));
+    }),
+    ("rename results", |h| {
+        calculated(h);
+        run(h, "open_dialog", json!({ "dialog": "rename_results" }));
+    }),
+    ("export results", |h| {
+        calculated(h);
+        run(h, "open_dialog", json!({ "dialog": "export_results" }));
     }),
     ("search", |h| {
         example(h);
@@ -247,6 +291,27 @@ fn picked(h: &mut Headless, parts: Value) {
 fn of_model(h: &mut Headless, name: &str) {
     model(h);
     run(h, "open_dialog", json!({ "dialog": name }));
+}
+
+/// The results of the example's model.
+fn calculated(h: &mut Headless) {
+    model(h);
+    run(h, "estimate_pls", json!({}));
+}
+
+fn section(h: &mut Headless, title: &str, page: Option<&str>) {
+    calculated(h);
+    run(h, "open_results", json!({ "section": title, "page": page }));
+}
+
+fn moderated(h: &mut Headless) {
+    model(h);
+    run(h, "add_moderators", json!({ "moderations": [{ "from": "SAT", "to": "LOY", "moderators": ["SWITCH"] }] }));
+}
+
+fn bootstrapped(h: &mut Headless) {
+    moderated(h);
+    run(h, "bootstrap_pls", json!({ "samples": 1000, "seed": 1 }));
 }
 
 fn groups(h: &mut Headless) -> Vec<String> {

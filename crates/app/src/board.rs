@@ -166,7 +166,7 @@ impl App {
     pub(crate) fn show_model(&mut self, id: u64) -> Result<(), String> {
         self.board_for(id)?.keys = true;
         self.front = Some(Front::Model(id));
-        if self.settings.view == View::Data {
+        if matches!(self.settings.view, View::Data | View::Results) {
             self.settings.view = View::Models;
             self.write_settings();
         }

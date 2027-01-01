@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use crate::{Construct, Measurement, Model, Point, Rect};
+use crate::{Construct, Measurement, Model, Point, Rect, along};
 
 /// What a colour is for. Which one it is depends on the theme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -24,6 +24,30 @@ pub enum Ink {
     NoteText,
     /// Something is wrong with it.
     Wrong,
+    /// Results, on a model and in charts.
+    Number,
+    /// What a chart's numbers are about.
+    Label,
+    Grid,
+    Bar,
+    /// A line in a chart that says where something is.
+    Mark,
+    /// Three lines in a chart, from low to high.
+    Low,
+    Middle,
+    High,
+}
+
+/// Results to write on a model, in the order of its parts. Nothing is written
+/// where a text is empty or missing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Numbers {
+    /// Under the names of the constructs.
+    pub constructs: Vec<String>,
+    pub paths: Vec<String>,
+    pub moderations: Vec<String>,
+    /// For each construct, beside the lines to its indicators.
+    pub arms: Vec<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,7 +90,7 @@ pub enum Shape {
 
 /// The sizes of letters: construct names, and all others.
 pub(crate) const STRONG: f32 = 13.0;
-pub(crate) const SMALL: f32 = 12.0;
+pub const SMALL: f32 = 12.0;
 /// From one line of text to the next.
 pub(crate) const LINE: f32 = 16.0;
 /// How long and how wide the tip of an arrow is.
@@ -84,7 +108,7 @@ const WIDTHS: [u16; 95] = [
 ];
 
 /// About how wide text is. Always the same, with or without a window.
-pub(crate) fn width(text: &str, size: f32) -> f32 {
+pub fn width(text: &str, size: f32) -> f32 {
     let one = |c: char| match c as u32 {
         code @ 32..=126 => f32::from(WIDTHS[code as usize - 32]) / 1000.0,
         // Chinese, Japanese and Korean characters are as wide as high.
@@ -117,7 +141,7 @@ pub fn wrapped(text: &str, size: f32, most: f32) -> Vec<String> {
 }
 
 /// Text that is no wider than this. What is too much is left out at its end.
-fn cut(text: &str, size: f32, most: f32) -> String {
+pub fn cut(text: &str, size: f32, most: f32) -> String {
     if width(text, size) <= most {
         return text.into();
     }
@@ -139,6 +163,11 @@ pub struct Picture {
 impl Model {
     /// What it looks like. Says of which indicators something is wrong.
     pub fn picture(&self, wrong: &dyn Fn(&Construct, &str) -> bool) -> Picture {
+        self.picture_with(wrong, &Numbers::default())
+    }
+
+    /// The same with results on it.
+    pub fn picture_with(&self, wrong: &dyn Fn(&Construct, &str) -> bool, numbers: &Numbers) -> Picture {
         let places = self.places();
         let mut shapes = Vec::new();
         for (c, place) in self.constructs.iter().zip(&places.constructs) {
@@ -161,9 +190,16 @@ impl Model {
             shapes.push(Shape::Oval { centre: *node, radii: Point::new(crate::NODE, crate::NODE), fill: Ink::Paper, line: Ink::Beside, width: 1.25 });
             shapes.push(Shape::Text { at: *node, size: SMALL, strong: true, left: false, ink: Ink::Beside, text: if m.is_square() { "x²" } else { "×" }.into() });
         }
-        for (c, place) in self.constructs.iter().zip(&places.constructs) {
+        self.write_on_lines(&mut shapes, &places, numbers);
+        for (at, (c, place)) in self.constructs.iter().zip(&places.constructs).enumerate() {
             shapes.push(Shape::Oval { centre: place.centre, radii: place.radii, fill: Ink::ConstructFill, line: Ink::ConstructLine, width: 1.5 });
-            let top = place.centre.y - (place.name.len() as f32 - 1.0) * LINE * 0.5;
+            let number = numbers.constructs.get(at).filter(|n| !n.is_empty());
+            let lines = place.name.len() + usize::from(number.is_some());
+            let top = place.centre.y - (lines as f32 - 1.0) * LINE * 0.5;
+            if let Some(number) = number {
+                let at = Point::new(place.centre.x, top + place.name.len() as f32 * LINE);
+                shapes.push(Shape::Text { at, size: SMALL, strong: false, left: false, ink: Ink::Number, text: number.clone() });
+            }
             for (i, line) in place.name.iter().enumerate() {
                 let at = Point::new(place.centre.x, top + i as f32 * LINE);
                 shapes.push(Shape::Text { at, size: STRONG, strong: true, left: false, ink: Ink::ConstructText, text: line.clone() });
@@ -183,6 +219,47 @@ impl Model {
             }
         }
         Picture { shapes }
+    }
+
+    /// Writes results on the lines, where they don't cover each other.
+    fn write_on_lines(&self, shapes: &mut Vec<Shape>, places: &crate::Places, numbers: &Numbers) {
+        let mut taken: Vec<Rect> = places.constructs.iter().flat_map(|p| std::iter::once(p.oval()).chain(p.boxes.iter().copied())).collect();
+        taken.extend(places.moderations.iter().map(|(node, _)| Rect::around(*node, Point::new(crate::NODE * 2.0 + 4.0, crate::NODE * 2.0 + 4.0))));
+        // The tips of the arrows are to be seen, too.
+        let tip = |at: Point, from: Point| {
+            let d = from - at;
+            Rect::around(at + d * (TIP[0] * 0.5 / d.length().max(TIP[0])), Point::new(TIP[1], TIP[1]))
+        };
+        for (c, place) in self.constructs.iter().zip(&places.constructs) {
+            let out = c.measurement == Measurement::Reflective;
+            taken.extend(place.arms.iter().map(|[start, end]| if out { tip(*end, *start) } else { tip(*start, *end) }));
+        }
+        let lines = places.paths.iter().chain(places.moderations.iter().map(|(_, line)| line));
+        taken.extend(lines.filter(|l| l.len() > 1).map(|l| tip(l[l.len() - 1], l[l.len() - 2])));
+        let none = String::new();
+        let arms = places.constructs.iter().enumerate().flat_map(|(c, place)| place.arms.iter().enumerate().map(move |(i, arm)| (c, i, arm)));
+        let arms = arms.map(|(c, i, arm)| (arm.to_vec(), numbers.arms.get(c).and_then(|a| a.get(i))));
+        let paths = places.paths.iter().enumerate().map(|(i, line)| (line.clone(), numbers.paths.get(i)));
+        let others = places.moderations.iter().enumerate().map(|(i, (_, line))| (line.clone(), numbers.moderations.get(i)));
+        for (line, text) in arms.chain(paths).chain(others) {
+            let text = text.unwrap_or(&none);
+            if text.is_empty() || line.len() < 2 {
+                continue;
+            }
+            let size = Point::new(width(text, SMALL) + 2.0, LINE - 2.0);
+            // From the middle outwards. If a wide number finds no room on the
+            // line, it stands above or below, as far off as a moderator's sign needs.
+            let parts = (0..=16).map(|n| 0.5 + 0.02 * if n % 2 == 0 { n as f32 } else { -n as f32 - 1.0 });
+            let d = along(&line, 0.55) - along(&line, 0.45);
+            let up = Point::new(d.y, -d.x) * (if d.x < 0.0 { -1.0 } else { 1.0 } / d.length().max(0.01));
+            let off = up * (crate::NODE + 3.0 + (size.x * up.x.abs() + size.y * up.y.abs()) / 2.0);
+            let sides = [Point::default(), off, off * -1.0];
+            let mut spots = sides.into_iter().flat_map(|side| parts.clone().map(move |part| (part, side))).map(|(part, side)| Rect::around(along(&line, part) + side, size));
+            let place = spots.find(|s| !taken.iter().any(|t| t.meets(*s))).unwrap_or_else(|| Rect::around(along(&line, 0.5), size));
+            taken.push(place);
+            shapes.push(Shape::Box { rect: place, corner: 2.0, fill: Ink::Paper, line: Ink::Paper });
+            shapes.push(Shape::Text { at: place.centre(), size: SMALL, strong: false, left: false, ink: Ink::Number, text: text.clone() });
+        }
     }
 
     /// The room everything takes.
@@ -229,6 +306,14 @@ pub fn light(ink: Ink) -> [u8; 3] {
         Ink::NoteFill => [0xfb, 0xf1, 0xcf],
         Ink::NoteText => [0x4a, 0x40, 0x20],
         Ink::Wrong => [0xc0, 0x2a, 0x2a],
+        Ink::Number => [0x14, 0x17, 0x1f],
+        Ink::Label => [0x5b, 0x61, 0x6e],
+        Ink::Grid => [0xe3, 0xe5, 0xea],
+        Ink::Bar => [0x2a, 0x78, 0xd6],
+        Ink::Mark => [0x2a, 0x2e, 0x37],
+        Ink::Low => [0x55, 0x98, 0xe7],
+        Ink::Middle => [0x1f, 0x62, 0xb8],
+        Ink::High => [0x0d, 0x2f, 0x5e],
     }
 }
 
@@ -334,6 +419,33 @@ mod tests {
         assert!(!svg.contains("NaN") && !svg.contains("inf"));
         let bad = light(Ink::Wrong);
         assert_eq!(svg.matches(&format!("#{:02x}{:02x}{:02x}", bad[0], bad[1], bad[2])).count(), 2, "its edge and its name");
+    }
+
+    #[test]
+    fn results_are_written_where_there_is_room() {
+        let mut m = survey();
+        m.arrange();
+        m.moderate("SAT", "LOY", &["SWITCH".into()]).unwrap();
+        for chance in ["", " (0.000)"] {
+            let numbers = Numbers {
+                constructs: vec![String::new(), String::new(), "0.242".into(), "0.439".into()],
+                paths: (0..m.paths.len()).map(|i| format!("0.{i}00{chance}")).collect(),
+                moderations: vec![format!("-0.157{chance}")],
+                arms: m.constructs.iter().map(|c| vec!["0.900".into(); c.indicators.len()]).collect(),
+            };
+            let shapes = m.picture_with(&|_, _| false, &numbers).shapes;
+            let written: Vec<&str> = shapes.iter().filter_map(|s| if let Shape::Text { ink: Ink::Number, text, .. } = s { Some(text.as_str()) } else { None }).collect();
+            assert_eq!(written.len(), 20 + 7 + 1 + 2);
+            assert!(written.contains(&numbers.moderations[0].as_str()) && written.contains(&"0.439"));
+            // What is written on lines covers neither the constructs, nor the
+            // moderator's sign, nor each other.
+            let boxes: Vec<Rect> = shapes.iter().filter_map(|s| if let Shape::Box { rect, fill: Ink::Paper, .. } = s { Some(*rect) } else { None }).collect();
+            let places = m.places();
+            let sign = Rect::around(places.moderations[0].0, Point::new(crate::NODE * 2.0, crate::NODE * 2.0));
+            for (i, a) in boxes.iter().enumerate() {
+                assert!(!boxes[..i].iter().any(|b| b.meets(*a)) && !places.constructs.iter().any(|p| p.oval().meets(*a)) && !sign.meets(*a), "number {i}{chance}");
+            }
+        }
     }
 
     #[test]

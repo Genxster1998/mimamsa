@@ -3,6 +3,7 @@
 //! ```text
 //! ~/Mimamsa/Shop survey/project.json    all that is known, except the answers
 //! ~/Mimamsa/Shop survey/data/1.arrow    answers, never changed once written
+//! ~/Mimamsa/Shop survey/data/2.json     results, or a matrix
 //! ```
 //!
 //! Every change is saved at once. As the answers never change, a step back is
@@ -14,17 +15,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use mimamsa_data::{Column, Data, Group, Matrix, Scale, Variable, store, tidy};
+use mimamsa_data::{Column, Condition, Data, Group, Matrix, Scale, Variable, store, tidy};
 use mimamsa_model::{Known, Model, trouble};
+use mimamsa_report::Report;
+use mimamsa_stats::{Bootstrap, Pls};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::board::Checked;
+use crate::tabs::Which;
 
 const FILE: &str = "project.json";
 /// Versions of the app that need another kind of file count this up. Models
-/// came with 2. A project without any is still written as 1, so that older
-/// versions can open it.
-const FORMAT: u32 = 2;
+/// came with 2 and results with 3. A project without them is still written as
+/// before, so that older versions can open it.
+const FORMAT: u32 = 3;
 /// How many steps can be undone.
 const STEPS: usize = 200;
 
@@ -41,6 +45,56 @@ pub struct Document {
     pub data: Vec<DataSet>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<ModelSet>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub results: Vec<ResultSet>,
+}
+
+/// What was calculated, and how. The results themselves are in a file, and
+/// stay as they are whatever happens to the model and its data.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ResultSet {
+    /// Stays the same when the name changes. No data or model has the same.
+    pub id: u64,
+    pub name: String,
+    /// The file with the report.
+    pub file: u64,
+    /// Such as "Bootstrapping".
+    pub method: String,
+    /// The model and data it is of. They may have been deleted.
+    pub model: u64,
+    pub data: u64,
+    /// When it was calculated, in seconds since 1970.
+    pub made: u64,
+    #[serde(flatten)]
+    pub how: Calculation,
+}
+
+/// How a model is calculated.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Calculation {
+    pub pls: Pls,
+    /// Nothing if the model was only estimated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bootstrap: Option<Bootstrap>,
+    /// Which rows were chosen, and what that meant then.
+    #[serde(default)]
+    pub which: Which,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conditions: Vec<Condition>,
+}
+
+impl Calculation {
+    /// Which rows were used, unless it was all of them.
+    pub fn rows(&self) -> Option<String> {
+        let words = || self.conditions.iter().map(|c| c.in_words(None)).collect::<Vec<_>>().join(" and ");
+        self.which.group.clone().or_else(|| (!self.conditions.is_empty()).then(words))
+    }
+}
+
+impl ResultSet {
+    pub fn when(&self) -> SystemTime {
+        SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(self.made)
+    }
 }
 
 /// A model in a project.
@@ -153,7 +207,7 @@ impl Document {
     }
 
     fn next(&mut self) -> u64 {
-        let ids = self.data.iter().map(|d| d.id).chain(self.models.iter().map(|m| m.id));
+        let ids = self.data.iter().map(|d| d.id).chain(self.models.iter().map(|m| m.id)).chain(self.results.iter().map(|r| r.id));
         self.last = ids.max().unwrap_or(0).max(self.last) + 1;
         self.last
     }
@@ -199,7 +253,33 @@ impl Document {
         self.models.push(ModelSet { id, name, data, model });
         id
     }
+
+    pub fn find_result(&self, name: &str) -> Result<&ResultSet, String> {
+        self.results.iter().find(|r| r.name == name).ok_or_else(|| match self.results.iter().find(|r| r.name.eq_ignore_ascii_case(name.trim())) {
+            Some(close) => format!("There are no results called {name} in this project. Did you mean {}?", close.name),
+            None => format!("There are no results called {name} in this project."),
+        })
+    }
+
+    pub fn result(&self, id: u64) -> Option<&ResultSet> {
+        self.results.iter().find(|r| r.id == id)
+    }
+
+    /// The name that was asked for, if no other results have it. Without one,
+    /// the other name, with a number behind it if that is taken.
+    pub fn new_result_name(&self, asked: Option<&str>, otherwise: &str) -> Result<String, String> {
+        let taken = |name: &str| self.results.iter().any(|r| r.name == name);
+        if let Some(name) = asked.map(tidy).filter(|n| !n.is_empty()) {
+            return if taken(&name) { Err(format!("There are already results called {name}. Choose another name.")) } else { Ok(name) };
+        }
+        if !taken(otherwise) {
+            return Ok(otherwise.into());
+        }
+        Ok((2..).map(|n| format!("{otherwise} {n}")).find(|n| !taken(n)).unwrap_or_default())
+    }
 }
+
+pub const NO_RESULT: &str = "These results aren't in the project any more.";
 
 pub const NO_MODEL: &str = "This model isn't in the project any more.";
 
@@ -254,6 +334,7 @@ pub struct Project {
     /// Answers put together for the document as it is now.
     ready: HashMap<u64, Arc<Data>>,
     matrices: HashMap<u64, Arc<Matrix>>,
+    reports: HashMap<u64, Arc<Report>>,
     /// Held as long as the project is open, so that other windows leave its files alone.
     lock: Option<File>,
 }
@@ -287,6 +368,7 @@ impl Project {
             columns: HashMap::new(),
             ready: HashMap::new(),
             matrices: HashMap::new(),
+            reports: HashMap::new(),
             lock: File::create(folder.join("data").join(".open")).ok(),
         };
         project.sweep();
@@ -311,7 +393,7 @@ impl Project {
     fn sweep(&mut self) {
         let Some(lock) = &self.lock else { return };
         if lock.try_lock().is_ok() {
-            let used: HashSet<u64> = self.document.data.iter().flat_map(DataSet::files).collect();
+            let used: HashSet<u64> = self.document.data.iter().flat_map(DataSet::files).chain(self.document.results.iter().map(|r| r.file)).collect();
             for entry in fs::read_dir(self.folder.join("data")).into_iter().flatten().flatten() {
                 let path = entry.path();
                 let number = path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<u64>().ok());
@@ -362,11 +444,33 @@ impl Project {
     fn replace(&mut self, mut new: Document) -> Result<Arc<Document>, String> {
         new.revision = self.document.revision + 1;
         new.last = new.last.max(self.document.last);
-        new.format = if new.models.is_empty() { 1 } else { FORMAT };
+        new.format = match (new.results.is_empty(), new.models.is_empty()) {
+            (false, _) => FORMAT,
+            (true, false) => 2,
+            (true, true) => 1,
+        };
         write(&self.folder, &new)?;
         self.seen = stamp(&self.folder);
         self.ready.clear();
         Ok(std::mem::replace(&mut self.document, Arc::new(new)))
+    }
+
+    /// Adds results and says which number they got. That is no step of its own:
+    /// taking back a change to a model doesn't take results away.
+    pub fn add_results(&mut self, asked: Option<&str>, otherwise: &str, mut set: ResultSet) -> Result<u64, String> {
+        self.refresh()?;
+        let mut new = (*self.document).clone();
+        set.name = new.new_result_name(asked, otherwise)?;
+        set.id = new.next();
+        new.results.push(set.clone());
+        let last = new.last;
+        self.replace(new)?;
+        for step in self.before.iter_mut().chain(&mut self.after) {
+            let document = Arc::make_mut(&mut step.document);
+            document.last = document.last.max(last);
+            document.results.push(set.clone());
+        }
+        Ok(set.id)
     }
 
     /// Takes the last change back and says which one that was.
@@ -443,6 +547,26 @@ impl Project {
         let matrix: Arc<Matrix> = Arc::new(parse(&path)?);
         self.matrices.insert(file, matrix.clone());
         Ok(matrix)
+    }
+
+    /// What was calculated.
+    pub fn report(&mut self, id: u64) -> Result<Arc<Report>, String> {
+        let file = self.document.result(id).ok_or(NO_RESULT)?.file;
+        if let Some(report) = self.reports.get(&file) {
+            return Ok(report.clone());
+        }
+        let report: Report = parse(&self.folder.join("data").join(format!("{file}.json")))?;
+        if report.format > mimamsa_report::FORMAT {
+            return Err("These results were made with a newer version of Mimamsa. Update the app to see them.".into());
+        }
+        let report = Arc::new(report);
+        self.reports.insert(file, report.clone());
+        Ok(report)
+    }
+
+    /// The same, if it was read already.
+    pub(crate) fn known_report(&self, id: u64) -> Option<Arc<Report>> {
+        self.reports.get(&self.document.result(id)?.file).cloned()
     }
 
     /// The names of some data's variables, with their scales. What is in a
@@ -548,6 +672,13 @@ impl Files {
         fs::write(&path, text).map_err(|e| format!("The matrix can't be saved in {}: {e}", path.display()))?;
         Ok(file)
     }
+
+    pub fn save_report(&self, report: &Report) -> Result<u64, String> {
+        let (file, path) = self.next("json")?;
+        let text = serde_json::to_string(report).map_err(|e| e.to_string())?;
+        fs::write(&path, text).map_err(|e| format!("The results can't be saved in {}: {e}", path.display()))?;
+        Ok(file)
+    }
 }
 
 pub fn name_of(folder: &Path) -> String {
@@ -600,11 +731,13 @@ pub struct Listed {
     pub data: Vec<String>,
     /// The names of its models.
     pub models: Vec<String>,
+    /// The names of its results.
+    pub results: Vec<String>,
     pub changed: SystemTime,
 }
 
-/// The names of a project's data and of its models.
-type Contents = (Vec<String>, Vec<String>);
+/// The names of a project's data, models and results.
+type Contents = [Vec<String>; 3];
 
 /// The projects there are.
 #[derive(Default)]
@@ -627,22 +760,23 @@ impl Shelf {
             data: Vec<Named>,
             #[serde(default)]
             models: Vec<Named>,
+            #[serde(default)]
+            results: Vec<Named>,
         }
         let mut list = Vec::new();
         for entry in fs::read_dir(projects).into_iter().flatten().flatten() {
             let folder = entry.path();
             let Some(now) = stamp(&folder) else { continue };
-            let (data, models) = match self.known.get(&folder) {
+            let [data, models, results] = match self.known.get(&folder) {
                 Some((then, names)) if *then == now => names.clone(),
                 _ => {
-                    let names: Names = parse(&folder.join(FILE)).unwrap_or(Names { data: Vec::new(), models: Vec::new() });
-                    let only = |all: Vec<Named>| all.into_iter().map(|n| n.name).collect();
-                    let names: Contents = (only(names.data), only(names.models));
+                    let names: Names = parse(&folder.join(FILE)).unwrap_or(Names { data: Vec::new(), models: Vec::new(), results: Vec::new() });
+                    let names: Contents = [names.data, names.models, names.results].map(|all| all.into_iter().map(|n| n.name).collect());
                     self.known.insert(folder.clone(), (now, names.clone()));
                     names
                 }
             };
-            list.push(Listed { name: name_of(&folder), folder, data, models, changed: now.0 });
+            list.push(Listed { name: name_of(&folder), folder, data, models, results, changed: now.0 });
         }
         list.sort_by_cached_key(|p| p.name.to_lowercase());
         self.list = list;
@@ -879,12 +1013,55 @@ mod tests {
     }
 
     #[test]
+    fn results_outlive_what_is_undone() {
+        let place = Place::new("results");
+        let mut p = Project::create(&place.0, "p").unwrap();
+        let data = add(&mut p, "one", &[1.0]);
+        let model = p.change("New model", |d| Ok(d.add_model("m".into(), Some(data), Model::default()))).unwrap();
+        let report = Report { format: 1, method: "PLS-SEM".into(), ..Report::default() };
+        let calculate = |p: &mut Project, asked: Option<&str>| {
+            let file = p.files().save_report(&report).unwrap();
+            let set = ResultSet { id: 0, name: String::new(), file, method: "PLS-SEM".into(), model, data, made: 1, how: Calculation::default() };
+            p.add_results(asked, "m, PLS-SEM", set)
+        };
+        let first = calculate(&mut p, None).unwrap();
+        let second = calculate(&mut p, None).unwrap();
+        assert!(calculate(&mut p, Some("m, PLS-SEM")).is_err_and(|e| e.contains("already")));
+        assert_eq!((first, second), (model + 1, model + 2));
+        assert_eq!(p.document.results.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["m, PLS-SEM", "m, PLS-SEM 2"]);
+        assert_eq!(p.undo().unwrap(), "New model", "calculating is no step");
+        assert_eq!((p.document.models.len(), p.document.results.len()), (0, 2));
+        assert_eq!(*p.report(first).unwrap(), report);
+        p.redo().unwrap();
+        assert_eq!((p.document.models.len(), p.document.results.len()), (1, 2));
+        p.change("Delete results", |d| {
+            d.results.retain(|r| r.id != first);
+            Ok(())
+        })
+        .unwrap();
+        assert!(p.report(first).is_err());
+        p.undo().unwrap();
+        assert!(p.report(first).is_ok(), "deleted ones come back");
+        p.redo().unwrap();
+
+        let folder = p.folder().to_path_buf();
+        drop(p);
+        let mut p = Project::open(&folder).unwrap();
+        assert_eq!(*p.report(second).unwrap(), report);
+        assert_eq!(files(&p), ["1.arrow", "3.json"], "what belongs to nothing any more is gone");
+        assert!(fs::read_to_string(folder.join(FILE)).unwrap().contains("\"format\": 3"));
+        let mut shelf = Shelf::default();
+        shelf.look(&place.0);
+        assert_eq!(shelf.list[0].results, ["m, PLS-SEM 2"]);
+    }
+
+    #[test]
     fn newer_and_damaged_projects_are_not_touched() {
         let place = Place::new("newer");
         let p = Project::create(&place.0, "p").unwrap();
         let folder = p.folder().to_path_buf();
         drop(p);
-        fs::write(folder.join(FILE), r#"{"format": 3, "revision": 1, "something": "new"}"#).unwrap();
+        fs::write(folder.join(FILE), r#"{"format": 4, "revision": 1, "something": "new"}"#).unwrap();
         assert!(Project::open(&folder).is_err_and(|e| e.contains("newer version")));
         fs::write(folder.join(FILE), "{ half").unwrap();
         assert!(Project::open(&folder).is_err_and(|e| e.contains("damaged")));

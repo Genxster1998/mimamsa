@@ -65,7 +65,9 @@ impl App {
         if set.model.constructs.is_empty() && set.model.notes.is_empty() {
             self.empty_canvas(ui, room, data.is_some());
         }
-        self.zoom_buttons(ui, bar);
+        if let Some(zoom) = self.board().map(|b| b.zoom) {
+            self.zoom_buttons(ui, bar, zoom, "zoom_model");
+        }
     }
 
     /// How to begin.
@@ -87,8 +89,8 @@ impl App {
         }
     }
 
-    fn zoom_buttons(&mut self, ui: &mut egui::Ui, bar: egui::Rect) {
-        let Some(zoom) = self.board().map(|b| b.zoom) else { return };
+    /// The buttons for the size. They run this command.
+    pub(super) fn zoom_buttons(&mut self, ui: &mut egui::Ui, bar: egui::Rect, zoom: f32, command: &'static str) {
         let frame = egui::Frame::new()
             .fill(ui::color::surface_popup(ui))
             .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
@@ -98,7 +100,7 @@ impl App {
         frame.show(&mut inner, |ui| {
             ui.set_min_size(vec2(bar.width() - 2.0 * space::S - 2.0, bar.height() - 2.0));
             ui.spacing_mut().item_spacing.x = space::XS;
-            let mut to = |percent: Json| self.ask("zoom_model", percent);
+            let mut to = |percent: Json| self.ask(command, percent);
             // To the next step, wherever it is now.
             let step = |up: bool| {
                 let steps = [10.0, 25.0, 50.0, 75.0, 100.0, 125.0, 150.0, 200.0, 300.0, 400.0];
@@ -137,7 +139,7 @@ impl App {
 }
 
 /// Where the buttons for the size are.
-fn zoom_bar(room: egui::Rect) -> egui::Rect {
+pub(super) fn zoom_bar(room: egui::Rect) -> egui::Rect {
     let size = vec2(112.0, 28.0);
     egui::Rect::from_min_size(room.right_bottom() - size - vec2(space::L, space::L), size)
 }
@@ -197,7 +199,7 @@ impl Canvas<'_> {
     }
 
     fn pan(&mut self, by: egui::Vec2) {
-        self.view.centre = self.view.centre - Point::new(by.x, by.y) * (1.0 / self.view.zoom);
+        self.view = self.view.panned(by);
         self.board.centre = self.view.centre;
     }
 
@@ -529,39 +531,9 @@ impl Canvas<'_> {
     fn paint(&self, ui: &egui::Ui, m: &Model, places: &Places) {
         let (view, painter) = (&self.view, ui.painter());
         painter.rect_filled(view.room, 0.0, ui::diagram::canvas_bg(ui));
-        self.dots(ui);
+        dots(ui, view);
         let z = view.zoom;
-        let line = |width: f32, ink: Color32| Stroke::new((width * z).max(0.75), ink);
-        for shape in m.picture(&|_, name| self.checked.wrong.contains(name)).shapes {
-            match shape {
-                Shape::Line { points, width, dashed, ink: of } => {
-                    let points: Vec<Pos2> = points.into_iter().map(|p| view.shown(p)).collect();
-                    let stroke = line(width, ink(ui, of));
-                    if dashed {
-                        painter.extend(egui::Shape::dashed_line(&points, stroke, 5.0 * z, 4.0 * z));
-                    } else {
-                        painter.line(points, stroke);
-                    }
-                }
-                Shape::Tip { at, from, ink: of } => arrow_tip(ui, view, at, from, ink(ui, of)),
-                Shape::Oval { centre, radii, fill, line: edge, width } => {
-                    let radius = vec2(radii.x, radii.y) * z;
-                    painter.add(egui::epaint::EllipseShape { center: view.shown(centre), radius, fill: ink(ui, fill), stroke: line(width, ink(ui, edge)), angle: 0.0 });
-                }
-                Shape::Box { rect, corner, fill, line: edge } => {
-                    painter.rect(view.shown_rect(rect), corner * z, ink(ui, fill), line(1.0, ink(ui, edge)), egui::StrokeKind::Middle);
-                }
-                Shape::Text { at, size, strong, left, ink: of, text } => {
-                    // In half steps, so that zooming doesn't need every size of every letter.
-                    let size = (size * z * 2.0).round() / 2.0;
-                    let at = view.shown(at);
-                    if size >= 3.0 && view.room.expand(200.0).contains(at) {
-                        let family = if strong { FontFamily::Name(ui::SEMIBOLD.into()) } else { FontFamily::Proportional };
-                        painter.text(at, if left { Align2::LEFT_CENTER } else { Align2::CENTER_CENTER }, text, FontId::new(size, family), ink(ui, of));
-                    }
-                }
-            }
-        }
+        paint(ui, view, &m.picture(&|_, name| self.checked.wrong.contains(name)).shapes);
         // What is wrong with a construct is told by its name, and marked here.
         for (c, place) in m.constructs.iter().zip(&places.constructs) {
             if self.checked.problems.iter().any(|p| p.construct.as_ref() == Some(&c.name)) {
@@ -571,27 +543,6 @@ impl Canvas<'_> {
                 painter.text(at, Align2::CENTER_CENTER, ui::icons::icon("triangle-alert"), FontId::proportional(size), ui::warning(ui));
             }
         }
-    }
-
-    fn dots(&self, ui: &egui::Ui) {
-        let mut step = DOTS * self.view.zoom;
-        while step < 14.0 {
-            step *= 2.0;
-        }
-        let zero = self.view.shown(Point::default());
-        let room = self.view.room;
-        let first = |low: f32, zero: f32| zero + ((low - zero) / step).ceil() * step;
-        let (mut mesh, ink) = (egui::Mesh::default(), ui::diagram::grid_major(ui));
-        let mut y = first(room.top(), zero.y);
-        while y < room.bottom() {
-            let mut x = first(room.left(), zero.x);
-            while x < room.right() {
-                mesh.add_colored_rect(egui::Rect::from_center_size(Pos2::new(x, y), egui::Vec2::splat(1.5)), ink);
-                x += step;
-            }
-            y += step;
-        }
-        ui.painter().add(mesh);
     }
 
     /// Everything that can be pressed gets a name, for AI and screen readers.
@@ -895,6 +846,64 @@ impl Canvas<'_> {
     }
 }
 
+/// Paints what a model or a chart is drawn with.
+pub(super) fn paint(ui: &egui::Ui, view: &View, shapes: &[Shape]) {
+    let (painter, z) = (ui.painter(), view.zoom);
+    let line = |width: f32, ink: Color32| Stroke::new((width * z).max(0.75), ink);
+    for shape in shapes {
+        match shape {
+            Shape::Line { points, width, dashed, ink: of } => {
+                let points: Vec<Pos2> = points.iter().map(|p| view.shown(*p)).collect();
+                let stroke = line(*width, ink(ui, *of));
+                if *dashed {
+                    painter.extend(egui::Shape::dashed_line(&points, stroke, 5.0 * z, 4.0 * z));
+                } else {
+                    painter.line(points, stroke);
+                }
+            }
+            Shape::Tip { at, from, ink: of } => arrow_tip(ui, view, *at, *from, ink(ui, *of)),
+            Shape::Oval { centre, radii, fill, line: edge, width } => {
+                let radius = vec2(radii.x, radii.y) * z;
+                painter.add(egui::epaint::EllipseShape { center: view.shown(*centre), radius, fill: ink(ui, *fill), stroke: line(*width, ink(ui, *edge)), angle: 0.0 });
+            }
+            Shape::Box { rect, corner, fill, line: edge } => {
+                painter.rect(view.shown_rect(*rect), corner * z, ink(ui, *fill), line(1.0, ink(ui, *edge)), egui::StrokeKind::Middle);
+            }
+            Shape::Text { at, size, strong, left, ink: of, text } => {
+                // In half steps, so that zooming doesn't need every size of every letter.
+                let size = (size * z * 2.0).round() / 2.0;
+                let at = view.shown(*at);
+                if size >= 3.0 && view.room.expand(200.0).contains(at) {
+                    let family = if *strong { FontFamily::Name(ui::SEMIBOLD.into()) } else { FontFamily::Proportional };
+                    painter.text(at, if *left { Align2::LEFT_CENTER } else { Align2::CENTER_CENTER }, text, FontId::new(size, family), ink(ui, *of));
+                }
+            }
+        }
+    }
+}
+
+/// The dots on paper that is pressed and dragged on.
+pub(super) fn dots(ui: &egui::Ui, view: &View) {
+    let mut step = DOTS * view.zoom;
+    while step < 14.0 {
+        step *= 2.0;
+    }
+    let zero = view.shown(Point::default());
+    let room = view.room;
+    let first = |low: f32, zero: f32| zero + ((low - zero) / step).ceil() * step;
+    let (mut mesh, ink) = (egui::Mesh::default(), ui::diagram::grid_major(ui));
+    let mut y = first(room.top(), zero.y);
+    while y < room.bottom() {
+        let mut x = first(room.left(), zero.x);
+        while x < room.right() {
+            mesh.add_colored_rect(egui::Rect::from_center_size(Pos2::new(x, y), egui::Vec2::splat(1.5)), ink);
+            x += step;
+        }
+        y += step;
+    }
+    ui.painter().add(mesh);
+}
+
 fn arrow_tip(ui: &egui::Ui, view: &View, at: Point, from: Point, ink: Color32) {
     ui.painter().add(egui::Shape::convex_polygon(tip(at, from).iter().map(|p| view.shown(*p)).collect(), ink, Stroke::NONE));
 }
@@ -921,5 +930,13 @@ fn ink(ui: &egui::Ui, of: Ink) -> Color32 {
         Ink::NoteFill => [0x45, 0x3c, 0x20],
         Ink::NoteText => [0xf0, 0xe4, 0xbc],
         Ink::Wrong => [0xf0, 0x77, 0x77],
+        Ink::Number => [0xe8, 0xea, 0xee],
+        Ink::Label => [0xa4, 0xa9, 0xb4],
+        Ink::Grid => [0x3a, 0x3c, 0x42],
+        Ink::Bar => [0x33, 0x8c, 0xed],
+        Ink::Mark => [0xdc, 0xde, 0xe2],
+        Ink::Low => [0x45, 0x70, 0xad],
+        Ink::Middle => [0x5a, 0x98, 0xe6],
+        Ink::High => [0xbf, 0xdb, 0xfb],
     })
 }

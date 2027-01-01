@@ -18,6 +18,7 @@ use crate::command::{self, Object, Reply};
 use crate::glance::Glances;
 use crate::jobs::{Jobs, Who};
 use crate::project::{DataSet, MATRIX, Project, Shelf};
+use crate::results::Binder;
 use crate::settings::{Home, Settings, View};
 use crate::tabs::{Page, Tab};
 use crate::view::Drafts;
@@ -47,6 +48,10 @@ pub enum Dialog {
     NewModel,
     RenameModel,
     ExportModel,
+    EstimatePls,
+    BootstrapPls,
+    RenameResults,
+    ExportResults,
 }
 
 impl Dialog {
@@ -73,6 +78,7 @@ impl Dialog {
 pub enum Front {
     Data(u64),
     Model(u64),
+    Results(u64),
 }
 
 /// What the window knows about AI connected to it.
@@ -99,6 +105,8 @@ pub struct App {
     pub tabs: Vec<Tab>,
     /// The models that are open.
     pub boards: Vec<Board>,
+    /// The results that are open.
+    pub binders: Vec<Binder>,
     /// All of them in the order of the tabs.
     pub row: Vec<Front>,
     /// The one that is shown.
@@ -143,6 +151,7 @@ impl App {
             shelf: Shelf::default(),
             tabs: Vec::new(),
             boards: Vec::new(),
+            binders: Vec::new(),
             row: Vec::new(),
             front: None,
             dialogs: Vec::new(),
@@ -312,7 +321,7 @@ impl App {
         self.jobs.cancel_all();
         self.glances = Glances::default();
         self.project = None;
-        (self.tabs, self.boards, self.row, self.front) = (Vec::new(), Vec::new(), Vec::new(), None);
+        (self.tabs, self.boards, self.binders, self.row, self.front) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), None);
         self.dialogs.retain(|d| matches!(d, Dialog::Settings | Dialog::About | Dialog::ImportData | Dialog::NewProject));
         self.settings.view = View::Projects;
         self.remember_project();
@@ -406,7 +415,7 @@ impl App {
         let tab = self.tab_for(id)?;
         tab.page = page.unwrap_or(tab.page);
         self.front = Some(Front::Data(id));
-        if self.settings.view == View::Models {
+        if matches!(self.settings.view, View::Models | View::Results) {
             self.settings.view = View::Data;
             self.write_settings();
         }
@@ -419,6 +428,7 @@ impl App {
         match tab {
             Front::Data(id) => self.tabs.retain(|t| t.data != id),
             Front::Model(id) => self.boards.retain(|b| b.model != id),
+            Front::Results(id) => self.binders.retain(|s| s.result != id),
         }
         let Some(at) = self.row.iter().position(|t| *t == tab) else { return };
         self.row.remove(at);
@@ -432,6 +442,7 @@ impl App {
         let here = |tab: &Front| match tab {
             Front::Data(id) => self.set(*id).is_ok(),
             Front::Model(id) => self.model(*id).is_ok(),
+            Front::Results(id) => self.result(*id).is_ok(),
         };
         let gone: Vec<Front> = self.row.iter().filter(|t| !here(t)).copied().collect();
         gone.into_iter().for_each(|tab| self.close_tab(tab));
@@ -448,6 +459,10 @@ impl App {
             self.chosen(&None)?;
         } else if dialog == Dialog::RenameModel || dialog == Dialog::ExportModel {
             self.chosen_model(&None)?;
+        } else if dialog == Dialog::EstimatePls || dialog == Dialog::BootstrapPls {
+            self.to_calculate(&None)?;
+        } else if dialog == Dialog::RenameResults || dialog == Dialog::ExportResults {
+            self.chosen_result(&None)?;
         } else if matches!(dialog, Dialog::RenameProject | Dialog::DeleteProject | Dialog::NewModel) {
             self.project_mut()?;
         }

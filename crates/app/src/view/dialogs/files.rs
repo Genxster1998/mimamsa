@@ -24,6 +24,8 @@ pub(crate) enum Pick {
     Export,
     /// A picture of a model.
     Image,
+    /// A file of results.
+    Results,
     Projects,
 }
 
@@ -116,6 +118,7 @@ impl App {
             Pick::Import => expanded(&self.drafts.files.import.path),
             Pick::Export => expanded(&self.drafts.files.export.path),
             Pick::Image => expanded(&self.drafts.models.path),
+            Pick::Results => expanded(&self.drafts.results.path),
             Pick::Projects => self.projects_folder(),
         };
         let folder = if what == Pick::Projects { Some(names.clone()) } else { names.parent().map(PathBuf::from) };
@@ -134,6 +137,11 @@ impl App {
                 let name = names.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "model.png".into());
                 let ending = crate::image::Image::of(&names).map_or("png", crate::image::Image::ending);
                 Box::pin(dialog.set_title("Export model").set_file_name(name).add_filter("Image", &[ending]).save_file())
+            }
+            Pick::Results => {
+                let name = names.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "results.xlsx".into());
+                let ending = names.extension().map_or_else(|| "xlsx".into(), |e| e.to_string_lossy().into_owned());
+                Box::pin(dialog.set_title("Export results").set_file_name(name).add_filter("Results", &[ending]).save_file())
             }
             Pick::Projects => Box::pin(dialog.set_title("Folder for projects").pick_folder()),
         };
@@ -164,6 +172,7 @@ impl App {
             // The system's dialog has asked about replacing a file.
             Pick::Export => (self.drafts.files.export.replace, self.drafts.files.export.path) = (path.exists(), shortened(&path)),
             Pick::Image => (self.drafts.models.replace, self.drafts.models.path) = (path.exists(), shortened(&path)),
+            Pick::Results => (self.drafts.results.replace, self.drafts.results.path) = (path.exists(), shortened(&path)),
             Pick::Projects => self.ask("set_projects_folder", json!({ "path": path })),
         }
     }

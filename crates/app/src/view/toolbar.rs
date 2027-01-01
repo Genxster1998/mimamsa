@@ -3,8 +3,8 @@
 use egui::ViewportCommand;
 use mimamsa_ui::{self as ui, control::BTN_TOOLBAR, space};
 
-use super::actions::{Action, LEFT, MODEL_TOOLBAR, RIGHT, TOOLBAR};
-use crate::app::App;
+use super::actions::{Action, LEFT, MODEL_TOOLBAR, RESULTS_TOOLBAR, RIGHT, TOOLBAR};
+use crate::app::{App, Front};
 
 /// The room for a Mac window's own buttons.
 const LIGHTS: f32 = 72.0;
@@ -29,7 +29,11 @@ impl App {
                 let one = BTN_TOOLBAR + GAP;
                 let mut room = ui.available_width() - 2.0 * one - SEARCH.start() - 2.0 * space::L;
                 let mut hidden: Vec<&'static Action> = Vec::new();
-                let groups = if self.board().is_some() { MODEL_TOOLBAR } else { TOOLBAR };
+                let groups = match self.front {
+                    Some(Front::Model(_)) => MODEL_TOOLBAR,
+                    Some(Front::Results(_)) => RESULTS_TOOLBAR,
+                    _ => TOOLBAR,
+                };
                 for (i, group) in groups.iter().enumerate() {
                     let width = group.len() as f32 * one + if i > 0 { space::L + GAP } else { 0.0 };
                     let menu = if i + 1 < groups.len() { one } else { 0.0 };

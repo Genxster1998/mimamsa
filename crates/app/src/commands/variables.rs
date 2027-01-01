@@ -224,7 +224,7 @@ struct MakeDummies {
 /// Variables as they are now.
 #[derive(Serialize, JsonSchema)]
 pub(super) struct VariableList {
-    variables: Vec<Variable>,
+    pub variables: Vec<Variable>,
 }
 
 /// An empty list means all variables to some commands. Not to these.
@@ -392,7 +392,7 @@ impl App {
     }
 
     /// Selects variables that were just made and brings them into view.
-    fn show_new(&mut self, id: u64, first: usize, new: &[Kept]) -> Result<(), String> {
+    pub(crate) fn show_new(&mut self, id: u64, first: usize, new: &[Kept]) -> Result<(), String> {
         let tab = self.tab_for(id)?;
         tab.picked = Picked::these(first..first + new.len());
         tab.list.reveal(Some(first + new.len() - 1), None);

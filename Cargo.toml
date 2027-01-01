@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/data", "crates/model", "crates/ui", "crates/app"]
+members = ["crates/data", "crates/model", "crates/stats", "crates/report", "crates/ui", "crates/app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +13,8 @@ publish = false
 [workspace.dependencies]
 mimamsa-data = { path = "crates/data" }
 mimamsa-model = { path = "crates/model" }
+mimamsa-report = { path = "crates/report" }
+mimamsa-stats = { path = "crates/stats" }
 mimamsa-ui = { path = "crates/ui" }
 
 eframe = "0.38.1"
@@ -43,6 +45,10 @@ rayon = "1.12"
 # version of it.
 resvg = { version = "0.45", default-features = false, features = ["text"] }
 svg2pdf = { version = "0.13", default-features = false, features = ["text"] }
+# Writes them much smaller than `resvg` does.
+png = "0.18"
+
+rust_xlsxwriter = "0.108"
 
 base64 = "0.23"
 env_logger = "0.11"
@@ -53,7 +59,8 @@ rfd = "0.18"
 rmcp = { version = "3.17", default-features = false, features = ["server", "transport-io"] }
 schemars = "1.2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# Numbers in projects come back exactly as they were.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 tokio = { version = "1", features = ["io-std", "rt", "sync", "time"] }
 trash = "5.4"
 

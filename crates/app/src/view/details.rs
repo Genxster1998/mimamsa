@@ -42,6 +42,9 @@ impl App {
         if self.board().is_some() {
             return self.model_details(ui);
         }
+        if self.binder().is_some() {
+            return self.results_details(ui);
+        }
         let document = self.project.as_ref().map(|p| p.document.clone());
         let Some((document, tab)) = document.zip(self.tab()) else { return };
         let Some(set) = document.get(tab.data) else { return };

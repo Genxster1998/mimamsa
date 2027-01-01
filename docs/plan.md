@@ -6,7 +6,7 @@ A fast Rust and egui desktop app that works like SmartPLS for PLS-SEM and CB-SEM
 - **[Mapache](https://github.com/oxcar/mapache):** its UI kit, command search, undo history and canvas handling.
 - **[GridCraft](https://github.com/storytold/gridcraft)** (ArtCraft's sheets app): its grid drawing, selection and keyboard handling. We skip its storage and Excel reader; its own notes say 100 MB files fail to open.
 - **R packages `seminr`, `seminrExtras`, `cSEM` and `lavaan`:** formulas, sample data and expected results. `seminr` passes CB-SEM to `lavaan`, so we write that engine ourselves in Rust.
-- **Charts:** `egui_plot` on screen, [ruviz](https://github.com/Ameyanagi/ruviz) for PNG, SVG and PDF export. [charton](https://github.com/wangjiawen2013/charton) waits for a later chart builder.
+- **Charts:** our own small ones in reports, so that the app, Excel and HTML show the same. [ruviz](https://github.com/Ameyanagi/ruviz) and [charton](https://github.com/wangjiawen2013/charton) wait for a later chart builder.
 
 ## Speed with millions of rows
 Measured on this Mac in the finished stage 2, with 5M rows × 24 columns (354 MB):
@@ -16,7 +16,7 @@ Measured on this Mac in the finished stage 2, with 5M rows × 24 columns (354 MB
 - **Scrolling:** our own table widget. A frame takes 0.3 ms of work, and the slowest took 3.6 ms; a 120 Hz screen allows 8.3 ms. egui's built-in scrolling, which `egui_table` also uses, gets stuck near 1M rows.
 - **Sorting and filtering:** a filter took 5 ms, a sort 31 to 65 ms, all correlations 0.2 s.
 - **Memory:** about 400 MB with that data open.
-- **Analysis:** 10,000 bootstrap runs took 0.8 s on 10,000 rows and would take about 83 s on 1M. That was a simplified model, so the full version will be slower.
+- **Analysis:** measured on the workstation in the finished stage 4, with 1M rows × 20 indicators. A PLS-SEM model takes 0.03 s and 1,000 bootstrap runs 2.8 s, so 10,000 would take about half a minute.
 - **No freezing:** loading, sorting, filtering and analysis run in the background. Long jobs show progress and can be cancelled.
 
 ## The main window
@@ -53,7 +53,7 @@ Arranged like VS Code, with Mapache's look:
 1. **Base:** create the private repo with `gh`, set up the workstation and GitHub Actions, clone Mapache and GridCraft into an ignored `refs/` folder, and move Mapache's UI kit to egui 0.38. Add the command list and the AI connection. Done when the app opens an empty window here and AI can control it. **Built.**
 2. **Data and the main window:** build the window described above. Import CSV, TXT, Excel, SPSS, Stata and covariance matrices. Add scale types, missing values, groups and derived indicators. Done when 5M rows scroll, sort and filter smoothly. **Built.**
 3. **Model editor:** models in the left sidebar, drag indicators onto the canvas, connect constructs, reflective or formative, moderators, alignment, undo and image export. **Built.**
-4. **PLS-SEM core:** PLS, consistent PLS, bootstrapping, reliability, validity, model fit, mediation and moderation. Reports use SmartPLS's colour rules and export to Excel and HTML. This is the first usable version.
+4. **PLS-SEM core:** PLS, consistent PLS, bootstrapping, reliability, validity, model fit, mediation and moderation. Reports use SmartPLS's colour rules and export to Excel and HTML. This is the first usable version. **Built.**
 5. **CB-SEM core:** maximum likelihood, CFA, fit indices, constraints, mean structure, modification indices and bootstrapping.
 6. **Rest of PLS-SEM:** PLSpredict, CVPAT, MICOM, MGA, permutation, IPMA, FIMIX, PLS-POS, CTA-PLS, higher-order and nonlinear models, model comparison, Gaussian copulas, weighted PLS, PCA, blindfolding and power analysis.
 7. **Rest of CB-SEM:** the other eight estimators (MLM, MLMV, MLMVS, MLR, GLS, ULS, DWLS, WLS), multigroup analysis, invariance, model comparison and moderation.

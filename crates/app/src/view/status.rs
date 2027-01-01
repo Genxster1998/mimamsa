@@ -1,4 +1,4 @@
-//! The bar at the bottom: which project and data or model are open, what is selected,
+//! The bar at the bottom: which project and data, model or results are open, what is selected,
 //! and what is going on.
 
 use std::time::Duration;
@@ -50,6 +50,13 @@ impl App {
         }
         if let Some(set) = self.board().and_then(|b| document.model(b.model)) {
             return self.about_the_model(ui, set);
+        }
+        if let Some(set) = self.binder().and_then(|b| document.result(b.result)) {
+            if let Ok(report) = self.report_of(set.id) {
+                let all = [report.method.as_str(), &report.model_name, &report.data_name];
+                ui.add(egui::Label::new(ui::hint(all.join(" · "))).truncate());
+            }
+            return;
         }
         let Some(tab) = self.tab() else { return };
         let Some(set) = document.get(tab.data) else { return };

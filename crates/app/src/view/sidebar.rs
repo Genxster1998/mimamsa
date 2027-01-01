@@ -56,7 +56,7 @@ impl App {
                 View::Projects => self.projects_list(ui),
                 View::Data => self.data_list(ui),
                 View::Models => self.models_list(ui),
-                View::Results => later(ui, "Results", "Models can be drawn already. Calculating them comes in the next version."),
+                View::Results => self.results_list(ui),
             }
         });
         self.widened(ui.ctx(), |s| &mut s.left, shown.response.rect.width());
@@ -245,10 +245,4 @@ pub(super) fn heading(ui: &mut egui::Ui, id: &str, title: &str, count: usize) {
     if row.clicked() {
         ui::set_open(id, !open);
     }
-}
-
-fn later(ui: &mut egui::Ui, name: &str, text: &str) {
-    title(ui, "", name, |_| {});
-    ui.add_space(space::S);
-    ui.add(egui::Label::new(ui::hint(text)).wrap());
 }

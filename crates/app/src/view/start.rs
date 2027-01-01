@@ -1,10 +1,11 @@
-//! What the middle shows while no data and no model is open.
+//! What the middle shows while nothing is open.
 
 use mimamsa_data::count;
 use mimamsa_ui::{self as ui, IconRow, space};
 use serde_json::json;
 
 use super::actions::{Action, EXAMPLE, IMPORT, NEW_MODEL, NEW_PROJECT};
+use super::results::results_icon;
 use crate::app::App;
 use crate::when;
 
@@ -62,6 +63,11 @@ impl App {
             for set in document.models.iter().take(FEW) {
                 if ui::icon_row(ui, IconRow { icon: "waypoints", text: &set.name, note: set.model.kind.name(), ..Default::default() }).clicked() {
                     self.ask("open_model", json!({ "model": set.name }));
+                }
+            }
+            for set in document.results.iter().rev().take(FEW) {
+                if ui::icon_row(ui, IconRow { icon: results_icon(set), text: &set.name, note: &when::ago(set.when()), ..Default::default() }).clicked() {
+                    self.ask("open_results", json!({ "results": set.name }));
                 }
             }
         });

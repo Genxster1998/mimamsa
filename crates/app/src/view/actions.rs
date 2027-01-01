@@ -4,7 +4,7 @@
 use egui::{Key, KeyboardShortcut, Modifiers};
 use serde_json::{Value, json};
 
-use crate::app::App;
+use crate::app::{App, Front};
 use crate::board::Tool;
 use crate::settings::View;
 use crate::tabs::Page;
@@ -17,7 +17,7 @@ pub(crate) enum Needs {
     Data,
     /// Data with rows of answers.
     Answers,
-    /// Data or a model.
+    /// Data, a model or results.
     Tab,
     Model,
     /// A model that isn't empty.
@@ -28,6 +28,9 @@ pub(crate) enum Needs {
     Picked,
     /// A model for CB-SEM.
     CbSem,
+    /// A model for PLS-SEM, or results of one.
+    PlsSem,
+    Results,
     Undo,
     Redo,
 }
@@ -96,8 +99,7 @@ const GROUPS: Action = Action { icon: "users", title: "Groups", also: "data grou
 pub(crate) const SAVE_ROWS: Action = Action { icon: "copy-plus", title: "Save rows as new data", also: "subset filtered group copy", needs: Needs::Answers, runs: |_| dialog("save_rows"), ..PLAIN };
 pub(crate) const ALL_ROWS: Action = Action { icon: "funnel-x", title: "Show all rows", also: "clear filter", needs: Needs::Answers, runs: |_| ("filter_data", json!({ "conditions": [] })), ..PLAIN };
 pub(crate) const RENAME_DATA: Action = Action { icon: "pencil", title: "Rename data", needs: Needs::Data, runs: |_| dialog("rename_data"), ..PLAIN };
-const CLOSE_TAB: Action =
-    Action { icon: "x", title: "Close tab", also: "data model", keys: "Cmd+W", needs: Needs::Tab, runs: |app| (if app.board().is_some() { "close_model" } else { "close_data" }, json!({})), ..PLAIN };
+const CLOSE_TAB: Action = Action { icon: "x", title: "Close tab", also: "data model results", keys: "Cmd+W", needs: Needs::Tab, runs: close, ..PLAIN };
 pub(crate) const NEW_MODEL: Action =
     Action { icon: "workflow", title: "New model", also: "create make path sem pls", keys: "Cmd+Shift+N", needs: Needs::Project, runs: |_| dialog("new_model"), ..PLAIN };
 pub(crate) const RENAME_MODEL: Action = Action { icon: "pencil", title: "Rename model", needs: Needs::Model, runs: |_| dialog("rename_model"), ..PLAIN };
@@ -154,6 +156,29 @@ const DELETE_PARTS: Action = Action {
     runs: |app| ("delete_from_model", json!({ "parts": app.board().map(|b| b.picked.clone()).unwrap_or_default() })),
     ..PLAIN
 };
+pub(crate) const ESTIMATE: Action = Action {
+    icon: "play",
+    title: "Calculate PLS-SEM",
+    also: "estimate run algorithm consistent plsc path coefficients r-square reliability validity",
+    keys: "Cmd+R",
+    needs: Needs::PlsSem,
+    runs: |_| dialog("estimate_pls"),
+    ..PLAIN
+};
+pub(crate) const BOOTSTRAP: Action = Action {
+    icon: "dices",
+    title: "Bootstrapping",
+    also: "calculate significance test p values t confidence intervals mediation moderation",
+    keys: "Cmd+Shift+R",
+    needs: Needs::PlsSem,
+    runs: |_| dialog("bootstrap_pls"),
+    ..PLAIN
+};
+pub(crate) const EXPORT_RESULTS: Action =
+    Action { icon: "file-up", title: "Export results", also: "save report excel html picture tables", needs: Needs::Results, runs: |_| dialog("export_results"), ..PLAIN };
+pub(crate) const RENAME_RESULTS: Action = Action { icon: "pencil", title: "Rename results", needs: Needs::Results, runs: |_| dialog("rename_results"), ..PLAIN };
+pub(crate) const ADD_SCORES: Action =
+    Action { icon: "between-vertical-end", title: "Add scores to the data", also: "latent variable construct scores", needs: Needs::Results, runs: |_| ("add_scores_to_data", json!({})), ..PLAIN };
 const RENAME_PROJECT: Action = Action { icon: "pencil", title: "Rename project", needs: Needs::Project, runs: |_| dialog("rename_project"), ..PLAIN };
 const DELETE_PROJECT: Action = Action { icon: "trash-2", title: "Delete project", also: "remove trash", needs: Needs::Project, runs: |_| dialog("delete_project"), ..PLAIN };
 const CLOSE_PROJECT: Action = Action { icon: "folder", title: "Close project", needs: Needs::Project, runs: |_| ("close_project", json!({})), ..PLAIN };
@@ -190,15 +215,21 @@ pub(crate) const TOOLBAR: &[&[&Action]] = &[&[&NEW_PROJECT, &IMPORT, &EXPORT], &
 
 /// The same while a model is in front.
 pub(crate) const MODEL_TOOLBAR: &[&[&Action]] =
-    &[&[&NEW_MODEL, &IMPORT, &EXPORT_MODEL], &[&UNDO, &REDO], &[&TOOL_SELECT, &TOOL_CONSTRUCT, &TOOL_CONNECT, &TOOL_COVARY, &TOOL_NOTE], &[&ARRANGE], ALIGNMENTS];
+    &[&[&NEW_MODEL, &IMPORT, &EXPORT_MODEL], &[&UNDO, &REDO], &[&ESTIMATE, &BOOTSTRAP], &[&TOOL_SELECT, &TOOL_CONSTRUCT, &TOOL_CONNECT, &TOOL_COVARY, &TOOL_NOTE], &[&ARRANGE], ALIGNMENTS];
+
+/// While results are in front.
+pub(crate) const RESULTS_TOOLBAR: &[&[&Action]] = &[&[&NEW_MODEL, &IMPORT, &EXPORT_RESULTS], &[&UNDO, &REDO], &[&ESTIMATE, &BOOTSTRAP], &[&ADD_SCORES]];
 pub(crate) const ALIGNMENTS: &[&Action] = &[&LEFTS, &CENTERS, &RIGHTS, &TOPS, &MIDDLES, &BOTTOMS, &ACROSS, &DOWN];
 
 /// Everything that can be searched for, the most usual first.
 pub(crate) const ALL: &[&Action] = &[
     &IMPORT,
     &NEW_MODEL,
+    &ESTIMATE,
+    &BOOTSTRAP,
     &EXPORT,
     &EXPORT_MODEL,
+    &EXPORT_RESULTS,
     &NEW_PROJECT,
     &EXAMPLE,
     &TOOL_SELECT,
@@ -237,6 +268,8 @@ pub(crate) const ALL: &[&Action] = &[
     &RENAME_DATA,
     &RENAME_MODEL,
     &COPY_MODEL,
+    &RENAME_RESULTS,
+    &ADD_SCORES,
     &CLOSE_TAB,
     &RENAME_PROJECT,
     &CLOSE_PROJECT,
@@ -253,6 +286,16 @@ pub(crate) const ALL: &[&Action] = &[
 
 fn dialog(name: &str) -> (&'static str, Value) {
     ("open_dialog", json!({ "dialog": name }))
+}
+
+/// Closes what is in front.
+fn close(app: &App) -> (&'static str, Value) {
+    let name = match app.front {
+        Some(Front::Model(_)) => "close_model",
+        Some(Front::Results(_)) => "close_results",
+        _ => "close_data",
+    };
+    (name, json!({}))
 }
 
 fn tool(name: &str) -> (&'static str, Value) {
@@ -316,12 +359,19 @@ impl App {
         let steps = || self.project.as_ref().map(|p| p.steps()).unwrap_or_default();
         let matrix = || self.tab().and_then(|t| self.set(t.data).ok()).is_some_and(|d| d.is_matrix());
         let model = self.board().and_then(|b| self.model(b.model).ok()).map(|m| &m.model);
+        let calculated = || self.to_calculate(&None).ok().and_then(|id| self.model(id).ok());
         match action.needs {
             Needs::Undo if steps().0.is_none() => Some("There is nothing to undo."),
             Needs::Redo if steps().1.is_none() => Some("There is nothing to redo."),
             Needs::Project if self.project.is_none() => Some("Open a project first."),
             Needs::Data | Needs::Answers if self.tab().is_none() => Some("Open some data first."),
             Needs::Tab if self.front.is_none() => Some("Open some data or a model first."),
+            Needs::Results if self.binder().is_none() => Some("Open some results first."),
+            Needs::PlsSem => match calculated() {
+                None => Some("Open a model first."),
+                Some(m) if m.model.kind != mimamsa_model::Kind::PlsSem => Some("CB-SEM models can't be calculated yet."),
+                Some(_) => None,
+            },
             Needs::Model | Needs::Constructs | Needs::Several | Needs::Picked | Needs::CbSem if model.is_none() => Some("Open a model first."),
             Needs::Constructs if model.is_some_and(|m| m.constructs.is_empty()) => Some("The model has no constructs yet."),
             Needs::Several if self.board().is_some_and(|b| b.picked.constructs.len() < 2) => Some("Select two or more constructs first."),
@@ -395,7 +445,7 @@ mod tests {
                 assert!(keys.insert(action.keys), "{} is there twice", action.keys);
             }
         }
-        for action in TOOLBAR.iter().chain(MODEL_TOOLBAR).copied().flatten() {
+        for action in TOOLBAR.iter().chain(MODEL_TOOLBAR).chain(RESULTS_TOOLBAR).copied().flatten() {
             assert!(ALL.iter().any(|a| a.title == action.title), "{} can't be searched for", action.title);
         }
         assert!(FILTER.is_called(&["cases"]) && FILTER.is_called(&["filter", "ro"]) && !FILTER.is_called(&["export"]));

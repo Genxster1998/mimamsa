@@ -6,6 +6,7 @@ mod derive;
 mod files;
 mod models;
 mod names;
+mod results;
 mod rows;
 mod settings;
 
@@ -40,6 +41,7 @@ pub(crate) struct Drafts {
     pub files: files::Drafts,
     names: names::Drafts,
     pub models: models::Drafts,
+    pub results: results::Drafts,
     rows: rows::Drafts,
     derive: derive::Drafts,
 }
@@ -86,6 +88,7 @@ impl App {
             Dialog::FilterRows | Dialog::SortRows | Dialog::AddGroup | Dialog::ChangeGroup | Dialog::MakeGroups => self.prepare_rows(dialog)?,
             Dialog::ReverseVariables | Dialog::RecodeVariables | Dialog::CombineVariables | Dialog::MakeDummies => self.prepare_derive(dialog),
             Dialog::NewModel | Dialog::RenameModel | Dialog::ExportModel => self.prepare_model(dialog)?,
+            Dialog::EstimatePls | Dialog::BootstrapPls | Dialog::RenameResults | Dialog::ExportResults => self.prepare_results(dialog)?,
         }
         Ok(())
     }
@@ -101,6 +104,9 @@ impl App {
                 Dialog::NewModel => self.new_model_dialog(ctx),
                 Dialog::RenameModel => self.rename_model_dialog(ctx),
                 Dialog::ExportModel => self.export_model_dialog(ctx),
+                Dialog::EstimatePls | Dialog::BootstrapPls => self.calculate_dialog(ctx, dialog),
+                Dialog::RenameResults => self.rename_results_dialog(ctx),
+                Dialog::ExportResults => self.export_results_dialog(ctx),
                 _ => self.data_dialog(ctx, dialog),
             }
         }

@@ -1,0 +1,251 @@
+//! Pop-up windows that calculate a model, and for the results: another name,
+//! and files of them.
+
+use mimamsa_data::Gaps;
+use mimamsa_stats::{Bootstrap, Interval, Pls, Scheme, Units};
+use mimamsa_ui::{self as ui, Status, space};
+use serde_json::{Value, json};
+
+use super::files::Pick;
+use super::names::name_field;
+use super::{arguments, choose_rows, new_name, which_arguments};
+use crate::app::{App, Dialog};
+use crate::commands::Export;
+use crate::settings::{expanded, shortened};
+use crate::tabs::Which;
+use crate::view::pages::gaps_name;
+
+/// So many of a model's problems are listed.
+const FEW: usize = 5;
+
+#[derive(Default)]
+pub(crate) struct Drafts {
+    /// The model that is calculated, and how.
+    model: u64,
+    which: Which,
+    pls: Pls,
+    bootstrap: Bootstrap,
+    /// Empty for any.
+    seed: String,
+    /// The results that are renamed or exported.
+    of: u64,
+    new_name: String,
+    pub path: String,
+    pub replace: bool,
+}
+
+impl App {
+    pub(super) fn prepare_results(&mut self, dialog: Dialog) -> Result<(), String> {
+        if matches!(dialog, Dialog::RenameResults | Dialog::ExportResults) {
+            let id = self.chosen_result(&None)?;
+            let name = self.result(id)?.name.clone();
+            let folder = self.project_mut()?.folder().to_path_buf();
+            let file: String = name.chars().map(|c| if "/\\:*?\"<>|".contains(c) { ' ' } else { c }).collect();
+            let d = &mut self.drafts.results;
+            d.of = id;
+            if dialog == Dialog::RenameResults {
+                d.new_name = name;
+            } else {
+                (d.path, d.replace) = (shortened(&folder.join(format!("{}.xlsx", mimamsa_data::tidy(&file)))), false);
+            }
+            return Ok(());
+        }
+        // As the results in front were made, or else the last ones of this model.
+        let model = self.to_calculate(&None)?;
+        let front = self.binder().map(|b| b.result);
+        let document = self.project_mut()?.document.clone();
+        let of_model = || document.results.iter().rev().filter(|r| r.model == model);
+        let last = of_model().find(|r| Some(r.id) == front).or_else(|| of_model().next());
+        let bootstrap = last.and_then(|r| r.how.bootstrap.clone()).or_else(|| of_model().find_map(|r| r.how.bootstrap.clone()));
+        let groups = document.model(model).and_then(|m| document.get(m.data?)).map(|d| d.groups()).unwrap_or_default();
+        let d = &mut self.drafts.results;
+        d.model = model;
+        d.which = last.map(|r| r.how.which.clone()).filter(|w| !w.filtered && w.group.as_ref().is_none_or(|g| groups.iter().any(|one| one.name == *g))).unwrap_or_default();
+        d.pls = last.map(|r| r.how.pls.clone()).unwrap_or_default();
+        d.bootstrap = bootstrap.unwrap_or_default();
+        d.seed = d.bootstrap.seed.map_or_else(String::new, |s| s.to_string());
+        Ok(())
+    }
+
+    pub(super) fn calculate_dialog(&mut self, ctx: &egui::Context, dialog: Dialog) {
+        let id = self.drafts.results.model;
+        let Ok(set) = self.model(id).cloned() else { return self.close_dialog(Some(dialog)) };
+        let problems = self.checked(id).problems.clone();
+        let rows = set.data.filter(|d| self.set(*d).is_ok_and(|d| !d.is_matrix()));
+        let bootstrap = dialog == Dialog::BootstrapPls;
+        let (icon, title) = if bootstrap { ("dices", format!("Bootstrapping of {}", set.name)) } else { ("play", format!("Calculate {}", set.name)) };
+        self.sheet(ctx, dialog, icon, title, ui::width::MODAL_MD, |app, ui| {
+            for problem in problems.iter().take(FEW) {
+                ui::notice_small(ui, Status::Warning, &problem.text);
+            }
+            if problems.len() > FEW {
+                ui.label(ui::hint(format!("and {} more", problems.len() - FEW)));
+            }
+            if !problems.is_empty() {
+                ui.add_space(space::M);
+            }
+            let mut d = std::mem::take(&mut app.drafts.results);
+            let seed = if bootstrap { samples(ui, &mut d) } else { Ok(None) };
+            ui::segmented(ui, "Method", &mut d.pls.consistent, &[(false, "PLS-SEM"), (true, "Consistent PLS-SEM")]);
+            let about = if d.pls.consistent {
+                "Corrects for measurement error in reflective constructs, so that results are like those of CB-SEM."
+            } else {
+                "The usual choice: predicts and explains as much of the constructs as possible."
+            };
+            ui.add(egui::Label::new(ui::hint(about)).wrap());
+            if let Some(data) = rows {
+                ui::setting_row(ui, "Rows", Some("All of them, a group, or those that the filter leaves."), |ui| choose_rows(app, ui, "calculate", data, &mut d.which));
+                let about = "Mean replacement uses all rows. Casewise deletion leaves out rows that lack an answer to any indicator of the model.";
+                choice(ui, "Missing answers", about, &mut d.pls.missing, &Gaps::ALL, gaps_name);
+            }
+            if bootstrap {
+                ui.add_space(space::S);
+                ui::fold(ui, "bootstrap-more", "More settings", |ui| more(ui, &mut d.pls));
+            } else {
+                more(ui, &mut d.pls);
+            }
+            let ready = if !problems.is_empty() {
+                Err("The model isn't complete yet.".into())
+            } else {
+                seed.map(|seed| {
+                    let mut all = which_arguments(&d.which, json!({ "model": set.name }));
+                    add(&mut all, json!(d.pls));
+                    if bootstrap {
+                        add(&mut all, json!(Bootstrap { seed, ..d.bootstrap.clone() }));
+                    }
+                    (if bootstrap { "bootstrap_pls" } else { "estimate_pls" }, arguments(all))
+                })
+            };
+            app.drafts.results = d;
+            app.end(ui, dialog, "Calculate", true, ready);
+        });
+    }
+
+    pub(super) fn rename_results_dialog(&mut self, ctx: &egui::Context) {
+        let Ok(old) = self.result(self.drafts.results.of).map(|r| r.name.clone()) else { return self.close_dialog(Some(Dialog::RenameResults)) };
+        self.sheet(ctx, Dialog::RenameResults, "pencil", format!("Rename {old}"), ui::width::MODAL_SM, |app, ui| {
+            let text = &mut app.drafts.results.new_name;
+            name_field(ui, "Name of the results", text);
+            let ready = new_name(text).map(|name| ("rename_results", json!({ "results": old, "new_name": name }))).ok_or("Give the results a name.".into());
+            app.end(ui, Dialog::RenameResults, "Rename", true, ready);
+        });
+    }
+
+    pub(super) fn export_results_dialog(&mut self, ctx: &egui::Context) {
+        let Ok(name) = self.result(self.drafts.results.of).map(|r| r.name.clone()) else { return self.close_dialog(Some(Dialog::ExportResults)) };
+        self.sheet(ctx, Dialog::ExportResults, "file-up", format!("Export {name}"), ui::width::MODAL_LG, |app, ui| {
+            let kind = Export::of(&expanded(app.drafts.results.path.trim())).ok();
+            ui::segments(ui, "Format", |s| {
+                for (one, ending) in Export::ALL {
+                    let text = match one {
+                        Export::Excel => "Excel".into(),
+                        _ => ending.to_uppercase(),
+                    };
+                    if s.add(kind == Some(one), text).clicked() {
+                        let d = &mut app.drafts.results;
+                        let path = std::path::PathBuf::from(d.path.trim());
+                        (d.path, d.replace) = (path.with_extension(ending).to_string_lossy().into_owned(), false);
+                    }
+                }
+            });
+            let text = match kind {
+                Some(Export::Excel) => "All tables and charts, with a sheet for each section. Numbers are kept in full.",
+                Some(Export::Html) => "All tables and charts on one page, to read in a browser, print or send.",
+                _ => "The model with the numbers that are on it now.",
+            };
+            ui.label(ui::hint(text));
+            ui.add_space(space::M);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Browse…").clicked() {
+                        app.browse(Pick::Results);
+                    }
+                    let d = &mut app.drafts.results;
+                    if ui.add(ui::TextEdit::singleline(&mut d.path).name("File").desired_width(f32::INFINITY)).changed() {
+                        d.replace = false;
+                    }
+                });
+            });
+            let d = &mut app.drafts.results;
+            let path = expanded(d.path.trim());
+            if path.is_file() {
+                ui.add_space(space::S);
+                ui.checkbox(&mut d.replace, "Replace the file that is there");
+            }
+            let ready = if d.path.trim().is_empty() {
+                Err("Choose a file.".into())
+            } else if let Err(problem) = Export::of(&path) {
+                Err(problem)
+            } else if path.is_file() && !d.replace {
+                Err("There is a file of this name.".into())
+            } else {
+                Ok(("export_results", json!({ "results": name, "path": d.path.trim(), "replace": d.replace })))
+            };
+            app.end(ui, Dialog::ExportResults, "Export", true, ready);
+        });
+    }
+}
+
+/// Adds these fields to the others.
+fn add(all: &mut Value, more: Value) {
+    if let (Value::Object(all), Value::Object(more)) = (all, more) {
+        all.extend(more);
+    }
+}
+
+/// How samples are drawn. Gives the seed.
+fn samples(ui: &mut egui::Ui, d: &mut Drafts) -> Result<Option<u64>, String> {
+    let b = &mut d.bootstrap;
+    ui::setting_row(ui, "Samples", Some("10,000 for what you publish. With fewer, results change a little from one seed to another."), |ui| {
+        ui.add(ui::Number::new(&mut b.samples).range(100..=100_000).step(1000.0).width(ui::width::NUM_MD).name("Samples"));
+    });
+    ui::setting_row(ui, "Results", Some("All adds the quality criteria and the model fit to paths, effects, loadings and weights. That takes longer."), |ui| {
+        ui::segmented(ui, "Results", &mut b.complete, &[(false, "Most important"), (true, "All")]);
+    });
+    choice(ui, "Confidence intervals", "Percentile is the usual choice. Studentized takes about 50 times as long.", &mut b.interval, &Interval::ALL, |i| match i {
+        Interval::BiasCorrected => "Bias-corrected (BCa)",
+        other => other.name(),
+    });
+    ui::setting_row(ui, "Test", Some("In one direction only if theory says whether effects are positive or negative."), |ui| {
+        ui::segmented(ui, "Test", &mut b.one_tailed, &[(false, "Two-tailed"), (true, "One-tailed")]);
+    });
+    ui::setting_row(ui, "Significance level", None, |ui| {
+        ui.add(ui::Number::new(&mut b.level).range(0.001..=0.5).step(0.01).width(ui::width::NUM_MD).name("Significance level"));
+    });
+    ui::setting_row(ui, "Seed", Some("The same seed draws the same samples. Without one, a new one is chosen and noted in the results."), |ui| {
+        ui.add(ui::TextEdit::singleline(&mut d.seed).name("Seed").hint_text("Any").desired_width(ui::width::NUM_MD));
+    });
+    ui.add_space(space::M);
+    match d.seed.trim() {
+        "" => Ok(None),
+        text => text.parse().map(Some).map_err(|_| "The seed has to be a whole number.".into()),
+    }
+}
+
+/// What few people change.
+fn more(ui: &mut egui::Ui, pls: &mut Pls) {
+    choice(ui, "Weighting scheme", "How connected constructs shape each other's weights. Path is the usual choice.", &mut pls.scheme, &Scheme::ALL, Scheme::name);
+    choice(ui, "Scores", "What paths and effects are measured in. Loadings and quality criteria are always standardized.", &mut pls.units, &Units::ALL, Units::name);
+    ui::setting_row(ui, "Most iterations", Some("With 0, all indicators of a construct weigh the same (sum scores)."), |ui| {
+        ui.add(ui::Number::new(&mut pls.iterations).range(0..=100_000).step(100.0).width(ui::width::NUM_MD).name("Most iterations"));
+    });
+    ui::setting_row(ui, "Stop at a change below", Some("The algorithm stops once the weights change by less than this."), |ui| {
+        let power = |v: f64, _| format!("10^-{v:.0}");
+        let typed = |text: &str| text.trim().rsplit('-').next().and_then(|t| t.parse().ok());
+        ui.add(ui::Number::new(&mut pls.stop).range(1..=12).formatter(power).parser(typed).width(ui::width::NUM_MD).name("Stop criterion"));
+    });
+    if pls.consistent {
+        ui::setting_toggle(ui, &mut pls.connect_all, "Connect all constructs for the weights", Some("Can make consistent PLS steadier. The paths that are estimated stay those of the model."));
+    }
+}
+
+/// A setting with a few choices.
+fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, name: &str, about: &str, now: &mut T, all: &[T], called: impl Fn(T) -> &'static str) {
+    ui::setting_row(ui, name, Some(about), |ui| {
+        ui::select(("choice", name), name).selected_text(called(*now)).width(ui::width::INPUT_SM).show_ui(ui, |ui| {
+            for one in all {
+                ui.selectable_value(now, *one, called(*one));
+            }
+        });
+    });
+}

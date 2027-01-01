@@ -4,7 +4,10 @@ mod data;
 mod groups;
 mod models;
 mod projects;
+mod results;
 mod variables;
+
+pub(crate) use results::Export;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -47,7 +50,7 @@ pub(crate) fn list() -> Vec<Command> {
             "show_sidebars",
             "Show or hide the sidebars",
             Effect::Changes,
-            "Opens or folds away the sidebars: the left one with projects, data and models, and the right one with details of what is selected. A narrow window only shows the one that was opened last.",
+            "Opens or folds away the sidebars: the left one with projects, data, models and results, and the right one with details of what is selected. A narrow window only shows the one that was opened last.",
             |app, a: ShowSidebars| {
                 app.show_sides(a.left, a.right);
                 status(app)
@@ -104,6 +107,7 @@ pub(crate) fn list() -> Vec<Command> {
     all.extend(variables::list());
     all.extend(groups::list());
     all.extend(models::list());
+    all.extend(results::list());
     all.push(Command::new("quit", "Quit", Effect::Loses, "Closes the app. Only use it when the person asks, or to close a window you opened yourself.", |app, _: Nothing| {
         app.quit();
         status(app)
@@ -170,6 +174,8 @@ struct Status {
     /// The pop-up windows that are open, the one in front last.
     dialogs: Vec<Dialog>,
     theme: Theme,
+    /// How many decimals the window shows results with.
+    decimals: u8,
     /// Jobs that are still running.
     jobs: Vec<JobStatus>,
     /// Whether AI may join windows that a person opened. Only a person can change it, in Settings.
@@ -208,6 +214,7 @@ fn status(app: &mut App) -> Result<Status, String> {
         right_sidebar: app.sides()[1],
         dialogs: app.dialogs.clone(),
         theme: app.settings.theme,
+        decimals: app.settings.decimals,
         jobs: app.jobs.running.iter().map(|j| JobStatus { job: j.id, title: j.title.clone(), percent: j.progress.part().map(|p| (p * 100.0) as u8) }).collect(),
         ai_may_join: app.settings.ai_may_join,
         ai_connected: app.ai.connected,

@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::models::{ModelListed, models_listed};
+use super::results::{ResultsListed, results_listed};
 use super::{Nothing, file};
 use crate::app::App;
 use crate::command::{Command, Effect};
@@ -14,7 +15,7 @@ use crate::tabs::Page;
 
 pub(super) fn list() -> Vec<Command> {
     vec![
-        Command::new("list_projects", "List projects", Effect::Reads, "Lists the person's projects, and the data and models in them.", |app, _: Nothing| Ok(projects(app))),
+        Command::new("list_projects", "List projects", Effect::Reads, "Lists the person's projects, and the data, models and results in them.", |app, _: Nothing| Ok(projects(app))),
         Command::new("create_project", "New project", Effect::Changes, "Makes a new, empty project and opens it. The one that was open is closed; it is saved already.", |app, a: Named| {
             let project = Project::create(&app.projects_folder(), &a.name)?;
             app.use_project(project)?;
@@ -130,6 +131,8 @@ struct ProjectListed {
     data: Vec<String>,
     /// The names of its models.
     models: Vec<String>,
+    /// The names of its results.
+    results: Vec<String>,
     /// When it was last changed.
     changed: String,
     /// It is the one that is open.
@@ -144,6 +147,7 @@ fn projects(app: &mut App) -> Projects {
         name: p.name.clone(),
         data: p.data.clone(),
         models: p.models.clone(),
+        results: p.results.clone(),
         changed: crate::when::exact(p.changed),
         open: open.as_ref() == Some(&p.folder),
     });
@@ -163,6 +167,10 @@ pub(super) struct ProjectStatus {
     pub models: Vec<ModelListed>,
     /// The model that the window shows. Commands use it unless they are told another.
     pub open_model: Option<String>,
+    /// What was calculated.
+    pub results: Vec<ResultsListed>,
+    /// The results that the window shows. Commands use them unless they are told others.
+    pub open_results: Option<String>,
     /// What `undo` would take back.
     pub undo: Option<String>,
     /// What `redo` would make again.
@@ -228,7 +236,9 @@ pub(super) fn project_status(app: &mut App) -> Result<ProjectStatus, String> {
     let data = ids.into_iter().map(|id| data_status(app, id)).collect::<Result<_, _>>()?;
     let models = models_listed(app)?;
     let open_model = app.board().and_then(|b| app.model(b.model).ok()).map(|m| m.name.clone());
+    let results = results_listed(app);
+    let open_results = app.binder().and_then(|s| app.result(s.result).ok()).map(|r| r.name.clone());
     let open = app.tab().map(|t| (t.data, t.page));
     let open_data = open.and_then(|(id, _)| app.set(id).ok()).map(|d| d.name.clone());
-    Ok(ProjectStatus { name, folder, data, page: open_data.is_some().then(|| open.map(|(_, page)| page)).flatten(), open_data, models, open_model, undo, redo })
+    Ok(ProjectStatus { name, folder, data, page: open_data.is_some().then(|| open.map(|(_, page)| page)).flatten(), open_data, models, open_model, results, open_results, undo, redo })
 }

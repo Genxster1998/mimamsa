@@ -9,6 +9,7 @@ use serde_json::{Value as Json, json};
 
 use super::actions::{ADD_GROUP, ALL_ROWS, MAKE_GROUPS, PAGES};
 use super::dialogs::{choose_rows, which_arguments};
+use super::results::results_icon;
 use super::{chance, end, percent, three};
 use crate::app::{App, Dialog, Front};
 use crate::project::{DataSet, Document};
@@ -45,6 +46,7 @@ impl App {
         let id = match front {
             Front::Data(id) => id,
             Front::Model(id) => return self.model_page(ui, id),
+            Front::Results(id) => return self.results_page(ui, id),
         };
         // A tab may have been closed just now.
         if document.get(id).is_none() {
@@ -76,6 +78,7 @@ impl App {
         let one = |tab: &Front| match tab {
             Front::Data(id) => document.get(*id).map(|d| (d.name.clone(), if d.is_matrix() { "grid-3x3" } else { "table-2" })),
             Front::Model(id) => document.model(*id).map(|m| (m.name.clone(), "waypoints")),
+            Front::Results(id) => document.result(*id).map(|r| (r.name.clone(), results_icon(r))),
         };
         let tabs: Vec<(Front, String, &str)> = self.row.iter().filter_map(|t| one(t).map(|(name, icon)| (*t, name, icon))).collect();
         let front = self.front;
@@ -85,7 +88,10 @@ impl App {
         ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, line);
         ui.allocate_ui(bar.size(), |ui| {
             ui.set_min_size(bar.size());
-            ui::Scroll::horizontal().show(ui, |ui| {
+            // What just came to the front comes into view.
+            let seen = ui.scope_id().with("tab in front");
+            let new = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default(seen), front) != front);
+            ui::Scroll::horizontal().without_bar().show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     for (this, name, icon) in &tabs {
@@ -93,8 +99,12 @@ impl App {
                         let (open, close, what) = match this {
                             Front::Data(_) => ("open_data", "close_data", "data"),
                             Front::Model(_) => ("open_model", "close_model", "model"),
+                            Front::Results(_) => ("open_results", "close_results", "results"),
                         };
                         let (shown, closed) = tab(ui, icon, name, on);
+                        if on && new {
+                            shown.scroll_to_me(None);
+                        }
                         if closed || shown.middle_clicked() {
                             self.ask(close, json!({ what: name }));
                         } else if shown.clicked() && !on {
@@ -562,7 +572,7 @@ fn sorted_by(mut sort: Vec<SortBy>, variable: &str, add: bool) -> Vec<SortBy> {
     sort
 }
 
-fn gaps_name(gaps: Gaps) -> &'static str {
+pub(super) fn gaps_name(gaps: Gaps) -> &'static str {
     match gaps {
         Gaps::Pairwise => "Pairwise deletion",
         Gaps::Casewise => "Casewise deletion",

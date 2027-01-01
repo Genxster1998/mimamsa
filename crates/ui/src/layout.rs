@@ -56,6 +56,12 @@ impl Scroll {
         self
     }
 
+    /// For a strip that is too thin for a bar. It still moves with the wheel.
+    pub fn without_bar(mut self) -> Self {
+        self.area = self.area.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        self
+    }
+
     pub fn stick_to_bottom(mut self, stick: bool) -> Self {
         self.area = self.area.stick_to_bottom(stick);
         self

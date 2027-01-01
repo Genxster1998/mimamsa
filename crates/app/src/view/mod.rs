@@ -11,6 +11,7 @@ mod models;
 mod moves;
 mod pages;
 mod parts;
+mod results;
 mod search;
 mod sidebar;
 mod start;

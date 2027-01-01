@@ -20,7 +20,7 @@ pub use arrange::Align;
 pub use check::{Known, Problem, trouble};
 pub use edit::{Ends, One, Parts};
 pub use group::{by_name, name_for};
-pub use picture::{Ink, Picture, Shape, light, tip, wrapped};
+pub use picture::{Ink, Numbers, Picture, SMALL, Shape, cut, light, tip, width, wrapped};
 pub use place::{NODE, Place, Places, Point, Rect, along, distance};
 
 /// The method a model is made for.
@@ -263,6 +263,22 @@ impl Model {
     pub fn variables(&self) -> usize {
         self.constructs.iter().flat_map(|c| &c.indicators).map(|i| i.name.as_str()).collect::<std::collections::HashSet<_>>().len()
     }
+
+    /// Whether both give the same results with the same data. Where things
+    /// stand on the canvas and what notes say doesn't matter.
+    pub fn calculates_as(&self, other: &Self) -> bool {
+        let sorted = |m: &Self| {
+            let constructs: Vec<_> = m.constructs.iter().map(|c| (c.name.clone(), c.measurement, c.weighting, c.indicators.iter().map(|i| i.name.clone()).collect::<Vec<_>>())).collect();
+            let mut paths: Vec<_> = m.paths.iter().map(|p| (p.from.clone(), p.to.clone())).collect();
+            let mut products: Vec<_> = m.moderations.iter().map(|m| (m.to.clone(), m.factors().cloned().collect::<std::collections::BTreeSet<_>>())).collect();
+            let mut covariances: Vec<_> = m.covariances.iter().map(|c| [&c.a, &c.b].into_iter().cloned().collect::<std::collections::BTreeSet<_>>()).collect();
+            paths.sort();
+            products.sort();
+            covariances.sort();
+            (m.kind, constructs, paths, products, covariances)
+        };
+        sorted(self) == sorted(other)
+    }
 }
 
 #[cfg(test)]
@@ -279,6 +295,23 @@ pub(crate) mod tests {
             m.connect(from, to).unwrap();
         }
         m
+    }
+
+    #[test]
+    fn only_what_matters_makes_a_model_another_one() {
+        let m = survey();
+        let mut same = m.clone();
+        same.constructs[0].at = Point::new(500.0, 20.0);
+        same.constructs[1].folded = true;
+        same.paths.reverse();
+        same.notes.push(Note { text: "Look again".into(), at: Point::default() });
+        assert!(m.calculates_as(&same) && m != same);
+        let mut other = m.clone();
+        other.constructs[1].measurement = Measurement::Formative;
+        assert!(!m.calculates_as(&other));
+        let mut other = m.clone();
+        other.paths.pop();
+        assert!(!m.calculates_as(&other));
     }
 
     #[test]

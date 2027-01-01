@@ -1,5 +1,5 @@
 //! The search field in the toolbar. It finds commands, data, variables,
-//! models, constructs and projects by their names.
+//! models, constructs, results and projects by their names.
 
 use egui::{Key, Modifiers};
 use mimamsa_ui::{self as ui, IconRow, space};
@@ -7,6 +7,7 @@ use serde_json::json;
 
 use super::actions::{ALL, Action};
 use super::fields::scale_icon;
+use super::results::results_icon;
 use crate::app::App;
 
 #[derive(Default)]
@@ -34,6 +35,9 @@ enum Hit {
     Model(String),
     /// A construct of a model.
     Construct(String, String),
+    Results(String),
+    /// A section of results.
+    Section(String, String),
     Project(String),
 }
 
@@ -48,7 +52,7 @@ struct Found {
 
 /// How many results are listed.
 const MOST: usize = 60;
-const NAME: &str = "Search commands, data and models";
+const NAME: &str = "Search commands, data, models and results";
 
 impl App {
     pub(super) fn search(&mut self, ui: &mut egui::Ui) {
@@ -129,6 +133,8 @@ impl App {
                 self.ask("open_model", json!({ "model": model }));
                 self.ask("select_in_model", json!({ "model": model, "parts": { "constructs": [construct] } }));
             }
+            Hit::Results(results) => self.ask("open_results", json!({ "results": results })),
+            Hit::Section(results, section) => self.ask("open_results", json!({ "results": results, "section": section })),
             Hit::Project(name) => self.ask("open_project", json!({ "project": name })),
         }
     }
@@ -191,6 +197,19 @@ impl App {
             }
             for c in set.model.constructs.iter().filter(|c| has(&c.name)).take(MOST) {
                 found.push((rank(&c.name), Found { hit: Hit::Construct(set.name.clone(), c.name.clone()), icon: "circle", title: c.name.clone(), note: set.name.clone(), off: false }));
+            }
+        }
+        for set in self.project.iter().flat_map(|p| &p.document.results) {
+            if has(&set.name) {
+                found.push((rank(&set.name), Found { hit: Hit::Results(set.name.clone()), icon: results_icon(set), title: set.name.clone(), note: "Results".into(), off: false }));
+            }
+            // The sections of those in front only: all have the same.
+            if self.binder().is_some_and(|b| b.result == set.id)
+                && let Some(report) = self.project.as_ref().and_then(|p| p.known_report(set.id))
+            {
+                for s in report.sections.iter().filter(|s| has(&s.title)) {
+                    found.push((rank(&s.title), Found { hit: Hit::Section(set.name.clone(), s.title.clone()), icon: "table-2", title: s.title.clone(), note: set.name.clone(), off: false }));
+                }
             }
         }
         for project in self.shelf.list.iter().filter(|p| has(&p.name)) {

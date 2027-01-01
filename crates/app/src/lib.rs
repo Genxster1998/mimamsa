@@ -9,6 +9,7 @@ mod glance;
 mod image;
 pub mod jobs;
 pub mod project;
+pub mod results;
 pub mod settings;
 pub mod tabs;
 mod view;
