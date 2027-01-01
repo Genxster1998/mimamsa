@@ -65,6 +65,30 @@ pub enum Chart {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<f64>,
     },
+    /// Where the middle half of the values of each group is, and how far the others reach.
+    Boxes { title: String, across: String, boxes: Vec<Boxed> },
+    /// How results go from one group to the next, with a line for each group of another kind.
+    Profile {
+        title: String,
+        across: String,
+        up: String,
+        /// The groups from left to right.
+        names: Vec<String>,
+        /// Each point has the place of its group, from 0 on, and a result.
+        lines: Vec<Trace>,
+    },
+}
+
+/// The values of one group, for a box plot.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Boxed {
+    pub name: String,
+    /// The last value that isn't far out on the low side, the three quartiles, and the last one on the high side.
+    pub five: [f64; 5],
+    pub mean: f64,
+    /// Values that are further out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beyond: Vec<f64>,
 }
 
 impl Chart {
@@ -100,6 +124,15 @@ impl Chart {
             Self::Intervals { points, .. } => {
                 points.retain(|(_, v, ends)| v.is_finite() && all(ends));
                 !points.is_empty()
+            }
+            Self::Boxes { boxes, .. } => {
+                boxes.retain(|b| all(&b.five) && b.mean.is_finite());
+                !boxes.is_empty()
+            }
+            Self::Profile { lines, .. } => {
+                lines.iter_mut().for_each(|l| l.points.retain(|p| all(p)));
+                lines.retain(|l| !l.points.is_empty());
+                !lines.is_empty()
             }
         };
         some.then_some(self)
@@ -159,7 +192,9 @@ impl Chart {
             | Self::Map { title, .. }
             | Self::Plot { title, .. }
             | Self::Spread { title, .. }
-            | Self::Intervals { title, .. } => title,
+            | Self::Intervals { title, .. }
+            | Self::Boxes { title, .. }
+            | Self::Profile { title, .. } => title,
         }
     }
 
@@ -175,6 +210,8 @@ impl Chart {
             Self::Plot { across, up, dots, lines, .. } => draw_plot(across, up, dots, lines, wide.min(520.0), digits),
             Self::Spread { across, range, counts, normal, .. } => draw_spread(across, *range, counts, *normal, wide.min(520.0), digits),
             Self::Intervals { across, points, limit, .. } => draw_intervals(across, points, *limit, wide.min(640.0), digits),
+            Self::Boxes { across, boxes, .. } => draw_boxes(across, boxes, wide.min(640.0), digits),
+            Self::Profile { across, up, names, lines, .. } => draw_profile(across, up, names, lines, wide.min(560.0), digits),
         }
     }
 
@@ -673,6 +710,88 @@ fn draw_intervals(across: &str, points: &[(String, f64, [f64; 2])], limit: Optio
     out
 }
 
+fn draw_boxes(across: &str, boxes: &[Boxed], wide: f32, digits: usize) -> Drawn {
+    const EACH: f32 = 30.0;
+    const HALF: f32 = 9.0;
+    let boxes = &boxes[..boxes.len().min(MOST)];
+    let names = boxes.iter().map(|b| width(&b.name, SMALL)).fold(0.0, f32::max).min(wide * 0.4).ceil();
+    let (low, high) = around(boxes.iter().flat_map(|b| b.five.iter().chain(&b.beyond).copied()), 0.04);
+    let below = Across { low, high, from: if names > 0.0 { names + 16.0 } else { 8.0 }, to: wide - 4.0 };
+    let bottom = boxes.len() as f32 * EACH + 4.0;
+    let mut out = Drawn { size: Point::new(wide, bottom + 44.0), ..Drawn::default() };
+    let shapes = &mut out.picture.shapes;
+    below.draw(shapes, Some(0.0), bottom, wide, across);
+    for (i, b) in boxes.iter().enumerate() {
+        let y = (i as f32 + 0.5) * EACH + 2.0;
+        shapes.push(text(Point::new(0.0, y), true, Ink::Label, cut(&b.name, SMALL, names + 1.0)));
+        let [least, lower, middle, upper, most] = b.five.map(|v| below.x(v));
+        for (from, to) in [(least, lower), (upper, most)] {
+            shapes.push(line(Point::new(from, y), Point::new(to, y), 1.5, false, Ink::Bar));
+        }
+        for end in [least, most] {
+            shapes.push(line(Point::new(end, y - 5.0), Point::new(end, y + 5.0), 1.5, false, Ink::Bar));
+        }
+        let rect = Rect { min: Point::new(lower, y - HALF), max: Point::new(upper.max(lower + 1.0), y + HALF) };
+        shapes.push(Shape::Box { rect, corner: 2.0, fill: Ink::Bar, line: Ink::Bar });
+        shapes.push(line(Point::new(middle, y - HALF), Point::new(middle, y + HALF), 2.0, false, Ink::Paper));
+        for v in &b.beyond {
+            shapes.push(Shape::Oval { centre: Point::new(below.x(*v), y), radii: Point::new(2.0, 2.0), fill: Ink::Bar, line: Ink::Bar, width: 0.0 });
+        }
+        let said = b.five.map(|v| number(v, digits));
+        let name = if b.name.is_empty() { String::new() } else { format!("{}: ", b.name) };
+        let says = format!("{name}median {}, half of all from {} to {}, mean {}", said[2], said[1], said[3], number(b.mean, digits));
+        out.spots.push(Spot { at: Rect { min: Point::new(0.0, y - EACH / 2.0), max: Point::new(wide, y + EACH / 2.0) }, says });
+    }
+    out
+}
+
+/// More lines than this can't be told apart.
+pub(crate) const LINES: usize = 4;
+
+fn draw_profile(across: &str, up: &str, names: &[String], lines: &[Trace], wide: f32, digits: usize) -> Drawn {
+    const INKS: [Ink; LINES] = [Ink::Bar, Ink::Second, Ink::Third, Ink::Label];
+    let lines = &lines[..lines.len().min(LINES)];
+    let (low, high) = around(lines.iter().flat_map(|l| &l.points).map(|p| p[1]), 0.1);
+    let named: Vec<String> = lines.iter().filter(|l| !l.name.is_empty()).map(|l| l.name.clone()).collect();
+    let (legend, lowest) = legend(&named, wide);
+    let top = if named.is_empty() { 24.0 } else { lowest + 35.0 };
+    let scale = Scale::new(low, high, top, 210.0);
+    let bottom = scale.bottom;
+    let apart = (wide - scale.margin) / names.len().max(1) as f32;
+    let x = |at: f64| scale.margin + (at as f32 + 0.5) * apart;
+    let mut out = Drawn { size: Point::new(wide, bottom + 44.0), ..Drawn::default() };
+    let shapes = &mut out.picture.shapes;
+    for ((at, name), ink) in legend.into_iter().zip(INKS) {
+        shapes.push(line(at, at + Point::new(18.0, 0.0), 2.0, false, ink));
+        shapes.push(text(at + Point::new(24.0, 0.0), true, Ink::Number, name));
+    }
+    shapes.push(text(Point::new(0.0, top - 14.0), true, Ink::Label, cut(up, SMALL, wide)));
+    scale.draw(shapes, wide);
+    // Long names are cut, and if there are many, only some of them are there.
+    let every = (34.0 / apart.max(1.0)).ceil().max(1.0) as usize;
+    for (i, name) in names.iter().enumerate().step_by(every) {
+        let (at, full) = (x(i as f64), width(name, SMALL));
+        let room = (apart * every as f32 - 6.0).min(2.0 * (wide - at));
+        if full <= room || room >= 24.0 {
+            shapes.push(text(Point::new(at, bottom + 12.0), false, Ink::Label, cut(name, SMALL, room)));
+        }
+    }
+    shapes.push(text(Point::new((scale.margin + wide) / 2.0, bottom + 32.0), false, Ink::Label, cut(across, SMALL, wide - scale.margin)));
+    for (l, ink) in lines.iter().zip(INKS) {
+        let places: Vec<Point> = l.points.iter().map(|p| Point::new(x(p[0]), scale.y(p[1]))).collect();
+        if places.len() > 1 {
+            shapes.push(Shape::Line { points: places.clone(), width: 2.0, dashed: l.dashed, ink });
+        }
+        for (at, p) in places.iter().zip(&l.points) {
+            shapes.push(Shape::Oval { centre: *at, radii: Point::new(4.0, 4.0), fill: ink, line: Ink::Paper, width: 1.5 });
+            let name = names.get(p[0] as usize).map_or("", String::as_str);
+            let of = if l.name.is_empty() { String::new() } else { format!("{}, ", l.name) };
+            out.spots.push(Spot { at: Rect::around(*at, Point::new(18.0, 18.0)), says: format!("{of}{name}: {}", number(p[1], digits)) });
+        }
+    }
+    out
+}
+
 /// Round numbers to put lines at, and how many digits they need.
 fn ticks(low: f64, high: f64) -> (Vec<f64>, usize) {
     let rough = (high - low) / 6.0;
@@ -761,6 +880,23 @@ mod tests {
                 points: vec![("Region: a very long name of a place that nobody knows about".into(), 2.0, [1.5, 2.5]), ("B".into(), 1.0, [f64::NAN; 2])],
                 limit: Some(0.0),
             },
+            Chart::Boxes {
+                title: "B".into(),
+                across: "Income".into(),
+                boxes: vec![
+                    Boxed { name: "North".into(), five: [1.0, 2.0, 3.0, 4.0, 7.0], mean: 3.2, beyond: vec![11.0, 12.5] },
+                    Boxed { name: "A place with a very long name that nobody knows about at all".into(), five: [2.0; 5], mean: 2.0, beyond: Vec::new() },
+                ],
+            },
+            Chart::Boxes { title: "B".into(), across: "Income".into(), boxes: vec![Boxed { five: [1.0, 2.0, 3.0, 4.0, 7.0], mean: 3.2, ..Boxed::default() }] },
+            Chart::Profile {
+                title: "P".into(),
+                across: "Region".into(),
+                up: "Mean of LOY".into(),
+                names: (0..40).map(|i| format!("A long name {i}")).collect(),
+                lines: vec![Trace::new("New customers", (0..40).map(|i| [f64::from(i), f64::from(i % 7)]).collect()), Trace::new("Returning", vec![[3.0, 2.0]])],
+            },
+            Chart::Profile { title: "P".into(), across: "Time".into(), up: "Mean".into(), names: vec!["Before".into(), "After".into()], lines: vec![Trace::new("", vec![[0.0, 1.0], [1.0, 1.0]])] },
         ];
         for chart in charts {
             for wide in [300.0, 900.0] {

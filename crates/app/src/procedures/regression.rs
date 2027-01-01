@@ -6,7 +6,7 @@ use mimamsa_stats::{Bootstrap, Interval, bootstrap_regression, logistic, predict
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Field, Fits, Kind, LEVEL, Made, Procedure, SEED, TAILS, seeded};
+use super::{Field, Fits, Kind, LEVEL, Made, Procedure, SEED, TAILS, level, seeded};
 use crate::app::Dialog;
 
 pub(crate) use mimamsa_stats::{Logistic, Regression};
@@ -15,10 +15,6 @@ const DEPENDENT: Field = Field::new("dependent", "Dependent variable", "What is 
 const INDEPENDENT: Field = Field::new("independent", "Independent variables", "What explains it.", Kind::Variables(Fits::Numbers));
 const CATEGORIES: Field = Field::new("categories", "Categories", "Variables that explain it with groups, such as a region. Each group is compared with the first one.", Kind::Others(Fits::Groups));
 const INTERCEPT: Field = Field::new("intercept", "Intercept", "Leave it out only if everything has to go through zero.", Kind::Either("Left out", "Included")).fine();
-
-fn level(level: f64) -> Result<(), String> {
-    if (0.001..=0.5).contains(&level) { Ok(()) } else { Err("The significance level has to be between 0.001 and 0.5.".into()) }
-}
 
 /// The lowest and highest possible answers that are known of these variables.
 fn ranges(data: &Data, names: &[String]) -> Vec<(String, [f64; 2])> {

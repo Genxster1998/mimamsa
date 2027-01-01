@@ -226,7 +226,7 @@ impl App {
                 ui.label(ui::hint(format!("{} after this one.", mimamsa_data::count(next, "more file comes", "more files come"))));
             }
             let ready = ready.map(|()| ("import_data", arguments(json!({ "path": d.path.trim(), "name": or_null(&d.name), "options": d.options }))));
-            app.end(ui, Dialog::ImportData, "Import", true, ready);
+            app.end("Import", true, ready);
         });
     }
 
@@ -329,7 +329,7 @@ impl App {
                 }
                 Ok(("export_data", arguments(given)))
             };
-            app.end(ui, Dialog::ExportData, "Export", true, ready);
+            app.end("Export", true, ready);
         });
     }
 }

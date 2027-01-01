@@ -133,7 +133,7 @@ impl App {
                 }),
             };
             app.drafts.procedures.insert(dialog, d);
-            app.end(ui, dialog, "Calculate", true, ready);
+            app.end("Calculate", true, ready);
         });
     }
 

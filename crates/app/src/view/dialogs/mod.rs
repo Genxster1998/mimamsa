@@ -41,6 +41,8 @@ pub(crate) struct Drafts {
     on: HashMap<Dialog, u64>,
     /// It has to come in front of the others.
     pub raise: Option<Dialog>,
+    /// The buttons of the window that is being drawn.
+    ending: Option<Ending>,
     pub connect: settings::Connect,
     pub files: files::Drafts,
     names: names::Drafts,
@@ -80,6 +82,16 @@ impl Subject {
 
 /// The command that a pop-up window will run, or what is still missing.
 type Ready = Result<(&'static str, Value), String>;
+
+/// The buttons at the end of a pop-up window.
+struct Ending {
+    action: String,
+    /// The Enter key presses the last one.
+    enter: bool,
+    ready: Ready,
+    /// One more button, and what it runs.
+    also: Option<(&'static str, &'static str, Value)>,
+}
 
 impl App {
     /// Fills a pop-up window in as far as that is possible.
@@ -174,25 +186,37 @@ impl App {
             ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, id));
         }
         let mut open = true;
-        // In a small window, what doesn't fit is scrolled to.
+        // In a small window, what doesn't fit is scrolled to. The buttons stay.
         let room = ctx.content_rect().size() - egui::vec2(3.0 * space::L, ui::control::ROW_TALL + 4.0 * space::L);
         let width = width.min(room.x);
         ui::window(ctx, icon, title, id).open(&mut open).resizable(false).default_size([width, room.y]).show(ctx, |ui| {
             ui.set_width(width);
-            ui::Scroll::vertical().max_height(room.y).show(ui, |ui| add(self, ui));
+            let known = id.with("ending");
+            let below = ui.data(|d| d.get_temp::<f32>(known)).unwrap_or_default();
+            self.drafts.ending = None;
+            ui::Scroll::vertical().max_height(room.y - below).show(ui, |ui| add(self, ui));
+            if let Some(ending) = self.drafts.ending.take() {
+                let needs = ui.scope(|ui| self.ending(ui, dialog, ending)).response.rect.height() + ui.spacing().item_spacing.y;
+                if (needs - below).abs() > 0.5 {
+                    ui.data_mut(|d| d.insert_temp(known, needs));
+                    ui.ctx().request_discard("the buttons of a window measured");
+                }
+            }
         });
         if !open {
             self.ask("close_dialog", json!({ "dialog": dialog }));
         }
     }
 
-    /// The end of a pop-up window: what went wrong last time, how far its job
-    /// is, and its buttons. `enter` lets the Enter key press the last one.
-    fn end(&mut self, ui: &mut egui::Ui, dialog: Dialog, action: &str, enter: bool, ready: Ready) {
-        self.end_with(ui, dialog, action, enter, ready, |_, _| {});
+    /// Gives the pop-up window that is being drawn its last button, and one to
+    /// cancel. `enter` lets the Enter key press the last one.
+    fn end(&mut self, action: &str, enter: bool, ready: Ready) {
+        self.drafts.ending = Some(Ending { action: action.into(), enter, ready, also: None });
     }
 
-    fn end_with(&mut self, ui: &mut egui::Ui, dialog: Dialog, action: &str, enter: bool, ready: Ready, more: impl FnOnce(&mut Self, &mut egui::Ui)) {
+    /// The end of a pop-up window: what went wrong last time, how far its job
+    /// is, and its buttons.
+    fn ending(&mut self, ui: &mut egui::Ui, dialog: Dialog, Ending { action, enter, ready, also }: Ending) {
         if let Some(problem) = self.drafts.problems.get(&dialog) {
             ui.add_space(space::S);
             ui::notice(ui, Status::Error, problem);
@@ -221,7 +245,11 @@ impl App {
             |ui| {
                 let button = ui::primary_button_if(ui, ready.is_ok(), action);
                 pressed = button.clicked() || entered;
-                more(self, ui);
+                if let Some((name, command, arguments)) = also
+                    && ui.button(name).clicked()
+                {
+                    self.ask_from(Some(dialog), command, arguments);
+                }
                 if let Err(lacks) = &ready
                     && !lacks.is_empty()
                 {

@@ -8,7 +8,10 @@ use serde_json::{Value, json};
 use crate::analysis::Analysis;
 use crate::app::{App, Front};
 use crate::board::Tool;
-use crate::procedures::{BootstrapRegression, Logistic, Necessity, Procedure, Regression, opening};
+use crate::procedures::{
+    AnalyzeVariance, BootstrapRegression, CheckReliability, CompareMeans, CompareMeasures, Correlate, CrossTabulate, Describe, FindFactors, Frequencies, Logistic, Necessity, Procedure, RegressPanel,
+    Regression, opening,
+};
 use crate::project::Calculation;
 use crate::settings::View;
 use crate::tabs::Page;
@@ -267,11 +270,33 @@ pub(crate) const MORE: Action = Action {
 const fn method<T: Procedure>() -> Action {
     Action { icon: T::ICON, title: T::TITLE, also: T::ALSO, needs: Needs::Rows, runs: opening::<T>, ..PLAIN }
 }
+const DESCRIBE: Action = method::<Describe>();
+const FREQUENCIES: Action = method::<Frequencies>();
+const CROSSTABS: Action = method::<CrossTabulate>();
+const TEST_CORRELATIONS: Action = method::<Correlate>();
+const MEANS: Action = method::<CompareMeans>();
+const VARIANCE: Action = method::<AnalyzeVariance>();
+const MEASURES: Action = method::<CompareMeasures>();
 const REGRESSION: Action = method::<Regression>();
 const BOOTSTRAP_REGRESSION: Action = method::<BootstrapRegression>();
 const LOGISTIC: Action = method::<Logistic>();
+const PANEL: Action = method::<RegressPanel>();
+const FACTORS: Action = method::<FindFactors>();
+const RELIABILITY: Action = method::<CheckReliability>();
 const NECESSITY: Action = method::<Necessity>();
-pub(crate) const ANALYZE: Action = Action { icon: "calculator", title: "Analyze data", needs: Needs::Rows, opens: &[&[&REGRESSION, &BOOTSTRAP_REGRESSION, &LOGISTIC], &[&NECESSITY]], ..PLAIN };
+pub(crate) const ANALYZE: Action = Action {
+    icon: "calculator",
+    title: "Analyze data",
+    needs: Needs::Rows,
+    opens: &[
+        &[&DESCRIBE, &FREQUENCIES, &CROSSTABS, &TEST_CORRELATIONS],
+        &[&MEANS, &VARIANCE, &MEASURES],
+        &[&REGRESSION, &BOOTSTRAP_REGRESSION, &LOGISTIC, &PANEL],
+        &[&FACTORS, &RELIABILITY],
+        &[&NECESSITY],
+    ],
+    ..PLAIN
+};
 
 /// The button for the method that works on data and has this command.
 pub(crate) fn action_for(command: &str) -> Option<&'static Action> {
@@ -351,7 +376,7 @@ fn covariance_based(app: &App) -> bool {
 
 /// The toolbar, in groups.
 pub(crate) const TOOLBAR: &[&[&Action]] =
-    &[&[&NEW_PROJECT, &IMPORT, &EXPORT], &[&UNDO, &REDO], &[&FILTER, &SORT, &MAKE_GROUPS, &LABELS], &[&REVERSE, &RECODE, &COMBINE, &DUMMIES], &[&ANALYZE, &CORRELATIONS]];
+    &[&[&NEW_PROJECT, &IMPORT, &EXPORT], &[&UNDO, &REDO], &[&ANALYZE, &CORRELATIONS], &[&FILTER, &SORT, &MAKE_GROUPS, &LABELS], &[&REVERSE, &RECODE, &COMBINE, &DUMMIES]];
 
 /// The same while a model is in front.
 pub(crate) const MODEL_TOOLBAR: &[&[&Action]] = &[
@@ -385,9 +410,19 @@ pub(crate) const ALL: &[&Action] = &[
     &COMPONENTS,
     &BLINDFOLD,
     &PROCESS,
+    &DESCRIBE,
+    &FREQUENCIES,
+    &CROSSTABS,
+    &TEST_CORRELATIONS,
+    &MEANS,
+    &VARIANCE,
+    &MEASURES,
     &REGRESSION,
     &BOOTSTRAP_REGRESSION,
     &LOGISTIC,
+    &PANEL,
+    &FACTORS,
+    &RELIABILITY,
     &NECESSITY,
     &EXPORT,
     &EXPORT_MODEL,
@@ -585,8 +620,23 @@ impl App {
         }
     }
 
-    /// A menu with lines between its groups.
+    /// A menu with lines between its groups. In a small window it scrolls.
     pub(super) fn groups_of(&mut self, ui: &mut egui::Ui, groups: &[&[&'static Action]]) {
+        let (one, apart) = (ui.spacing().interact_size.y, ui.spacing().item_spacing.y);
+        let tall: f32 = groups.iter().map(|g| g.len() as f32 * (one + apart) + one / 2.0).sum();
+        let room = ui.ctx().content_rect().height() - 2.0 * mimamsa_ui::space::L;
+        if tall > room {
+            mimamsa_ui::Scroll::vertical().auto_shrink([true, true]).max_height(room).show(ui, |ui| {
+                // The scroll bar takes some of the width.
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                self.all_groups(ui, groups);
+            });
+        } else {
+            self.all_groups(ui, groups);
+        }
+    }
+
+    fn all_groups(&mut self, ui: &mut egui::Ui, groups: &[&[&'static Action]]) {
         for (i, group) in groups.iter().enumerate() {
             if i > 0 {
                 ui.separator();

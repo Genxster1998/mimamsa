@@ -100,7 +100,7 @@ impl App {
                 Some(name) if document.find_model(&name).is_ok() => Err("There is a model of this name.".into()),
                 Some(name) => Ok(("create_model", arguments(json!({ "name": name, "kind": d.kind, "data": d.data, "from_names": d.from_names })))),
             };
-            app.end(ui, Dialog::NewModel, "Create model", true, ready);
+            app.end("Create model", true, ready);
         });
     }
 
@@ -110,7 +110,7 @@ impl App {
             let text = &mut app.drafts.models.new_name;
             name_field(ui, "Name of the model", text);
             let ready = new_name(text).map(|name| ("rename_model", json!({ "model": old, "new_name": name }))).ok_or("Give the model a name.".into());
-            app.end(ui, Dialog::RenameModel, "Rename", true, ready);
+            app.end("Rename", true, ready);
         });
     }
 
@@ -163,7 +163,7 @@ impl App {
             } else {
                 Ok(("export_model", json!({ "model": name, "path": d.path.trim(), "replace": d.replace, "transparent": d.transparent })))
             };
-            app.end(ui, Dialog::ExportModel, "Export", true, ready);
+            app.end("Export", true, ready);
         });
     }
 }

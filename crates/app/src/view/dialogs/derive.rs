@@ -96,7 +96,7 @@ impl App {
                 }
                 Ok(("reverse_variables", arguments(json!({ "data": on.name(), "variables": d.variables, "lowest": low, "highest": high, "name": one(&d.variables, &d.name) }))))
             });
-            app.end(ui, Dialog::ReverseVariables, "Reverse", false, ready);
+            app.end("Reverse", false, ready);
         });
     }
 
@@ -149,7 +149,7 @@ impl App {
                 }
                 Ok(("recode_variables", arguments(json!({ "data": on.name(), "variables": d.variables, "rules": rules, "others": d.others, "name": one(&d.variables, &d.name) }))))
             });
-            app.end(ui, Dialog::RecodeVariables, "Recode", false, ready);
+            app.end("Recode", false, ready);
         });
     }
 
@@ -171,7 +171,7 @@ impl App {
                 });
             });
             let [first, others @ ..] = d.variables.as_slice() else {
-                app.end(ui, Dialog::CombineVariables, "Combine", false, Err("Choose at least two variables.".into()));
+                app.end("Combine", false, Err("Choose at least two variables.".into()));
                 return;
             };
             match d.how {
@@ -188,7 +188,7 @@ impl App {
                 let gaps = d.with_gaps && matches!(d.how, Combine::Sum | Combine::Average);
                 Ok(("combine_variables", arguments(json!({ "data": on.name(), "variables": d.variables, "how": d.how, "with_gaps": gaps, "name": or_null(&d.name) }))))
             };
-            app.end(ui, Dialog::CombineVariables, "Combine", false, ready);
+            app.end("Combine", false, ready);
         });
     }
 
@@ -226,7 +226,7 @@ impl App {
                 _ => Ok(("make_dummies", arguments(json!({ "data": on.name(), "variable": d.variable, "without": d.without })))),
             };
             app.drafts.derive.dummies = d;
-            app.end(ui, Dialog::MakeDummies, "Make variables", false, ready);
+            app.end("Make variables", false, ready);
         });
     }
 }

@@ -6,8 +6,12 @@
 //! To add one, implement [`Procedure`] for its settings, give it a [`Dialog`]
 //! of the same name, and list it in [`OFFERS`].
 
+mod basics;
+mod factors;
 mod necessity;
+mod panel;
 mod regression;
+mod variance;
 
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -25,8 +29,12 @@ use crate::project::{Calculation, MATRIX, ResultSet};
 use crate::results::in_words;
 use crate::tabs::Which;
 
+pub(crate) use basics::{CompareMeans, Correlate, CrossTabulate, Describe, Frequencies};
+pub(crate) use factors::{CheckReliability, FindFactors};
 pub(crate) use necessity::Necessity;
+pub(crate) use panel::RegressPanel;
 pub(crate) use regression::{BootstrapRegression, Logistic, Regression};
+pub(crate) use variance::{AnalyzeVariance, CompareMeasures};
 
 /// Which variables a field offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +43,7 @@ pub(crate) enum Fits {
     Numbers,
     /// Those that put people into groups, as far as their kind says so.
     Groups,
+    Any,
 }
 
 impl Fits {
@@ -42,6 +51,7 @@ impl Fits {
         match self {
             Self::Numbers => variable.scale != Scale::Text,
             Self::Groups => variable.scale != Scale::Metric,
+            Self::Any => true,
         }
     }
 }
@@ -101,7 +111,6 @@ impl Field {
         self
     }
 
-    #[allow(dead_code, reason = "for methods with several kinds of questions")]
     pub const fn when(mut self, key: &'static str, values: &'static [&'static str]) -> Self {
         self.when = Some((key, values));
         self
@@ -110,6 +119,12 @@ impl Field {
 
 const TAILS: Field = Field::new("one_tailed", "Test", "In one direction only if theory says whether effects are positive or negative.", Kind::Either("Two-tailed", "One-tailed"));
 const LEVEL: Field = Field::new("level", "Significance level", "0.05 gives intervals of 95%.", Kind::Number { from: 0.001, to: 0.5, step: 0.01 });
+const ADJUST: Field = Field::new(
+    "adjust",
+    "Adjustment for many tests",
+    "The more tests, the more small p values by chance alone. Holm's method makes up for that.",
+    Kind::Choice(&[("none", "None"), ("holm", "Holm"), ("bonferroni", "Bonferroni")]),
+);
 const SEED: Field = Field::new("seed", "Seed", "The same seed gives the same results again. Without one, a new one is chosen and noted in the results.", Kind::Seed);
 
 /// New variables for the data, and for which rows they are.
@@ -169,7 +184,27 @@ pub(crate) struct Offer {
 }
 
 /// All of them, in the order of the menu.
-pub(crate) static OFFERS: [Offer; 4] = [Offer::of::<Regression>(), Offer::of::<BootstrapRegression>(), Offer::of::<Logistic>(), Offer::of::<Necessity>()];
+pub(crate) static OFFERS: [Offer; 14] = [
+    Offer::of::<Describe>(),
+    Offer::of::<Frequencies>(),
+    Offer::of::<CrossTabulate>(),
+    Offer::of::<Correlate>(),
+    Offer::of::<CompareMeans>(),
+    Offer::of::<AnalyzeVariance>(),
+    Offer::of::<CompareMeasures>(),
+    Offer::of::<Regression>(),
+    Offer::of::<BootstrapRegression>(),
+    Offer::of::<Logistic>(),
+    Offer::of::<RegressPanel>(),
+    Offer::of::<FindFactors>(),
+    Offer::of::<CheckReliability>(),
+    Offer::of::<Necessity>(),
+];
+
+/// What the significance level can be.
+fn level(level: f64) -> Result<(), String> {
+    if (0.001..=0.5).contains(&level) { Ok(()) } else { Err("The significance level has to be between 0.001 and 0.5.".into()) }
+}
 
 fn read<T: Procedure>(settings: &Object) -> Result<T, String> {
     T::deserialize(Value::Object(settings.clone())).map_err(|e| format!("These settings can't be used: {e}"))
@@ -366,7 +401,9 @@ mod tests {
             let known = command.input.get("properties").and_then(Value::as_object).unwrap();
             assert_eq!(serde_json::to_value(offer.dialog).unwrap(), offer.name, "the window has the name of the command");
             assert!(!mimamsa_ui::icons::icon(offer.icon).is_empty(), "{} has no picture", offer.name);
-            for field in offer.fields {
+            for (i, field) in offer.fields.iter().enumerate() {
+                // The window has a field for the rows that are used, too.
+                assert!(field.title != "Rows" && offer.fields[..i].iter().all(|f| f.title != field.title), "{} has two fields called {}", offer.name, field.title);
                 assert!(known.contains_key(field.key), "{} has no argument {}", offer.name, field.key);
                 if let Kind::Choice(all) = field.kind {
                     for (value, _) in all {

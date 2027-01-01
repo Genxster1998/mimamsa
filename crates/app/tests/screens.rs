@@ -549,6 +549,158 @@ const SCREENS: &[Screen] = &[
         necessary(h);
         run(h, "open_results", json!({ "section": "Sensitivity", "page": "Charts" }));
     }),
+    ("analyze data", |h| {
+        example(h);
+        press(h, "Analyze data");
+    }),
+    ("summarize variables", |h| {
+        of_some(h, "summarize_variables");
+        press(h, "More settings");
+    }),
+    ("descriptive statistics", described),
+    ("distributions", |h| {
+        described(h);
+        run(h, "open_results", json!({ "section": "Distributions", "page": "Charts" }));
+    }),
+    ("described groups", |h| {
+        example(h);
+        run(h, "summarize_variables", json!({ "variables": ["age", "QUAL1"], "by": "region" }));
+        run(h, "open_results", json!({ "section": "Descriptive statistics", "page": "Charts" }));
+    }),
+    ("normal distribution", |h| {
+        described(h);
+        run(h, "open_results", json!({ "section": "Normal distribution", "page": "Charts" }));
+    }),
+    ("tabulate values", |h| {
+        of_some(h, "tabulate_values");
+    }),
+    ("frequencies", |h| {
+        example(h);
+        run(h, "tabulate_values", json!({ "variables": ["region", "QUAL1"] }));
+    }),
+    ("frequencies as bars", |h| {
+        example(h);
+        run(h, "tabulate_values", json!({ "variables": ["region", "QUAL1"] }));
+        run(h, "open_results", json!({ "section": "QUAL1", "page": "Charts" }));
+    }),
+    ("cross tabulate", |h| {
+        dialog(h, "cross_tabulate");
+    }),
+    ("crosstab", crossed),
+    ("crosstab percentages", |h| {
+        crossed(h);
+        run(h, "open_results", json!({ "section": "Percentages", "page": "Charts" }));
+    }),
+    ("crosstab cells", |h| {
+        crossed(h);
+        run(h, "open_results", json!({ "section": "Cells" }));
+    }),
+    ("correlate with tests", |h| {
+        of_some(h, "test_correlations");
+        press(h, "More settings");
+    }),
+    ("tests of correlations", |h| {
+        example(h);
+        run(h, "test_correlations", json!({ "variables": ["QUAL1", "SAT1", "LOY1", "age"] }));
+        run(h, "open_results", json!({ "section": "Tests" }));
+    }),
+    ("intervals of correlations", |h| {
+        example(h);
+        run(h, "test_correlations", json!({ "variables": ["QUAL1", "SAT1", "LOY1", "age"] }));
+        run(h, "open_results", json!({ "section": "Tests", "page": "Charts" }));
+    }),
+    ("compare means", |h| {
+        of_some(h, "compare_means");
+    }),
+    ("compare pairs", |h| {
+        example(h);
+        run(h, "compare_means", json!({ "against": "pairs", "variables": ["QUAL1", "QUAL2"] }));
+        run(h, "open_dialog", json!({ "dialog": "compare_means" }));
+    }),
+    ("compare with a value", |h| {
+        example(h);
+        run(h, "compare_means", json!({ "against": "value", "variables": ["QUAL1", "QUAL2"], "value": 4 }));
+        run(h, "open_dialog", json!({ "dialog": "compare_means" }));
+        press(h, "More settings");
+    }),
+    ("t-tests", two_means),
+    ("means of two groups", |h| {
+        two_means(h);
+        run(h, "open_results", json!({ "section": "Means", "page": "Charts" }));
+    }),
+    ("effect sizes", |h| {
+        two_means(h);
+        run(h, "open_results", json!({ "section": "Effect sizes" }));
+    }),
+    ("analyze variance", |h| {
+        dialog(h, "analyze_variance");
+        press(h, "More settings");
+    }),
+    ("analysis of variance", variance),
+    ("means of groups", |h| {
+        variance(h);
+        run(h, "open_results", json!({ "section": "Means", "page": "Charts" }));
+    }),
+    ("comparisons of groups", |h| {
+        variance(h);
+        run(h, "open_results", json!({ "section": "Comparisons" }));
+    }),
+    ("intervals of comparisons", |h| {
+        variance(h);
+        run(h, "open_results", json!({ "section": "Comparisons", "page": "Charts" }));
+    }),
+    ("compare measures", |h| {
+        dialog(h, "compare_measures");
+    }),
+    ("repeated measures", |h| {
+        measured(h);
+    }),
+    ("means of measures", |h| {
+        measured(h);
+        run(h, "open_results", json!({ "section": "Means", "page": "Charts" }));
+    }),
+    ("find factors", |h| {
+        of_some(h, "find_factors");
+    }),
+    ("find this many factors", |h| {
+        factors(h);
+        run(h, "open_dialog", json!({ "dialog": "find_factors" }));
+    }),
+    ("factors", factors),
+    ("loadings of factors", |h| {
+        factors(h);
+        run(h, "open_results", json!({ "section": "Loadings", "page": "Charts" }));
+    }),
+    ("number of factors", |h| {
+        factors(h);
+        run(h, "open_results", json!({ "section": "Number of factors", "page": "Charts" }));
+    }),
+    ("check reliability", |h| {
+        of_some(h, "check_reliability");
+    }),
+    ("reliability", |h| {
+        example(h);
+        run(h, "check_reliability", json!({ "variables": ["LOY1", "LOY2", "LOY3", "LOY4"] }));
+        run(h, "open_results", json!({ "section": "Variables" }));
+    }),
+    ("regress a panel", |h| {
+        panel(h);
+        run(h, "open_dialog", json!({ "dialog": "regress_panel" }));
+        press(h, "More settings");
+    }),
+    ("panel regression", panel),
+    ("all panel models", |h| {
+        panel(h);
+        run(h, "open_results", json!({ "section": "All models" }));
+    }),
+    ("which panel model", |h| {
+        panel(h);
+        run(h, "open_results", json!({ "section": "Which model" }));
+    }),
+    ("the panel", |h| {
+        panel(h);
+        run(h, "open_results", json!({ "section": "The panel", "page": "Charts" }));
+    }),
     ("rename results", |h| {
         calculated(h);
         run(h, "open_dialog", json!({ "dialog": "rename_results" }));
@@ -707,6 +859,44 @@ fn logistic(h: &mut Headless) {
 fn necessary(h: &mut Headless) {
     example(h);
     run(h, "find_necessary_conditions", json!({ "dependent": "LOY1", "independent": ["SAT1", "TRUST1"], "permutations": 200, "seed": 1 }));
+}
+
+fn described(h: &mut Headless) {
+    example(h);
+    run(h, "summarize_variables", json!({ "variables": ["age", "QUAL1", "LOY1"] }));
+}
+
+fn crossed(h: &mut Headless) {
+    example(h);
+    run(h, "cross_tabulate", json!({ "rows": "region", "columns": "customer" }));
+}
+
+fn two_means(h: &mut Headless) {
+    example(h);
+    run(h, "compare_means", json!({ "variables": ["SAT1", "TRUST1", "LOY1"], "by": "customer" }));
+}
+
+fn variance(h: &mut Headless) {
+    example(h);
+    run(h, "analyze_variance", json!({ "dependent": "LOY1", "factors": ["region", "customer"], "covariates": ["QUAL1"] }));
+}
+
+fn measured(h: &mut Headless) {
+    example(h);
+    run(h, "compare_measures", json!({ "variables": ["QUAL1", "QUAL2", "QUAL3", "QUAL4"], "by": "customer" }));
+}
+
+/// More questions than belong together, with a number of factors that was chosen.
+fn factors(h: &mut Headless) {
+    example(h);
+    let some = ["QUAL1", "QUAL2", "QUAL3", "QUAL4", "TRUST1", "TRUST2", "TRUST3", "LOY1", "LOY2", "LOY3", "LOY4"];
+    run(h, "find_factors", json!({ "variables": some, "keep": "fixed", "number": 3 }));
+}
+
+/// Made-up companies over some years.
+fn panel(h: &mut Headless) {
+    run(h, "import_data", json!({ "path": concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/simulated-panel.csv"), "name": "Companies" }));
+    run(h, "regress_panel", json!({ "unit": "company", "time": "year", "dependent": "sales", "independent": ["advertising", "price", "staff"], "categories": ["industry"] }));
 }
 
 fn moderated(h: &mut Headless) {

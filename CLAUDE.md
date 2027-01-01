@@ -34,7 +34,10 @@ Actions checks each push to `main` too, and builds the Mac app.
   instead. No interface code.
 - Methods on data alone are in `crates/stats`, too: `table.rs` reads variables into
   columns and turns categories into dummies, `linear.rs`, `logistic.rs`,
-  `necessity.rs`.
+  `necessity.rs`, `describe.rs`, `crosstab.rs`, `correlate.rs`, `means.rs` (t-tests),
+  `anova.rs`, `repeated.rs` (measures of the same rows), `factors.rs`,
+  `reliability.rs`, `panel.rs`. `ranks.rs` has the rank tests and adjusts p values,
+  `chance.rs` the distributions.
 - `crates/stats/src/cb/`: CB-SEM. `layout.rs` turns a model into matrices of
   numbers, `start.rs` says where to begin, `solve.rs` finds the numbers closest to
   the data, `weigh.rs` says how much each covariance counts for an estimator, and
@@ -45,7 +48,9 @@ Actions checks each push to `main` too, and builds the Mac app.
 - `crates/report`: results as sections of tables and charts, with SmartPLS's
   limits for colours (`Rule`). `pls.rs`, `cbsem.rs`, `predict.rs`, `groups.rs`,
   `segments.rs`, `more.rs`, `process.rs`, `together.rs` (several groups or models of CB-SEM),
-  `regression.rs` and `necessity.rs` write them from what `parts.rs` offers. The app, Excel and HTML all show these.
+  `basics.rs` (descriptions, frequencies, crosstabs, correlations, t-tests), `variance.rs`,
+  `regression.rs`, `panel.rs`, `factors.rs` and `necessity.rs` write them from what `parts.rs`
+  offers. `chart.rs` draws every chart once for the app, Excel and HTML. The app, Excel and HTML all show these.
 - `crates/app`: the app. `command.rs` and `commands/` are what it can do,
   `app.rs` its state, `project.rs` projects on disk and undo, `tabs.rs` what is
   open, `board.rs` how an open model is shown, `image.rs` models as image files,
@@ -61,13 +66,15 @@ Actions checks each push to `main` too, and builds the Mac app.
   the buttons of the toolbar and search, `dialogs/` are the pop-ups. `canvas.rs`
   is the model's canvas, `moves.rs` its geometry, tested on its own, and
   `results.rs` the pages of results.
-- `examples/`: a simulated survey whose right results are known, to check with.
+- `examples/`: a simulated survey and a simulated panel whose right results are
+  known, to check with.
 - `scripts/test-*` make the files and right results that tests compare with.
   `test-pls` needs R with seminr and cSEM, `test-pls-more` also seminrExtras,
   `test-cbsem` R with lavaan, and `test-cbsem-more` also semTools.
   `test-regression` needs car, lmtest and sandwich, `test-process` sandwich,
-  `test-necessity` NCA and `test-gsca` gesca and cSEM. R may run
-  on the Mac.
+  `test-necessity` NCA, `test-gsca` gesca and cSEM, `test-basics` nortest,
+  effectsize, car and psych, `test-variance` car, emmeans and afex, `test-factors`
+  psych and GPArotation, and `test-panel` plm. R may run on the Mac.
 - `refs/` (git-ignored): Mapache, GridCraft and the SmartPLS docs, to read.
 
 ## AI can do everything a person can

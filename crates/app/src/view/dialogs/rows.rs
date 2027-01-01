@@ -61,12 +61,11 @@ impl App {
             let conditions = app.edit_conditions(ui, on.id, data, on.set().variables(), &mut drafts);
             app.drafts.rows.filter = drafts;
             let ready = conditions.map(|c| ("filter_data", json!({ "data": on.name(), "conditions": c })));
-            app.end_with(ui, Dialog::FilterRows, "Show these rows", false, ready, |app, ui| {
-                let filtered = app.tabs.iter().any(|t| t.data == on.id && !t.filter.is_empty());
-                if filtered && ui.button("Show all rows").clicked() {
-                    app.ask_from(Some(Dialog::FilterRows), "filter_data", json!({ "data": on.name(), "conditions": [] }));
-                }
-            });
+            app.end("Show these rows", false, ready);
+            let filtered = app.tabs.iter().any(|t| t.data == on.id && !t.filter.is_empty());
+            if let Some(ending) = app.drafts.ending.as_mut().filter(|_| filtered) {
+                ending.also = Some(("Show all rows", "filter_data", json!({ "data": on.name(), "conditions": [] })));
+            }
         });
     }
 
@@ -104,7 +103,7 @@ impl App {
             }
             let ready = if keys.iter().any(|k| k.variable.is_empty()) { Err("Choose a variable.".into()) } else { Ok(("sort_data", json!({ "data": on.name(), "by": keys }))) };
             let action = if keys.is_empty() { "Use the file's order" } else { "Sort" };
-            app.end(ui, Dialog::SortRows, action, false, ready);
+            app.end(action, false, ready);
         });
     }
 
@@ -127,7 +126,7 @@ impl App {
                 })
             });
             *(if new { &mut app.drafts.rows.new } else { &mut app.drafts.rows.old }) = group;
-            app.end(ui, dialog, if new { "Add group" } else { "Save group" }, false, ready);
+            app.end(if new { "Add group" } else { "Save group" }, false, ready);
         });
     }
 
@@ -149,7 +148,7 @@ impl App {
                 let least = least.map(|n| n.max(1.0) as usize);
                 Ok(("make_groups", arguments(json!({ "data": on.name(), "variables": d.groups_from, "at_least": least }))))
             });
-            app.end(ui, Dialog::MakeGroups, "Make groups", false, ready);
+            app.end("Make groups", false, ready);
         });
     }
 }

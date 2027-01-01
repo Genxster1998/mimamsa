@@ -5,8 +5,8 @@ what SmartPLS does, PLS-SEM and CB-SEM, and then grows to cover methods from
 SPSS and Stata.
 
 It is written in Rust with [egui](https://github.com/emilk/egui). **It is young:**
-it does nearly all that SmartPLS does for PLS-SEM and CB-SEM, and regressions.
-Other methods are still missing.
+it does nearly all that SmartPLS does for PLS-SEM and CB-SEM, and the everyday
+methods of SPSS and Stata.
 [docs/plan.md](docs/plan.md) says what comes next.
 
 ## What it can do now
@@ -53,13 +53,24 @@ Other methods are still missing.
 - **Mediation and moderation with regressions,** as with PROCESS, for any model you
   draw: conditional and indirect effects, regions of significance
   (Johnson-Neyman) and the index of moderated mediation, all bootstrapped.
-- **Analyze data without a model:** linear regression with robust standard errors,
+- **Describe and compare:** descriptive statistics with tests of a normal
+  distribution, frequencies, crosstabs (chi², Fisher, Cramér's V, kappa),
+  correlations with tests, t-tests, analyses of variance and covariance with
+  comparisons two by two, and repeated measures. Each comes with its effect sizes
+  and with the rank test for the same question.
+- **Find factors:** exploratory factor analysis and principal components with
+  parallel analysis and five rotations, reliability (alpha, omega) and agreement of
+  raters (ICC).
+- **Follow people or companies over time:** panel regressions with fixed effects,
+  random effects or first differences, clustered standard errors, and the tests
+  that help to choose.
+- **Explain with regressions:** linear regression with robust standard errors,
   categories and checks of the residuals, regression bootstrapping, logistic
   regression with ROC curves, and necessary conditions (NCA) with bottleneck
   tables.
 - **Export models** as PNG, SVG or PDF, and **results** as Excel or HTML.
-- **Use the scores:** add the constructs' scores to your data as new variables, or
-  the predictions and residuals of a regression.
+- **Use the scores:** add the scores of constructs or factors to your data as new
+  variables, or the predictions and residuals of a regression.
 
 **Open the example** on the start screen is a good first try. Projects are
 folders in `Mimamsa` in your home folder; Settings can change that. Your own
@@ -94,9 +105,9 @@ Predictions, group tests, importance and performance, tetrads and other methods
 are compared with these packages too, or with their formulas worked out in R.
 CB-SEM is compared with [lavaan](https://lavaan.ugent.be), and with
 [semTools](https://github.com/simsem/semTools) for moderation. It agrees to 4
-decimals or more. Regressions are compared with R's own functions, and necessary
-conditions with the [NCA](https://cran.r-project.org/package=NCA) package, to 6
-decimals or more. Bootstrapping draws by chance, so its standard errors and
+decimals or more. Everything that needs no model is compared with R's own functions
+and with packages such as car, emmeans, afex, psych, plm and NCA, to 6 decimals or
+more. Bootstrapping draws by chance, so its standard errors and
 intervals agree within what chance allows. The same seed always gives the same results.
 
 ## Build it

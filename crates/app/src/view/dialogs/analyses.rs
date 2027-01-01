@@ -234,7 +234,7 @@ impl App {
                 }),
             };
             app.drafts.analyses.insert(dialog, d);
-            app.end(ui, dialog, "Calculate", true, ready);
+            app.end("Calculate", true, ready);
         });
     }
 
@@ -470,7 +470,7 @@ impl App {
                 Ok(("add_higher_order", arguments(json!({ "model": set.name, "name": or_null(&d.name), "parts": d.parts, "measurement": d.measurement }))))
             };
             app.drafts.analyses.insert(dialog, d);
-            app.end(ui, dialog, "Add", true, ready);
+            app.end("Add", true, ready);
         });
     }
 
@@ -516,7 +516,7 @@ impl App {
                 Ok(("make_two_stages", arguments(all)))
             };
             app.drafts.analyses.insert(dialog, d);
-            app.end(ui, dialog, "Make models", true, ready);
+            app.end("Make models", true, ready);
         });
     }
 
@@ -549,7 +549,7 @@ impl App {
             }
             let ready = Ok(("add_segments_to_data", json!({ "results": name, "segments": d.segments })));
             app.drafts.analyses.insert(dialog, d);
-            app.end(ui, dialog, "Add", true, ready);
+            app.end("Add", true, ready);
         });
     }
 }

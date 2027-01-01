@@ -141,7 +141,7 @@ impl App {
                 })
             };
             app.drafts.results = d;
-            app.end(ui, dialog, "Calculate", true, ready);
+            app.end("Calculate", true, ready);
         });
     }
 
@@ -157,7 +157,7 @@ impl App {
             let text = &mut app.drafts.results.new_name;
             name_field(ui, "Name of the results", text);
             let ready = new_name(text).map(|name| ("rename_results", json!({ "results": old, "new_name": name }))).ok_or("Give the results a name.".into());
-            app.end(ui, Dialog::RenameResults, "Rename", true, ready);
+            app.end("Rename", true, ready);
         });
     }
 
@@ -211,7 +211,7 @@ impl App {
             } else {
                 Ok(("export_results", json!({ "results": name, "path": d.path.trim(), "replace": d.replace })))
             };
-            app.end(ui, Dialog::ExportResults, "Export", true, ready);
+            app.end("Export", true, ready);
         });
     }
 }

@@ -290,8 +290,11 @@ pub fn confirm(ctx: &egui::Context, id: &str, icon: &str, title: &str, yes: &str
 }
 
 pub fn dialog_buttons(ui: &mut egui::Ui, cancel: impl FnOnce(&mut egui::Ui) -> bool, actions: impl FnOnce(&mut egui::Ui)) -> bool {
-    ui.add_space(space::M);
-    ui.separator();
+    // The last setting above may have drawn a line already.
+    if !crate::forms::has_line(ui) {
+        ui.add_space(space::M);
+        ui.separator();
+    }
     ui.add_space(space::S);
     egui::containers::Sides::new().show(ui, cancel, actions).0
 }

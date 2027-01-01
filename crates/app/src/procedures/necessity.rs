@@ -4,7 +4,7 @@ use mimamsa_data::{Data, Progress, Rows};
 use mimamsa_report::{About, Report, necessity_report};
 use mimamsa_stats::necessity;
 
-use super::{Field, Fits, Kind, LEVEL, Procedure, SEED, seeded};
+use super::{Field, Fits, Kind, LEVEL, Procedure, SEED, level, seeded};
 use crate::app::Dialog;
 
 pub(crate) use mimamsa_stats::Necessity;
@@ -36,9 +36,7 @@ impl Procedure for Necessity {
 
     fn check(&self) -> Result<(), String> {
         self.complete()?;
-        if !(0.001..=0.5).contains(&self.level) {
-            return Err("The significance level has to be between 0.001 and 0.5.".into());
-        }
+        level(self.level)?;
         if !(2..=100).contains(&self.steps) {
             return Err("The outcome can have from 2 to 100 steps.".into());
         }

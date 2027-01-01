@@ -52,6 +52,17 @@ pub fn setting_check<R>(ui: &mut egui::Ui, on: &mut bool, label: impl Into<Strin
     (flipped.changed(), r)
 }
 
+/// Where the line below the last setting is kept.
+fn last_line() -> egui::Id {
+    egui::Id::unique("line below a setting")
+}
+
+/// Whether the line below a setting is right above, as wide as this.
+pub(crate) fn has_line(ui: &egui::Ui) -> bool {
+    let here = ui.cursor().min;
+    ui.data(|d| d.get_temp::<egui::Pos2>(last_line())).is_some_and(|p| (here.x - p.x).abs() < 1.0 && (0.0..2.0 * space::L).contains(&(here.y - p.y)))
+}
+
 fn row<N, R>(ui: &mut egui::Ui, key: &str, about: Option<&str>, name: impl FnOnce(&mut egui::Ui) -> N, control: impl FnOnce(&mut egui::Ui) -> R) -> (N, R) {
     let id = ui.scope_id().with(("setting_row", key));
     let w = ui.available_width();
@@ -92,6 +103,7 @@ fn row<N, R>(ui: &mut egui::Ui, key: &str, about: Option<&str>, name: impl FnOnc
     let rect = r.response.rect;
     let y = rect.bottom() + spacing.y / 2.0;
     ui.painter().hline(rect.x_range(), y, ui.visuals().widgets.noninteractive.bg_stroke);
+    ui.data_mut(|d| d.insert_temp(last_line(), egui::pos2(rect.left(), y)));
     r.inner
 }
 

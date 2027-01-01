@@ -70,7 +70,7 @@ impl App {
                 }
                 Ok(if new { ("create_project", json!({ "name": name })) } else { ("rename_project", json!({ "project": of, "new_name": name })) })
             });
-            app.end(ui, dialog, if new { "Create project" } else { "Rename" }, true, ready);
+            app.end(if new { "Create project" } else { "Rename" }, true, ready);
         });
     }
 
@@ -95,7 +95,7 @@ impl App {
                 Some(name) => Ok(("rename_data", json!({ "data": on.name(), "new_name": name }))),
                 None => Err("Give the data a name.".into()),
             };
-            app.end(ui, Dialog::RenameData, "Rename", true, ready);
+            app.end("Rename", true, ready);
         });
     }
 
@@ -116,7 +116,7 @@ impl App {
             ui.add_space(space::XS);
             let chosen = if d.only_picked && !some.is_empty() { json!(some) } else { json!(null) };
             let given = which_arguments(&d.which, json!({ "data": on.name(), "name": or_null(&d.rows), "variables": chosen }));
-            app.end(ui, Dialog::SaveRows, "Save as data", true, Ok(("save_rows_as_data", arguments(given))));
+            app.end("Save as data", true, Ok(("save_rows_as_data", arguments(given))));
         });
     }
 }

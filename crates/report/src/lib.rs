@@ -4,13 +4,16 @@
 //! A report holds finished numbers and the model as it was, so that it stays
 //! the same whatever happens to the data, the model or the app.
 
+mod basics;
 mod cbsem;
 mod chart;
 mod excel;
+mod factors;
 mod groups;
 mod html;
 mod more;
 mod necessity;
+mod panel;
 mod parts;
 mod pls;
 mod predict;
@@ -18,19 +21,23 @@ mod process;
 mod regression;
 mod segments;
 mod together;
+mod variance;
 
 use mimamsa_data::Rows;
 use mimamsa_model::{Model, Numbers, Point};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub use basics::{Counts, correlations_report, crosstab_report, describe_report, frequencies_report, means_report};
 pub use cbsem::{cb_bootstrap_report, cbsem_report};
-pub use chart::{Chart, Drawn, Spot, Trace};
+pub use chart::{Boxed, Chart, Drawn, Spot, Trace};
 pub use excel::{excel, sheet_names};
+pub use factors::{factors_report, reliability_report};
 pub use groups::{multigroup_report, permutation_report};
 pub use html::html;
 pub use more::{blindfold_report, components_report, ipma_report, tetrads_report};
 pub use necessity::necessity_report;
+pub use panel::panel_report;
 pub use parts::About;
 pub use pls::{bootstrap_report, pls_report, rows_for};
 pub use predict::{predict_report, versus_report};
@@ -38,6 +45,7 @@ pub use process::process_report;
 pub use regression::{logistic_report, regression_bootstrap_report, regression_report};
 pub use segments::{fimix_report, pos_report};
 pub use together::{cb_groups_report, fit_report, invariance_report};
+pub use variance::{measures_report, variance_report};
 
 /// Later versions that write reports older ones can't read count this up.
 /// Results that need nothing new are still written as before.
